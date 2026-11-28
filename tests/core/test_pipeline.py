@@ -562,3 +562,19 @@ def test_a_pipe_or_blanked_letters_never_carry_an_order_cue(text: str) -> None:
     """Security review of #106: the order cue read past `|`, the second pass's blank, so a phone after
     `| Ref |` in a markdown table went upstream; and past a blanked `tel` after `commande`."""
     assert "22123456" not in Nona().anonymize(text).text
+
+
+@pytest.mark.parametrize(
+    ("earlier", "text"),
+    [
+        ("Mon tel 22 123 456.", "22 123 456x@a.com"),
+        ("Mon tel 22 123 456.", "22 123 456-x@a.com"),
+        ("Mon IBAN TN59 1000 6035 1835 9847 8831.", "TN59 1000 6035 1835 9847 8831x@a.com"),
+    ],
+)
+def test_a_longer_span_never_cuts_into_a_propagated_value(earlier: str, text: str) -> None:
+    """#94: the e-mail `456x@a.com` beat the phone propagated from the earlier message, and `22 123` went
+    upstream. Since #106 the two are masked as one span: no digit of either is sent."""
+    up = Nona().anonymize_messages([earlier, text]).messages[1].text
+    assert not any(c.isdigit() for c in up.replace("_1", "").replace("_2", "")), up
+    assert "@" not in up, up
