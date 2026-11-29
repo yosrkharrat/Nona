@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import threading
+import time
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
@@ -11,18 +13,29 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from nona.core.pipeline import Nona
 from nona.core.walker import MalformedPayloadError, UnsupportedContentError
 from nona.proxy.chat import complete
-from nona.proxy.errors import NonaError, error_body
+from nona.proxy.errors import ErrorCode, NonaError, error_body
 from nona.proxy.settings import ProxySettings
-
-__all__ = ["ProxySettings", "create_app"]
+from nona.proxy.telemetry import ProxyStage, RequestRecord, Telemetry, method_label, outcome, route_label
 from nona.proxy.upstream import Upstream, relayed_headers
 
-_HTTP_CODES = {404: "nona_not_found", 405: "nona_method_not_allowed"}
+__all__ = ["ProxySettings", "create_app"]
+
+_HTTP_CODES: dict[int, ErrorCode] = {404: "nona_not_found", 405: "nona_method_not_allowed"}
+
+
+def _record(request: Request) -> RequestRecord:
+    record: RequestRecord = request.state.record
+    return record
+
+
+def _failed(request: Request, code: ErrorCode) -> None:
+    _record(request).error_code = code
 
 
 def _validation_message(exc: RequestValidationError) -> str:
@@ -35,52 +48,120 @@ def _validation_message(exc: RequestValidationError) -> str:
     return "invalid request: " + ", ".join(dict.fromkeys(paths))
 
 
-def create_app(settings: ProxySettings, nona: Nona, *, ner: bool) -> FastAPI:
+def create_app(
+    settings: ProxySettings, nona: Nona, *, ner: bool, telemetry: Telemetry | None = None
+) -> FastAPI:
+    """`telemetry` defaults to one built from `settings` (ADR-0005), stopped with the app. One passed in
+    (tests pass their own exporter) belongs to the caller, who stops it."""
+    owned = telemetry is None
+    telemetry = Telemetry.from_settings(settings) if telemetry is None else telemetry
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        async with httpx.AsyncClient(timeout=settings.upstream_timeout_s) as client:
-            app.state.upstream = Upstream(client, settings.upstream_base_url)
-            yield
+        try:
+            async with httpx.AsyncClient(timeout=settings.upstream_timeout_s) as client:
+                app.state.upstream = Upstream(client, settings.upstream_base_url)
+                yield
+        finally:
+            if owned:
+                telemetry.shutdown()
 
     app = FastAPI(title="Nona", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.settings = settings
     app.state.nona = nona
     app.state.ner = ner
+    app.state.telemetry = telemetry
     slots = threading.BoundedSemaphore(settings.max_detections)
 
     @app.exception_handler(NonaError)
-    async def _nona_error(_request: Request, exc: NonaError) -> JSONResponse:
+    async def _nona_error(request: Request, exc: NonaError) -> JSONResponse:
+        _failed(request, exc.code)
         return JSONResponse(error_body(exc.code, str(exc), exc.type), status_code=exc.status)
 
     @app.exception_handler(RequestValidationError)
-    async def _invalid(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    async def _invalid(request: Request, exc: RequestValidationError) -> JSONResponse:
+        _failed(request, "nona_invalid_request")
         body = error_body("nona_invalid_request", _validation_message(exc), "invalid_request_error")
         return JSONResponse(body, status_code=400)
 
     @app.exception_handler(MalformedPayloadError)
-    async def _malformed(_request: Request, exc: MalformedPayloadError) -> JSONResponse:
+    async def _malformed(request: Request, exc: MalformedPayloadError) -> JSONResponse:
+        _failed(request, "nona_invalid_request")
         return JSONResponse(
             error_body("nona_invalid_request", str(exc), "invalid_request_error"), status_code=400
         )
 
     @app.exception_handler(UnsupportedContentError)
-    async def _unsupported(_request: Request, exc: UnsupportedContentError) -> JSONResponse:
+    async def _unsupported(request: Request, exc: UnsupportedContentError) -> JSONResponse:
+        _failed(request, "nona_unsupported_content")
         body = error_body("nona_unsupported_content", str(exc), "invalid_request_error")
         return JSONResponse(body, status_code=422)
 
     @app.middleware("http")
-    async def _unexpected(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
-        # Not an `Exception` handler: Starlette re-raises after those, and uvicorn would log the traceback
-        # with the exception's text, which may quote the request (deep dive G). Nothing is forwarded.
-        try:
-            return await call_next(request)
-        except Exception:
-            body = error_body("nona_internal_error", "internal error in the proxy", "server_error")
-            return JSONResponse(body, status_code=500)
+    async def _observed(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+        """Every request: a request id (on every response, errors included), a root span, the request
+        counter and one log line, all from closed sets (ADR-0005)."""
+        started = time.perf_counter()
+        record = telemetry.begin(uuid.uuid4().hex)
+        request.state.record = record
+        route, method = route_label(request.url.path), method_label(request.method)
+        error_type: str | None = None
+        with telemetry.span("nona.request", {"nona.route": route, "http.request.method": method}) as span:
+            # Not an `Exception` handler: Starlette re-raises after those, and uvicorn would log the
+            # traceback with the exception's text, which may quote the request (deep dive G). Nothing is
+            # forwarded; only the exception's class name is logged.
+            try:
+                response = await call_next(request)
+            except Exception as exc:
+                record.error_code, error_type = "nona_internal_error", type(exc).__name__
+                body = error_body("nona_internal_error", "internal error in the proxy", "server_error")
+                response = JSONResponse(body, status_code=500)
+            result = outcome(response.status_code, record.error_code, record.upstream_failed)
+            telemetry.annotate(
+                span,
+                {
+                    "http.response.status_code": response.status_code,
+                    "nona.outcome": result.value,
+                    "nona.error.code": record.error_code,
+                    "nona.messages": record.messages,
+                    "nona.entities": sum(record.entities.values()),
+                    "nona.dry_run": record.dry_run,
+                },
+            )
+            context = span.get_span_context()
+        record.observer.finish()
+        response.headers["X-Nona-Request-Id"] = record.request_id
+        telemetry.metrics.request(route, result)
+        fields: dict[str, object] = {
+            "request_id": record.request_id,
+            "route": route,
+            "method": method,
+            "status": response.status_code,
+            "outcome": result.value,
+            "duration_ms": round((time.perf_counter() - started) * 1000),
+        }
+        if context.is_valid:
+            fields["trace_id"] = format(context.trace_id, "032x")
+            fields["span_id"] = format(context.span_id, "016x")
+        optional = {
+            "error_code": record.error_code,
+            "error_type": error_type,
+            "messages": record.messages,
+            "entities": record.entities or None,
+            "dry_run": record.dry_run,
+            "overhead_ms": record.overhead_ms,
+        }
+        fields.update({k: v for k, v in optional.items() if v is not None})
+        if error_type is not None:
+            telemetry.log.error("internal_error", **fields)
+        else:
+            telemetry.log.info("request", **fields)
+        return response
 
     @app.exception_handler(StarletteHTTPException)
-    async def _http_error(_request: Request, exc: StarletteHTTPException) -> JSONResponse:
-        code = _HTTP_CODES.get(exc.status_code, "nona_http_error")
+    async def _http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+        code: ErrorCode = _HTTP_CODES.get(exc.status_code, "nona_http_error")
+        _failed(request, code)
         body = error_body(code, str(exc.detail), "invalid_request_error")
         return JSONResponse(body, status_code=exc.status_code, headers=exc.headers)
 
@@ -90,14 +171,24 @@ def create_app(settings: ProxySettings, nona: Nona, *, ner: bool) -> FastAPI:
 
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request) -> Response:
-        return await complete(request, settings, nona, request.app.state.upstream, slots)
+        return await complete(request, settings, nona, request.app.state.upstream, slots, telemetry)
 
     @app.get("/v1/models")
     async def models(request: Request) -> Response:
         upstream: Upstream = request.app.state.upstream
-        reply = await upstream.get("/models", request.headers)
+        record = _record(request)
+        with record.observer.stage(ProxyStage.UPSTREAM):
+            reply = await upstream.get("/models", request.headers)
+        record.upstream_failed = not reply.is_success
         media_type = reply.headers.get("content-type")
         headers = relayed_headers(reply.headers)
         return Response(reply.content, status_code=reply.status_code, media_type=media_type, headers=headers)
+
+    if settings.metrics:
+
+        @app.get("/metrics")
+        async def metrics() -> Response:
+            """Prometheus text format; local pull, no outbound connection (ADR-0005)."""
+            return Response(generate_latest(telemetry.metrics.registry), media_type=CONTENT_TYPE_LATEST)
 
     return app

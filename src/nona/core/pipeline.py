@@ -56,6 +56,7 @@ from nona.core.cache import DetectionCache, cache_key, fingerprint
 from nona.core.canonical import canonical_tokens, compatible, name_words
 from nona.core.checksums import iban_valid
 from nona.core.normalize import DROPPED, NormalizedDoc, normalize
+from nona.core.observe import Stage, observer
 from nona.core.pseudonymize import (
     DEFAULT_POLICIES,
     Anonymized,
@@ -294,7 +295,19 @@ class Nona:
     ) -> tuple[list[Span], dict[Span, frozenset[str]]]:
         """Resolved spans, and the seeds of each PERSON span (see the module docstring). `seeds` are the
         earlier messages' (`Pseudonymizer.seeds`)."""
-        doc = normalize(text)
+        watch = observer()
+        with watch.stage(Stage.NORMALIZE):
+            doc = normalize(text)
+        with watch.stage(Stage.DETECT):
+            return self._detect_in(doc, text, known, seeds)
+
+    def _detect_in(
+        self,
+        doc: NormalizedDoc,
+        text: str,
+        known: Iterable[tuple[EntityType, str]],
+        seeds: AbcMapping[str, frozenset[str]] | None,
+    ) -> tuple[list[Span], dict[Span, frozenset[str]]]:
         known = list(known)
         propagated = known_spans(doc, known)
         recognized = self._recognize(doc, text)
@@ -408,14 +421,17 @@ class Nona:
 
         Fail closed: if a recognizer raises, nothing is cached and `DetectorError` propagates.
         """
+        watch = observer()
         key = cache_key(self._fingerprint, text)
         cached = self._cache.get(key)
+        watch.cache(hit=cached is not None)
         if cached is not None:
             return cached
         found: list[Span] = []
         for recognizer in self._recognizers:
             try:
-                found.extend(recognizer.detect(doc))
+                with watch.recognizer(recognizer.name):
+                    found.extend(recognizer.detect(doc))
             except Exception as exc:
                 raise DetectorError(recognizer.name) from exc
         blanked = _blanked(doc)
@@ -429,7 +445,8 @@ class Nona:
                 if not recognizer.supported_types - _PROSE:
                     continue
                 try:
-                    more = recognizer.detect(view)
+                    with watch.recognizer(recognizer.name):
+                        more = recognizer.detect(view)
                 except Exception as exc:
                     raise DetectorError(recognizer.name) from exc
                 found.extend(s for s in more if s.type not in _PROSE and not any(mask[s.start : s.end]))
@@ -449,7 +466,8 @@ class Nona:
         for text in messages:
             spans, seeds = self._detect(text, pseudonymizer.known_surfaces(), pseudonymizer.seeds())
             pseudonymizer.add(text, spans, seeds)
-        return pseudonymizer.result()
+        with observer().stage(Stage.REWRITE):
+            return pseudonymizer.result()
 
     @staticmethod
     def restore(text: str, mapping: Mapping) -> str:

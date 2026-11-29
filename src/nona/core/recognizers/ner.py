@@ -59,6 +59,7 @@ from typing import NamedTuple, Protocol
 from nona.core.boundaries import PROCLITICS
 from nona.core.canonical import ABD_PREFIXES, PARTICLES, canonical_tokens, is_honorific
 from nona.core.normalize import NormalizedDoc, normalize
+from nona.core.observe import observer
 from nona.core.recognizers import gazetteer_data
 from nona.core.recognizers.gazetteer import (
     ARABIC_STOP,
@@ -194,7 +195,9 @@ class NerRecognizer:
         high: set[tuple[int, int, EntityType]] = set()  # spans at the threshold or above: always kept
         remasked: set[tuple[int, int, EntityType]] = set()  # Arabizi words masked again: kept, never joined
         for w_start, w_end in windows(text, self._model.max_words, self._overlap):
-            for p in self._model.predict(view[w_start:w_end], list(LABELS), self._cued):
+            with observer().ner_inference():
+                predictions = list(self._model.predict(view[w_start:w_end], list(LABELS), self._cued))
+            for p in predictions:
                 etype = LABELS.get(p.label)
                 if etype is None or p.score < self._cued or not 0 <= p.start < p.end <= w_end - w_start:
                     continue

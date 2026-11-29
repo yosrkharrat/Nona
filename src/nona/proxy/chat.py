@@ -8,7 +8,6 @@ import math
 import re
 import threading
 import time
-import uuid
 from collections import Counter
 from collections.abc import Callable, Sequence
 
@@ -19,12 +18,14 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import ValidationError
 
+from nona.core.observe import SILENT, Observer, observing
 from nona.core.pipeline import DetectorError, Nona
 from nona.core.pseudonymize import AnonymizedConversation
 from nona.core.walker import JSON, replace_request_texts, request_texts, restore_response, restore_strings
-from nona.proxy.errors import NonaError
+from nona.proxy.errors import ErrorCode, ErrorType, NonaError
 from nona.proxy.schema import ChatCompletionRequest
 from nona.proxy.settings import ProxySettings
+from nona.proxy.telemetry import ProxyStage, RequestRecord, Telemetry, mentions
 from nona.proxy.upstream import Upstream, relayed_headers
 
 
@@ -33,16 +34,15 @@ def _folded(surface: str) -> str:
     return re.sub(r"[\s.\-_/]", "", surface).casefold()
 
 
-def entity_header(conversation: AnonymizedConversation, originals: Sequence[str]) -> str:
-    """`X-Nona-Entities`: `TYPE=n` per type, sorted. Each entity counts once however often it appears: a
-    pseudonymized one by its id (a placeholder the user typed is not an entity), a redacted one by its text
-    in `originals`. Counts only, never values."""
+def entity_counts(conversation: AnonymizedConversation, originals: Sequence[str]) -> dict[str, int]:
+    """Entities per type, sorted (`X-Nona-Entities`, the log line). Each entity counts once however often it
+    appears: a pseudonymized one by its id (a placeholder the user typed is not an entity), a redacted one by
+    its text in `originals`. Counts only."""
     seen: set[tuple[str, object]] = set()
     for message, original in zip(conversation.messages, originals, strict=True):
         seen.update((str(entity.type), entity.id) for entity in message.entities)
         seen.update((str(span.type), _folded(original[span.start : span.end])) for span in message.redacted)
-    counts = Counter(kind for kind, _ in seen)
-    return ",".join(f"{kind}={n}" for kind, n in sorted(counts.items()))
+    return dict(sorted(Counter(kind for kind, _ in seen).items()))
 
 
 def _not_json(_literal: str) -> JSON:
@@ -62,7 +62,12 @@ def _loads(raw: bytes) -> JSON:
     return loaded
 
 
-_TOO_LARGE = (413, "nona_body_too_large", "the request body is too large", "invalid_request_error")
+_TOO_LARGE: tuple[int, ErrorCode, str, ErrorType] = (
+    413,
+    "nona_body_too_large",
+    "the request body is too large",
+    "invalid_request_error",
+)
 
 
 async def _read(request: Request, max_bytes: int) -> bytes:
@@ -114,20 +119,28 @@ async def _body(request: Request, max_bytes: int) -> dict[str, JSON]:
 
 
 async def anonymize(
-    nona: Nona, texts: list[str], timeout_s: float, slots: threading.BoundedSemaphore
+    nona: Nona,
+    texts: list[str],
+    timeout_s: float,
+    slots: threading.BoundedSemaphore,
+    watch: Observer = SILENT,
 ) -> AnonymizedConversation:
     """Detection in a worker thread, under a deadline that includes waiting for a slot. A detector error or a
     timeout fails closed: nothing is forwarded (ADR-0003). A thread can't be killed, so a timed-out detection
     finishes in the background and its result is dropped; it keeps its slot until it really ends, so at most
     `slots` detections ever run. A request still waiting when its deadline passes gives up without running.
-    The detector's own message is never copied (deep dive G)."""
+    The detector's own message is never copied (deep dive G). `watch` sees the pipeline's stages
+    (ADR-0005)."""
     abandoned = threading.Event()
 
     def detect() -> AnonymizedConversation | None:
         if not slots.acquire(timeout=timeout_s):
             return None
         try:
-            return None if abandoned.is_set() else nona.anonymize_messages(texts)
+            if abandoned.is_set():
+                return None
+            with observing(watch):
+                return nona.anonymize_messages(texts)
         finally:
             slots.release()
 
@@ -182,29 +195,42 @@ async def complete(
     nona: Nona,
     upstream: Upstream,
     slots: threading.BoundedSemaphore,
+    telemetry: Telemetry,
 ) -> Response:
+    record: RequestRecord = request.state.record
     body = await _body(request, settings.max_body_bytes)
-    dry_run = _dry_run(request)
+    dry_run = record.dry_run = _dry_run(request)
     if request.headers.get("x-nona-policy", "default") != "default":
         # Profiles come with the config (#114). Until then, a client asking for another one must not have its
         # request sent under the default policy without knowing.
         raise NonaError(400, "nona_invalid_request", "unknown X-Nona-Policy profile", "invalid_request_error")
     started = time.perf_counter()  # after the upload: a slow client is not proxy overhead
     texts = request_texts(body, on_image=settings.on_image)
-    conversation = await anonymize(nona, texts, settings.detector_timeout_ms / 1000, slots)
+    record.messages = len(texts)
+    timeout_s = settings.detector_timeout_ms / 1000
+    conversation = await anonymize(nona, texts, timeout_s, slots, record.observer)
     outgoing = replace_request_texts(body, conversation.texts, on_image=settings.on_image)
-    headers = {"X-Nona-Request-Id": uuid.uuid4().hex}
-    entities = entity_header(conversation, texts)
-    if entities:
-        headers["X-Nona-Entities"] = entities
+    headers: dict[str, str] = {}
+    record.entities = entity_counts(conversation, texts)
+    if record.entities:
+        headers["X-Nona-Entities"] = ",".join(f"{kind}={n}" for kind, n in record.entities.items())
+    for (kind, found_by), n in mentions(conversation).items():
+        telemetry.metrics.entities.labels(kind.value, found_by.value).inc(n)
+
+    def overhead(seconds: float) -> str:
+        telemetry.metrics.overhead.observe(seconds)
+        record.overhead_ms = round(seconds * 1000)
+        return str(record.overhead_ms)
 
     if dry_run:
-        headers["X-Nona-Overhead-Ms"] = str(round((time.perf_counter() - started) * 1000))
+        headers["X-Nona-Overhead-Ms"] = overhead(time.perf_counter() - started)
         return JSONResponse(outgoing, headers=headers)
 
     sent = time.perf_counter()
-    reply = await upstream.post_json("/chat/completions", outgoing, request.headers)
+    with record.observer.stage(ProxyStage.UPSTREAM):
+        reply = await upstream.post_json("/chat/completions", outgoing, request.headers)
     upstream_s = time.perf_counter() - sent
+    record.upstream_failed = not reply.is_success
 
     def restore(text: str) -> str:
         return Nona.restore(text, conversation.mapping)
@@ -212,15 +238,16 @@ async def complete(
     headers.update(relayed_headers(reply.headers))
     content_type = reply.headers.get("content-type")
     mime = (content_type or "").split(";")[0].strip().lower()
-    try:  # strict JSON only; NaN, 1e999 or nesting deeper than Python's stack go down the text path
-        if not _is_json(mime):
-            raise ValueError
-        restored = _restore_json(_loads(reply.content), reply.is_success, restore)
-        content, media_type = json.dumps(restored, ensure_ascii=False).encode(), "application/json"
-    except (ValueError, RecursionError):
-        if reply.content and _textual(mime):  # restored as text, re-encoded and labelled UTF-8
-            content, media_type = restore(reply.text).encode(), f"{mime or 'text/plain'}; charset=utf-8"
-        else:  # empty or binary: relayed byte for byte
-            content, media_type = reply.content, content_type
-    headers["X-Nona-Overhead-Ms"] = str(max(0, round((time.perf_counter() - started - upstream_s) * 1000)))
+    with record.observer.stage(ProxyStage.RESTORE):
+        try:  # strict JSON only; NaN, 1e999 or nesting deeper than Python's stack go down the text path
+            if not _is_json(mime):
+                raise ValueError
+            restored = _restore_json(_loads(reply.content), reply.is_success, restore)
+            content, media_type = json.dumps(restored, ensure_ascii=False).encode(), "application/json"
+        except (ValueError, RecursionError):
+            if reply.content and _textual(mime):  # restored as text, re-encoded and labelled UTF-8
+                content, media_type = restore(reply.text).encode(), f"{mime or 'text/plain'}; charset=utf-8"
+            else:  # empty or binary: relayed byte for byte
+                content, media_type = reply.content, content_type
+    headers["X-Nona-Overhead-Ms"] = overhead(max(0.0, time.perf_counter() - started - upstream_s))
     return Response(content, status_code=reply.status_code, media_type=media_type, headers=headers)

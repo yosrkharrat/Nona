@@ -33,6 +33,7 @@ from nona.core.boundaries import (
 )
 from nona.core.linking import LITERAL_DETECTOR, PIECE_DETECTOR, LinkedEntity, Linker
 from nona.core.normalize import NormalizedDoc, normalize
+from nona.core.observe import Stage, observer
 from nona.core.types import Entity, EntityType, Span
 
 
@@ -168,18 +169,23 @@ class Pseudonymizer:
         for a, b in itertools.pairwise(ordered):
             if a.overlaps(b):
                 raise ValueError("spans must not overlap; run the resolver first")
-        kept = [s for s in ordered if self.policy(s.type) is not Policy.KEEP]
-        kept = sorted([*kept, *self._colliding_literals(original, kept)], key=Span.sort_key)
-        reversible = [s for s in kept if self.policy(s.type) is Policy.PSEUDONYMIZE]
-        seeds = seeds or {}
-        linked = self._linker.link(
-            original,
-            reversible,
-            reserved_numbers(original),
-            [seeds.get(s, frozenset()) for s in reversible],
-        )
-        entities = dict(zip(reversible, linked, strict=True))
+        watch = observer()
+        with watch.stage(Stage.LINK):
+            kept = [s for s in ordered if self.policy(s.type) is not Policy.KEEP]
+            kept = sorted([*kept, *self._colliding_literals(original, kept)], key=Span.sort_key)
+            reversible = [s for s in kept if self.policy(s.type) is Policy.PSEUDONYMIZE]
+            seeds = seeds or {}
+            linked = self._linker.link(
+                original,
+                reversible,
+                reserved_numbers(original),
+                [seeds.get(s, frozenset()) for s in reversible],
+            )
+            entities = dict(zip(reversible, linked, strict=True))
+        with watch.stage(Stage.REWRITE):
+            return self._rewrite(original, kept, entities)
 
+    def _rewrite(self, original: str, kept: list[Span], entities: dict[Span, LinkedEntity]) -> str:
         parts: list[str] = []
         pos = 0
         for span in kept:

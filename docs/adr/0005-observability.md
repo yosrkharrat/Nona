@@ -30,21 +30,29 @@ NFR-3 says Nona sends nothing anywhere except to the configured upstream.
 ## Decision
 
 1. **Traces: OpenTelemetry SDK, instrumented by hand.** There is one span per pipeline stage: `nona.normalize`,
-   `nona.detect` (with child spans per recognizer and for `ner.inference`), `nona.link`, `nona.rewrite`, `nona.upstream`
-   and `nona.restore`. We do **not** use the FastAPI or httpx auto-instrumentation packages, because they record URLs
+   `nona.detect` (with child spans `nona.recognize` per recognizer and `nona.ner.inference`), `nona.link`,
+   `nona.rewrite`, `nona.upstream` and `nona.restore`, under one `nona.request` span. The core reports its stages
+   through a dependency-free hook (`nona.core.observe`) that takes only enums, a recognizer name and a bool; the
+   proxy turns it into spans (#113). We do **not** use the FastAPI or httpx auto-instrumentation packages, because they record URLs
    and headers. Manual spans let us decide exactly which attributes exist.
 2. **Metrics: a Prometheus `/metrics` endpoint.** Prometheus pulls it, so Nona makes no outbound connection.
-   - `nona_requests_total{route, outcome}` with outcome in `ok | fail_closed | upstream_error | client_error`
-   - `nona_entities_total{type, source}` with source in `regex | checksum | ner | gazetteer | propagated`
-   - `nona_stage_duration_seconds{stage}` and `nona_overhead_seconds` (histograms)
-   - `nona_stream_ttft_overhead_seconds` (histogram), `nona_detection_cache_requests_total{result}`
+   - `nona_requests_total{route, outcome}` with outcome in `ok | fail_closed | upstream_error | client_error |
+     internal_error`, and route one of Nona's routes or `other` (a path can carry anything a client sent)
+   - `nona_entities_total{type, source}`, masked mentions, with source the detector's family: `regex | checksum |
+     context | phonenumbers | ner | gazetteer | propagated | look_ahead | denylist | piece | other`
+   - `nona_stage_duration_seconds{stage}` (summed over a request's messages) and `nona_overhead_seconds` (histograms)
+   - `nona_stream_ttft_overhead_seconds` (histogram, S6), `nona_detection_cache_requests_total{result}`
 3. **Logs: structlog JSON** with the deny-by-default field allowlist from deep dive G. Each line carries `trace_id` so logs and traces line up.
 4. **PII-free by construction:**
    - Every span attribute, metric label and log field comes from a typed allowlist (enums and numbers). The telemetry API does not accept free-form strings.
    - Never recorded: text, entity values, hashes of text, URLs with query strings, headers, the upstream API key, or a raw session id.
    - Label values come from closed enums, so the number of distinct series stays bounded.
+   - A field off the allowlist is dropped (a log line counts how many, never naming them). Spans never record an
+     exception: OpenTelemetry would copy its message, which can quote the text, into an event and the status
+     description; a failed span gets the ERROR status only.
 5. **Off by default, opt-in export.** `/metrics` is local. Traces go nowhere unless `observability.otlp_endpoint`
-   is set, which keeps NFR-3 true. With the default config, the OTel SDK runs with a no-op tracer provider.
+   is set, which keeps NFR-3 true. With the default config, the OTel SDK runs with a no-op tracer provider. Export
+   is OTLP/HTTP (the `otlp` extra), not gRPC, to keep grpcio out of the install.
 6. **The FR-19 leak test covers telemetry too.** The e2e suite runs with an in-memory span exporter and a metrics
    scrape, then searches spans, metric labels and logs for every gold PII value. Any match fails CI.
 7. **Demo stack:** `deploy/compose/observability/` runs Nona with the `grafana/otel-lgtm` image (collector,

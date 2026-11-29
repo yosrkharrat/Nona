@@ -71,7 +71,8 @@ each restored once; and the equivalent
 
 ### Response headers (PII-free)
 
-`X-Nona-Request-Id`, `X-Nona-Entities: PERSON=3,PHONE=1`, `X-Nona-Overhead-Ms: 41`. From the upstream, only retry
+`X-Nona-Request-Id` (on every response, errors included; Nona's log line carries it), `X-Nona-Entities:
+PERSON=3,PHONE=1`, `X-Nona-Overhead-Ms: 41`. From the upstream, only retry
 hints, request ids and quotas are relayed (`retry-after`, `retry-after-ms`, `x-should-retry`, `x-request-id`,
 `x-ratelimit-*`, `openai-*`) with `content-type`; a body Nona rewrites as text is labelled UTF-8.
 
@@ -239,7 +240,7 @@ logging:
   log_bodies: false                       # cannot be enabled with real upstreams
 observability:                            # ADR-0005
   metrics: true                           # GET /metrics, local pull, PII-free
-  otlp_endpoint: null                     # e.g. http://localhost:4317; null = traces go nowhere (NFR-3)
+  otlp_endpoint: null                     # OTLP/HTTP, e.g. http://localhost:4318 (`otlp` extra); null = nowhere (NFR-3)
   sample_ratio: 1.0
 sessions:                                 # stateful mode, ADR-0006
   backend: memory                         # memory | redis

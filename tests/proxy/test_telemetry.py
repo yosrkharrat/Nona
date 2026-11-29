@@ -1,0 +1,285 @@
+"""Telemetry (ADR-0005): a span per stage, Prometheus metrics, allowlisted JSON logs, a request id on every
+response. The FR-19 leak test is in `test_fr19.py`."""
+
+from __future__ import annotations
+
+import io
+import json
+from collections.abc import Iterator, Sequence
+
+import pytest
+import respx
+from fastapi.testclient import TestClient
+from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import StatusCode
+
+from nona.core.pipeline import DetectorError, Nona
+from nona.core.pseudonymize import AnonymizedConversation
+from nona.core.recognizers import default_recognizers
+from nona.core.recognizers.ner import NerRecognizer
+from nona.proxy.app import ProxySettings, create_app
+from nona.proxy.telemetry import LOG_FIELDS, SPAN_ATTRIBUTES, Outcome, Source, Telemetry, source
+from tests.core.test_ner import FakeModel
+from tests.proxy.test_chat import TEXT, UPSTREAM, ask, completion
+
+STAGES = ("normalize", "detect", "link", "rewrite", "upstream", "restore")
+
+
+class Observed:
+    def __init__(self, nona: Nona | None = None, **settings: object) -> None:
+        self.spans = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(SimpleSpanProcessor(self.spans))
+        self.logs = io.StringIO()
+        self.telemetry = Telemetry(tracer_provider=provider, log_stream=self.logs)
+        settings = {"upstream_base_url": UPSTREAM, **settings}
+        app = create_app(ProxySettings(**settings), nona or Nona(), ner=False, telemetry=self.telemetry)  # type: ignore[arg-type]
+        self.client = TestClient(app)
+        self.client.__enter__()  # runs the lifespan: the upstream client
+        OPEN.append(self.client)
+
+    def finished(self) -> Sequence[ReadableSpan]:
+        return self.spans.get_finished_spans()
+
+    def lines(self) -> list[dict[str, object]]:
+        return [json.loads(line) for line in self.logs.getvalue().splitlines()]
+
+    def scrape(self) -> str:
+        return self.client.get("/metrics").text
+
+
+OPEN: list[TestClient] = []
+
+
+@pytest.fixture(autouse=True)
+def _close_clients() -> Iterator[None]:
+    yield
+    while OPEN:
+        OPEN.pop().__exit__(None, None, None)
+
+
+@pytest.fixture
+def upstream() -> Iterator[respx.MockRouter]:
+    with respx.mock(base_url=UPSTREAM, assert_all_called=False) as router:
+        yield router
+
+
+def chat_ok(upstream: respx.MockRouter) -> None:
+    upstream.post("/chat/completions").respond(json=completion("Done, PERSON_1 will be called."))
+
+
+def test_every_stage_emits_its_span_in_the_request_trace(upstream: respx.MockRouter) -> None:
+    chat_ok(upstream)
+    o = Observed()
+    assert o.client.post("/v1/chat/completions", json=ask(o.client, TEXT)).status_code == 200
+    spans = o.finished()
+    names = {s.name for s in spans}
+    assert {f"nona.{stage}" for stage in STAGES} | {"nona.request", "nona.recognize"} <= names
+    (root,) = [s for s in spans if s.name == "nona.request"]
+    assert root.context is not None
+    # Detection runs in a worker thread: its spans still belong to the request's trace.
+    assert {s.context.trace_id for s in spans if s.context} == {root.context.trace_id}
+    detect = next(s for s in spans if s.name == "nona.detect")
+    assert detect.context is not None
+    parents = {s.parent.span_id if s.parent else None for s in spans if s.name == "nona.recognize"}
+    assert parents == {detect.context.span_id}
+
+
+def test_ner_inference_has_its_span(upstream: respx.MockRouter) -> None:
+    chat_ok(upstream)
+    model = FakeModel({"Ahmed Ben Salem": ("person", 0.9)})
+    o = Observed(Nona([*default_recognizers(), NerRecognizer(model)]))
+    o.client.post("/v1/chat/completions", json=ask(o.client, TEXT))
+    recognizers = [s.attributes.get("nona.recognizer") for s in o.finished() if s.attributes]
+    assert "ner" in recognizers
+    assert "nona.ner.inference" in {s.name for s in o.finished()}
+
+
+def test_span_attributes_come_from_the_allowlist(upstream: respx.MockRouter) -> None:
+    chat_ok(upstream)
+    o = Observed()
+    o.client.post("/v1/chat/completions", json=ask(o.client, TEXT))
+    for span in o.finished():
+        assert set(span.attributes or {}) <= set(SPAN_ATTRIBUTES), span.name
+        assert not span.events, span.name
+    root = next(s for s in o.finished() if s.name == "nona.request")
+    assert root.attributes == {
+        "nona.route": "/v1/chat/completions",
+        "http.request.method": "POST",
+        "http.response.status_code": 200,
+        "nona.outcome": "ok",
+        "nona.messages": 1,
+        "nona.entities": 3,
+        "nona.dry_run": False,
+    }
+
+
+def test_unknown_attribute_is_dropped() -> None:
+    telemetry = Telemetry(tracer_provider=TracerProvider())
+    with telemetry.span("nona.request", {"nona.route": "/v1/chat/Ahmed", "body": "Ahmed"}) as span:
+        assert span.attributes == {}  # type: ignore[attr-defined]
+
+
+class Failing:
+    def __init__(self, error: Exception) -> None:
+        self._error = error
+
+    def anonymize_messages(self, messages: Sequence[str]) -> AnonymizedConversation:
+        raise self._error
+
+
+def test_failed_span_has_no_message(upstream: respx.MockRouter) -> None:
+    o = Observed(Failing(RuntimeError("Ahmed Ben Salem")))  # type: ignore[arg-type]
+    assert o.client.post("/v1/chat/completions", json=ask(o.client, TEXT)).status_code == 500
+    root = next(s for s in o.finished() if s.name == "nona.request")
+    assert root.attributes
+    assert root.attributes["nona.outcome"] == "internal_error"
+    for span in o.finished():
+        assert not span.events
+        assert span.status.description is None
+    (line,) = o.lines()
+    assert line["event"] == "internal_error"
+    assert line["error_type"] == "RuntimeError"
+    assert "Ahmed" not in o.logs.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("nona", "path", "body", "status", "result"),
+    [
+        (Failing(DetectorError("gazetteer")), "/v1/chat/completions", None, 503, Outcome.FAIL_CLOSED),
+        (None, "/v1/chat/completions", {"messages": "nope"}, 400, Outcome.CLIENT_ERROR),
+        (None, "/v1/Ahmed-Ben-Salem", {}, 404, Outcome.CLIENT_ERROR),
+    ],
+)
+def test_outcomes_and_request_id_on_errors(
+    upstream: respx.MockRouter,
+    nona: Nona | None,
+    path: str,
+    body: dict[str, object] | None,
+    status: int,
+    result: Outcome,
+) -> None:
+    o = Observed(nona)
+    reply = o.client.post(path, json=ask(o.client, TEXT) if body is None else body)
+    assert reply.status_code == status
+    assert len(reply.headers["X-Nona-Request-Id"]) == 32
+    route = "other" if path.startswith("/v1/Ahmed") else path
+    assert f'nona_requests_total{{outcome="{result}",route="{route}"}} 1.0' in o.scrape()
+    (line,) = [line for line in o.lines() if line["route"] == route]
+    assert line["outcome"] == result.value
+    assert line["request_id"] == reply.headers["X-Nona-Request-Id"]
+    assert not upstream.calls
+
+
+def test_upstream_error_outcome(upstream: respx.MockRouter) -> None:
+    upstream.post("/chat/completions").respond(429, json={"error": {"message": "slow down"}})
+    o = Observed()
+    assert o.client.post("/v1/chat/completions", json=ask(o.client, TEXT)).status_code == 429
+    assert 'nona_requests_total{outcome="upstream_error",route="/v1/chat/completions"} 1.0' in o.scrape()
+
+
+def test_metrics(upstream: respx.MockRouter) -> None:
+    chat_ok(upstream)
+    o = Observed()
+    for _ in range(2):
+        o.client.post("/v1/chat/completions", json=ask(o.client, TEXT))
+    scrape = o.scrape()
+    assert 'nona_requests_total{outcome="ok",route="/v1/chat/completions"} 2.0' in scrape
+    assert 'nona_entities_total{source="gazetteer",type="PERSON"} 2.0' in scrape
+    assert 'nona_entities_total{source="phonenumbers",type="PHONE"} 2.0' in scrape
+    assert 'nona_entities_total{source="regex",type="EMAIL"} 2.0' in scrape
+    for stage in STAGES:
+        assert f'nona_stage_duration_seconds_count{{stage="{stage}"}} 2.0' in scrape
+    assert "nona_overhead_seconds_count 2.0" in scrape
+    assert 'nona_detection_cache_requests_total{result="miss"} 1.0' in scrape
+    assert 'nona_detection_cache_requests_total{result="hit"} 1.0' in scrape
+
+
+def test_metrics_can_be_turned_off() -> None:
+    assert Observed(metrics=False).client.get("/metrics").status_code == 404
+
+
+def test_log_line(upstream: respx.MockRouter) -> None:
+    chat_ok(upstream)
+    o = Observed()
+    reply = o.client.post("/v1/chat/completions", json=ask(o.client, TEXT))
+    (line,) = o.lines()
+    assert set(line) <= set(LOG_FIELDS)
+    root = next(s for s in o.finished() if s.name == "nona.request")
+    assert line["trace_id"] == format(root.context.trace_id, "032x")  # type: ignore[union-attr]
+    assert line["entities"] == {"EMAIL": 1, "PERSON": 1, "PHONE": 1}
+    assert line["overhead_ms"] == int(reply.headers["X-Nona-Overhead-Ms"])
+    assert (line["event"], line["level"], line["status"], line["messages"]) == ("request", "info", 200, 1)
+
+
+def test_log_allowlist_drops_unknown_fields_and_values() -> None:
+    logs = io.StringIO()
+    telemetry = Telemetry(log_stream=logs)
+    telemetry.log.info("request", route="/v1/Ahmed", body="Ahmed", status=200, entities={"Ahmed": 1})
+    telemetry.log.info("Ahmed Ben Salem")
+    first, second = (json.loads(line) for line in logs.getvalue().splitlines())
+    assert first == {
+        "event": "request",
+        "level": "info",
+        "timestamp": first["timestamp"],
+        "status": 200,
+        "dropped_fields": 3,
+    }
+    assert "event" not in second
+    assert second["dropped_fields"] == 1
+    assert "Ahmed" not in logs.getvalue()
+
+
+def test_no_endpoint_means_no_op_tracer() -> None:
+    telemetry = Telemetry.from_settings(ProxySettings())
+    with telemetry.span("nona.request") as span:
+        assert not span.is_recording()
+
+
+def test_otlp_endpoint_builds_an_exporter() -> None:
+    telemetry = Telemetry.from_settings(
+        ProxySettings(otlp_endpoint="http://localhost:4318", sample_ratio=0.5)
+    )
+    with telemetry.span("nona.request") as span:
+        assert span.get_span_context().is_valid
+    telemetry.shutdown()
+
+
+def test_span_on_error_sets_status_only() -> None:
+    spans = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(spans))
+    telemetry = Telemetry(tracer_provider=provider)
+    with pytest.raises(ValueError, match="Ahmed"), telemetry.span("nona.detect"):
+        raise ValueError("Ahmed Ben Salem")
+    (span,) = spans.get_finished_spans()
+    assert span.status.status_code is StatusCode.ERROR
+    assert span.status.description is None
+    assert not span.events
+
+
+@pytest.mark.parametrize(
+    ("detector", "expected"),
+    [
+        ("regex:email", Source.REGEX),
+        ("checksum:iban", Source.CHECKSUM),
+        ("context:cin", Source.CONTEXT),
+        ("phonenumbers", Source.PHONENUMBERS),
+        ("gazetteer", Source.GAZETTEER),
+        ("ner", Source.NER),
+        ("propagation", Source.PROPAGATED),
+        ("look-ahead", Source.LOOK_AHEAD),
+        ("denylist", Source.DENYLIST),
+        ("piece", Source.PIECE),
+        ("my recognizer", Source.OTHER),
+    ],
+)
+def test_source(detector: str, expected: Source) -> None:
+    assert source(detector) is expected
+
+
+def test_sample_ratio_checked() -> None:
+    with pytest.raises(ValueError, match="sample_ratio"):
+        ProxySettings(sample_ratio=1.5)

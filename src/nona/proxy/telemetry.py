@@ -1,0 +1,416 @@
+"""Telemetry for the proxy (ADR-0005): OpenTelemetry spans, Prometheus metrics, structlog JSON logs.
+
+PII-free by construction (deep dive G, FR-19). Span names, span attributes, metric labels and log fields all
+come from closed sets written here:
+
+- span attributes and log fields pass an allowlist: a field whose name or value is not on it is dropped, and
+  a log line counts what it dropped (`dropped_fields`), never naming it;
+- metric labels are enums (`Outcome`, `Source`, stages) or a route from `ROUTES`, else `other`;
+- spans never record an exception: OpenTelemetry would copy its message, which can quote the text, into an
+  event and the status description. A failed span gets the ERROR status, nothing more.
+
+Spans go nowhere unless `otlp_endpoint` is set: the default tracer provider is a no-op (NFR-3). Metrics live
+in a registry of their own, read through `GET /metrics`.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import sys
+import threading
+import time
+from collections import Counter as Tally
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import TYPE_CHECKING, Literal, TextIO
+
+import structlog
+from opentelemetry import trace
+from opentelemetry.sdk.resources import Resource
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from opentelemetry.sdk.trace.sampling import ParentBased, TraceIdRatioBased
+from opentelemetry.trace import Status, StatusCode
+from prometheus_client import CollectorRegistry, Counter, Histogram
+
+from nona.core.linking import PIECE_DETECTOR
+from nona.core.observe import Stage
+from nona.core.recognizers import default_recognizers
+from nona.core.recognizers.ner import NER
+from nona.core.resolver import DENYLIST, PROPAGATION
+from nona.core.types import EntityType
+from nona.proxy.errors import ERROR_CODES, ErrorCode
+
+if TYPE_CHECKING:
+    from nona.core.pseudonymize import AnonymizedConversation
+    from nona.proxy.settings import ProxySettings
+
+OTHER = "other"
+ROUTES = frozenset({"/v1/chat/completions", "/v1/models", "/healthz", "/metrics"})
+METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
+CUSTOM = "custom"
+RECOGNIZERS = frozenset({r.name for r in default_recognizers()} | {NER})
+
+
+class Outcome(StrEnum):
+    OK = "ok"
+    FAIL_CLOSED = "fail_closed"  # detection failed or ran out of time; nothing was sent (ADR-0003)
+    UPSTREAM_ERROR = "upstream_error"  # the upstream failed, or answered with an error
+    CLIENT_ERROR = "client_error"
+    INTERNAL_ERROR = "internal_error"
+
+
+class ProxyStage(StrEnum):
+    UPSTREAM = "upstream"
+    RESTORE = "restore"
+
+
+STAGES = frozenset({*Stage, *ProxyStage})
+
+
+class Source(StrEnum):
+    """What found a masked mention: the family of its detector."""
+
+    REGEX = "regex"
+    CHECKSUM = "checksum"
+    CONTEXT = "context"
+    PHONENUMBERS = "phonenumbers"
+    NER = "ner"
+    GAZETTEER = "gazetteer"
+    PROPAGATED = "propagated"
+    LOOK_AHEAD = "look_ahead"
+    DENYLIST = "denylist"
+    PIECE = "piece"
+    OTHER = "other"
+
+
+_SOURCES = {
+    "regex": Source.REGEX,
+    "checksum": Source.CHECKSUM,
+    "context": Source.CONTEXT,
+    "phonenumbers": Source.PHONENUMBERS,
+    NER: Source.NER,
+    "gazetteer": Source.GAZETTEER,
+    PROPAGATION: Source.PROPAGATED,
+    "look-ahead": Source.LOOK_AHEAD,
+    DENYLIST: Source.DENYLIST,
+    PIECE_DETECTOR: Source.PIECE,
+}
+_FAIL_CLOSED: frozenset[ErrorCode] = frozenset({"nona_detector_unavailable", "nona_detector_timeout"})
+_UPSTREAM: frozenset[ErrorCode] = frozenset({"nona_upstream_timeout", "nona_upstream_unavailable"})
+
+
+def source(detector: str) -> Source:
+    """`regex:email` → `regex`. A detector this table doesn't know (a custom recognizer) is `other`."""
+    return _SOURCES.get(detector.split(":", 1)[0], Source.OTHER)
+
+
+def route_label(path: str) -> str:
+    """The path when it is one of Nona's routes, else `other`: a path can carry anything a client sent."""
+    return path if path in ROUTES else OTHER
+
+
+def method_label(method: str) -> str:
+    return method if method in METHODS else OTHER
+
+
+def recognizer_label(name: str) -> str:
+    """A built-in recognizer's name; any other (a custom recognizer, named in a config) is `custom`."""
+    return name if name in RECOGNIZERS else CUSTOM
+
+
+def outcome(status: int, code: ErrorCode | None, upstream_failed: bool) -> Outcome:
+    if code in _FAIL_CLOSED:
+        return Outcome.FAIL_CLOSED
+    if code in _UPSTREAM or upstream_failed:
+        return Outcome.UPSTREAM_ERROR
+    if status >= 500:
+        return Outcome.INTERNAL_ERROR
+    if status >= 400:
+        return Outcome.CLIENT_ERROR
+    return Outcome.OK
+
+
+# --- allowlists -------------------------------------------------------------------------------------------
+
+Check = Callable[[object], bool]
+_HEX32 = re.compile(r"[0-9a-f]{32}")
+_HEX16 = re.compile(r"[0-9a-f]{16}")
+_ISO = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z")
+_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+_ENTITY_TYPES = frozenset(t.value for t in EntityType)
+
+
+def _count(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 2**31
+
+
+def _one_of(allowed: frozenset[str]) -> Check:
+    return lambda value: isinstance(value, str) and value in allowed
+
+
+def _matches(pattern: re.Pattern[str]) -> Check:
+    return lambda value: isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def _entity_counts(value: object) -> bool:
+    if not isinstance(value, Mapping):
+        return False
+    items: Mapping[object, object] = value  # pyright: ignore[reportUnknownVariableType]
+    return all(k in _ENTITY_TYPES and _count(v) for k, v in items.items())
+
+
+def _boolean(value: object) -> bool:
+    return isinstance(value, bool)
+
+
+_ROUTE = _one_of(ROUTES | {OTHER})
+_METHOD = _one_of(METHODS | {OTHER})
+_OUTCOME = _one_of(frozenset(Outcome))
+_ERROR_CODE = _one_of(ERROR_CODES)
+
+SPAN_ATTRIBUTES: dict[str, Check] = {
+    "nona.route": _ROUTE,
+    "http.request.method": _METHOD,
+    "http.response.status_code": _count,
+    "nona.outcome": _OUTCOME,
+    "nona.error.code": _ERROR_CODE,
+    "nona.recognizer": _one_of(RECOGNIZERS | {CUSTOM}),
+    "nona.messages": _count,
+    "nona.entities": _count,
+    "nona.dry_run": _boolean,
+}
+LOG_FIELDS: dict[str, Check] = {
+    "event": _one_of(frozenset({"request", "internal_error"})),
+    "level": _one_of(frozenset({"debug", "info", "warning", "error", "critical"})),
+    "timestamp": _matches(_ISO),
+    "request_id": _matches(_HEX32),
+    "trace_id": _matches(_HEX32),
+    "span_id": _matches(_HEX16),
+    "route": _ROUTE,
+    "method": _METHOD,
+    "status": _count,
+    "outcome": _OUTCOME,
+    "error_code": _ERROR_CODE,
+    "error_type": _matches(_IDENTIFIER),  # an exception's class name: code, never the message
+    "duration_ms": _count,
+    "overhead_ms": _count,
+    "messages": _count,
+    "entities": _entity_counts,
+    "dry_run": _boolean,
+}
+
+
+def allowed(table: Mapping[str, Check], fields: Mapping[str, object]) -> tuple[dict[str, object], int]:
+    """The fields `table` allows, and how many were dropped."""
+    kept = {k: v for k, v in fields.items() if (check := table.get(k)) is not None and check(v)}
+    return kept, len(fields) - len(kept)
+
+
+def _allowlist(
+    _logger: object, _method: str, event: structlog.typing.EventDict
+) -> structlog.typing.EventDict:
+    """The last processor before rendering: deny by default (deep dive G)."""
+    kept, dropped = allowed(LOG_FIELDS, event)
+    if dropped:
+        kept["dropped_fields"] = dropped
+    return kept
+
+
+# --- metrics ----------------------------------------------------------------------------------------------
+
+
+class Metrics:
+    """Prometheus metrics in a registry of their own (not the process-wide one)."""
+
+    def __init__(self) -> None:
+        self.registry = CollectorRegistry()
+        self.requests = Counter(
+            "nona_requests", "Requests by route and outcome.", ["route", "outcome"], registry=self.registry
+        )
+        self.entities = Counter(
+            "nona_entities", "Masked mentions by entity type and source.", ["type", "source"],
+            registry=self.registry,
+        )  # fmt: skip
+        self.stage_duration = Histogram(
+            "nona_stage_duration_seconds", "Time per pipeline stage, per request.", ["stage"],
+            registry=self.registry,
+        )  # fmt: skip
+        self.overhead = Histogram(
+            "nona_overhead_seconds", "Time Nona adds to a request, upstream excluded.", registry=self.registry
+        )
+        self.cache = Counter(
+            "nona_detection_cache_requests", "Detection cache lookups by result.", ["result"],
+            registry=self.registry,
+        )  # fmt: skip
+
+    def request(self, route: str, result: Outcome) -> None:
+        self.requests.labels(route_label(route), result.value).inc()
+
+    def stage(self, stage: Stage | ProxyStage, seconds: float) -> None:
+        self.stage_duration.labels(stage.value).observe(seconds)
+
+
+def mentions(conversation: AnonymizedConversation) -> Tally[tuple[EntityType, Source]]:
+    """Masked mentions by type and source: every pseudonymized and every redacted span."""
+    found: Tally[tuple[EntityType, Source]] = Tally()
+    for message in conversation.messages:
+        found.update((e.type, source(m.detector)) for e in message.entities for m in e.mentions)
+        found.update((s.type, source(s.detector)) for s in message.redacted)
+    return found
+
+
+# --- per request ------------------------------------------------------------------------------------------
+
+SpanName = Literal[
+    "nona.request",
+    "nona.normalize",
+    "nona.detect",
+    "nona.link",
+    "nona.rewrite",
+    "nona.upstream",
+    "nona.restore",
+    "nona.recognize",
+    "nona.ner.inference",
+]
+
+
+@dataclass
+class RequestRecord:
+    """What a request's handlers tell the middleware for its span, metric and log line. Counts and codes."""
+
+    observer: RequestObserver
+    request_id: str
+    error_code: ErrorCode | None = None
+    upstream_failed: bool = False
+    messages: int | None = None
+    entities: dict[str, int] = field(default_factory=lambda: {})
+    dry_run: bool | None = None
+    overhead_ms: int | None = None
+
+
+class RequestObserver:
+    """The pipeline's observer for one request (`nona.core.observe`): a span per stage, recognizer and NER
+    inference, and stage times summed over the messages, recorded once when the request ends. A detection
+    abandoned at its deadline may still run: what it reports after `finish` is not recorded."""
+
+    def __init__(self, telemetry: Telemetry) -> None:
+        self._telemetry = telemetry
+        self._lock = threading.Lock()
+        self._durations: dict[Stage | ProxyStage, float] = {}
+        self._open = True
+
+    @contextmanager
+    def stage(self, stage: Stage | ProxyStage) -> Iterator[None]:
+        started = time.perf_counter()
+        try:
+            with self._telemetry.span(f"nona.{stage.value}"):  # pyright: ignore[reportArgumentType]
+                yield
+        finally:
+            elapsed = time.perf_counter() - started
+            with self._lock:
+                if self._open:
+                    self._durations[stage] = self._durations.get(stage, 0.0) + elapsed
+
+    @contextmanager
+    def recognizer(self, name: str) -> Iterator[None]:
+        with self._telemetry.span("nona.recognize", {"nona.recognizer": recognizer_label(name)}):
+            yield
+
+    @contextmanager
+    def ner_inference(self) -> Iterator[None]:
+        with self._telemetry.span("nona.ner.inference"):
+            yield
+
+    def cache(self, *, hit: bool) -> None:
+        self._telemetry.metrics.cache.labels("hit" if hit else "miss").inc()
+
+    def finish(self) -> None:
+        with self._lock:
+            self._open = False
+            durations = dict(self._durations)
+        for stage, seconds in durations.items():
+            self._telemetry.metrics.stage(stage, seconds)
+
+
+def _tracer_provider(settings: ProxySettings) -> trace.TracerProvider:
+    if settings.otlp_endpoint is None:
+        return trace.NoOpTracerProvider()  # NFR-3: no endpoint, nothing leaves
+    try:
+        from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+    except ImportError:
+        raise RuntimeError(
+            "observability.otlp_endpoint is set but the OTLP exporter is missing: install nona[otlp]"
+        ) from None
+    endpoint = settings.otlp_endpoint.rstrip("/")
+    if not endpoint.endswith("/v1/traces"):
+        endpoint += "/v1/traces"
+    provider = TracerProvider(
+        resource=Resource.create({"service.name": "nona"}),
+        sampler=ParentBased(TraceIdRatioBased(settings.sample_ratio)),
+    )
+    provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=endpoint)))
+    return provider
+
+
+class Telemetry:
+    """Spans, metrics and logs for one app. Tests pass their own tracer provider and log stream."""
+
+    def __init__(
+        self,
+        *,
+        tracer_provider: trace.TracerProvider | None = None,
+        log_stream: TextIO | None = None,
+        log_level: int = logging.INFO,
+    ) -> None:
+        self._provider = tracer_provider if tracer_provider is not None else trace.NoOpTracerProvider()
+        self.tracer = self._provider.get_tracer("nona")
+        self.metrics = Metrics()
+        self.log: structlog.typing.FilteringBoundLogger = structlog.wrap_logger(
+            structlog.PrintLogger(log_stream if log_stream is not None else sys.stderr),
+            wrapper_class=structlog.make_filtering_bound_logger(log_level),
+            processors=[
+                structlog.processors.add_log_level,
+                structlog.processors.TimeStamper(fmt="iso", utc=True),
+                _allowlist,
+                structlog.processors.JSONRenderer(),
+            ],
+        )
+
+    @classmethod
+    def from_settings(cls, settings: ProxySettings) -> Telemetry:
+        return cls(tracer_provider=_tracer_provider(settings))
+
+    def shutdown(self) -> None:
+        """Flush and stop the span exporter, if any."""
+        shutdown = getattr(self._provider, "shutdown", None)
+        if callable(shutdown):
+            shutdown()
+
+    def begin(self, request_id: str) -> RequestRecord:
+        return RequestRecord(RequestObserver(self), request_id)
+
+    @contextmanager
+    def span(self, name: SpanName, attributes: Mapping[str, object] | None = None) -> Iterator[trace.Span]:
+        """A span with allowlisted attributes, current while the block runs. An exception sets the ERROR
+        status, without its message, and is re-raised."""
+        kept, _ = allowed(SPAN_ATTRIBUTES, attributes or {})
+        with self.tracer.start_as_current_span(
+            name,
+            attributes=kept,  # pyright: ignore[reportArgumentType]
+            record_exception=False,
+            set_status_on_exception=False,
+        ) as current:
+            try:
+                yield current
+            except BaseException:
+                current.set_status(Status(StatusCode.ERROR))
+                raise
+
+    @staticmethod
+    def annotate(current: trace.Span, attributes: Mapping[str, object]) -> None:
+        kept, _ = allowed(SPAN_ATTRIBUTES, attributes)
+        current.set_attributes(kept)  # pyright: ignore[reportArgumentType]

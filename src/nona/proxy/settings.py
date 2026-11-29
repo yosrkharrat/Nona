@@ -16,3 +16,11 @@ class ProxySettings:
     detector_timeout_ms: int = 2000
     max_detections: int = 4  # detections running at once, abandoned ones included
     max_body_bytes: int = 8_000_000
+    # `observability:` (ADR-0005). `/metrics` is local; spans leave only for an OTLP/HTTP endpoint (NFR-3).
+    metrics: bool = True
+    otlp_endpoint: str | None = None  # e.g. http://localhost:4318; needs the `otlp` extra
+    sample_ratio: float = 1.0
+
+    def __post_init__(self) -> None:
+        if not 0.0 <= self.sample_ratio <= 1.0:
+            raise ValueError("sample_ratio must be in [0, 1]")
