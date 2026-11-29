@@ -348,18 +348,13 @@ def test_finished_observer_records_nothing() -> None:
 
 
 class Stop(BaseException):
-    """Not an `Exception` and not a cancellation, like `SystemExit`."""
+    """Not an `Exception`, like `SystemExit` or `KeyboardInterrupt`: the server stopping."""
 
 
-@pytest.mark.parametrize(
-    ("error", "result", "status_code"),
-    [(asyncio.CancelledError, "cancelled", StatusCode.UNSET), (Stop, "internal_error", StatusCode.ERROR)],
-)
-def test_request_ended_by_a_base_exception_is_counted_and_logged(
-    error: type[BaseException], result: str, status_code: StatusCode
-) -> None:
-    """Cancelled from outside (client gone, shutdown): the middleware itself is cancelled mid-request. Any
-    other `BaseException` is still counted and logged, as Nona's own failure."""
+@pytest.mark.parametrize("error", [asyncio.CancelledError, Stop])
+def test_stopped_request_is_counted_and_logged(error: type[BaseException]) -> None:
+    """Stopped from outside (client gone, Ctrl+C, shutdown): the middleware itself is interrupted
+    mid-request. Counted and logged as cancelled, not as a failure."""
     o = Observed()
     app = o.client.app
     dispatch = next(m.kwargs["dispatch"] for m in app.user_middleware)  # type: ignore[attr-defined]
@@ -377,20 +372,21 @@ def test_request_ended_by_a_base_exception_is_counted_and_logged(
     }
     with pytest.raises(error):
         asyncio.run(dispatch(Request(scope), call_next))
-    assert f'nona_requests_total{{outcome="{result}",route="/healthz"}} 1.0' in o.scrape()
-    line = next(line for line in o.lines() if line["outcome"] == result)
+    assert 'nona_requests_total{outcome="cancelled",route="/healthz"} 1.0' in o.scrape()
+    line = next(line for line in o.lines() if line["outcome"] == "cancelled")
     assert "status" not in line
     root = next(s for s in o.finished() if s.name == "nona.request")
-    assert root.status.status_code is status_code  # a client hanging up isn't a failure (ADR-0005)
+    assert root.status.status_code is StatusCode.UNSET  # a client hanging up isn't a failure (ADR-0005)
     assert root.attributes is not None
-    assert root.attributes["nona.outcome"] == result
+    assert root.attributes["nona.outcome"] == "cancelled"
 
 
 @pytest.mark.parametrize(
-    ("error", "status_code"), [(asyncio.CancelledError, StatusCode.UNSET), (Stop, StatusCode.ERROR)]
+    ("error", "status_code"),
+    [(asyncio.CancelledError, StatusCode.UNSET), (Stop, StatusCode.UNSET), (KeyError, StatusCode.ERROR)],
 )
-def test_span_status_on_a_base_exception(error: type[BaseException], status_code: StatusCode) -> None:
-    """Stage spans too: a cancellation leaves the status unset, anything else sets ERROR."""
+def test_span_status(error: type[BaseException], status_code: StatusCode) -> None:
+    """Stage spans too: an `Exception` sets ERROR; a stop (any other `BaseException`) leaves it unset."""
     spans = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(spans))
