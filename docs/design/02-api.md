@@ -190,13 +190,13 @@ server:
   inspection_api: true
 detection:
   languages: [fr, en, ar, aeb]            # aeb = Tunisian Arabic (ISO 639-3)
-  ner: required                           # required (also when the key is left out) | disabled. Required: if the
-                                          # `ner` extra or the pulled weights are missing, or loading fails,
-                                          # `nona serve`, `nona scan` and `Nona.from_config` fail, whatever on_detector_error
-                                          # says (ADR-0003). disabled = run without the model, on purpose: a
-                                          # warning at startup, `"ner": false` in /healthz. Any other value,
-                                          # including an empty one, is a config error. Dev leak rate: 30.5%
-                                          # without the model, 4.1% with it (06 §6)
+  ner: required                           # required (also when the key is left out) | disabled. Required: if the `ner`
+                                          # extra or the pulled weights are missing, or loading fails, `nona serve`,
+                                          # `nona scan` and `Nona.from_config` fail, whatever on_detector_error says
+                                          # (ADR-0003). disabled = run without the model, on purpose: a warning at
+                                          # startup, `"ner": false` in /healthz. Any other value, including an empty
+                                          # one, is a config error. Dev leak rate: 30.5% without the model, 4.1% with it
+                                          # (06 §6)
   ner_model: urchade/gliner_multi-v2.1    # revision and file hashes pinned in nona.models (ADR-0008)
   ner_threshold: 0.5                      # ADR-0008: 0.4 finds 2 more names but doubles touched distractors
   detector_timeout_ms: 2000
