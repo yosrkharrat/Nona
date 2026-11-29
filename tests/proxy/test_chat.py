@@ -228,3 +228,94 @@ def test_other_detector_crash_fails_closed(upstream: respx.MockRouter) -> None:
     assert response.json()["error"]["code"] == "nona_internal_error"
     assert "Ahmed" not in response.text
     assert not route.called
+
+
+# --- final review --------------------------------------------------------------------------------
+
+
+def test_abandoned_detections_count_against_the_limit(upstream: respx.MockRouter) -> None:
+    """A timed-out detection keeps its thread; it must keep its slot too, or abandoned work piles up."""
+    route = upstream.post("/chat/completions").respond(200, json=completion("ok"))
+    with client(_Failing(delay_s=0.5), detector_timeout_ms=50, max_detections=1) as c:
+        first = c.post("/v1/chat/completions", json=ask(c, TEXT))
+        second = c.post("/v1/chat/completions", json=ask(c, TEXT))
+    assert first.status_code == 504
+    assert second.status_code == 503
+    assert second.json()["error"]["code"] == "nona_detector_busy"
+    assert not route.called
+
+
+def test_body_too_large(upstream: respx.MockRouter) -> None:
+    route = upstream.post("/chat/completions").respond(200, json=completion("ok"))
+    with client(max_body_bytes=1000) as c:
+        response = c.post("/v1/chat/completions", json=ask(c, "x" * 2000))
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "nona_body_too_large"
+    assert not route.called
+
+
+def test_nan_in_body_is_invalid(upstream: respx.MockRouter) -> None:
+    route = upstream.post("/chat/completions").respond(200, json=completion("ok"))
+    raw = b'{"model": "m", "temperature": NaN, "messages": [{"role": "user", "content": "hi"}]}'
+    with client() as c:
+        response = c.post("/v1/chat/completions", content=raw, headers={"content-type": "application/json"})
+    assert response.status_code == 400
+    assert not route.called
+
+
+def test_safe_upstream_headers_relayed(upstream: respx.MockRouter) -> None:
+    headers = {
+        "retry-after": "7",
+        "x-request-id": "req_abc",
+        "x-ratelimit-remaining-requests": "0",
+        "openai-processing-ms": "12",
+        "set-cookie": "s=1",
+        "x-other": "no",
+    }
+    upstream.post("/chat/completions").respond(429, json={"error": {"message": "slow down"}}, headers=headers)
+    with client() as c:
+        response = c.post("/v1/chat/completions", json=ask(c, TEXT))
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "7"
+    assert response.headers["x-request-id"] == "req_abc"
+    assert response.headers["x-ratelimit-remaining-requests"] == "0"
+    assert response.headers["openai-processing-ms"] == "12"
+    assert "set-cookie" not in response.headers
+    assert "x-other" not in response.headers
+
+
+def test_models_relays_safe_headers(upstream: respx.MockRouter) -> None:
+    upstream.get("/models").respond(200, json={"data": []}, headers={"x-request-id": "r1", "x-other": "no"})
+    with client() as c:
+        response = c.get("/v1/models")
+    assert response.headers["x-request-id"] == "r1"
+    assert "x-other" not in response.headers
+
+
+def test_text_reply_is_relabelled_utf8(upstream: respx.MockRouter) -> None:
+    upstream.post("/chat/completions").respond(
+        200,
+        content="café PERSON_1".encode("latin-1"),
+        headers={"content-type": "text/plain; charset=iso-8859-1"},
+    )
+    with client() as c:
+        response = c.post("/v1/chat/completions", json=ask(c, TEXT))
+    assert response.headers["content-type"] == "text/plain; charset=utf-8"
+    assert response.text == "café Ahmed Ben Salem"
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [
+        ({"detail": "PERSON_1"}, {"detail": "Ahmed Ben Salem"}),
+        (["PERSON_1", 3], ["Ahmed Ben Salem", 3]),
+        ("say PERSON_1", "say Ahmed Ben Salem"),
+    ],
+)
+def test_other_json_replies_restored_as_json(
+    upstream: respx.MockRouter, reply: object, expected: object
+) -> None:
+    upstream.post("/chat/completions").respond(200, json=reply)
+    with client() as c:
+        response = c.post("/v1/chat/completions", json=ask(c, TEXT))
+    assert response.json() == expected

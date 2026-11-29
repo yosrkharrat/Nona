@@ -4,6 +4,7 @@ restore the answer. The mapping lives only in this request's frames and is dropp
 from __future__ import annotations
 
 import json
+import threading
 import time
 import uuid
 from collections import Counter
@@ -21,7 +22,7 @@ from nona.core.walker import JSON, replace_request_texts, request_texts, restore
 from nona.proxy.errors import NonaError
 from nona.proxy.schema import ChatCompletionRequest
 from nona.proxy.settings import ProxySettings
-from nona.proxy.upstream import Upstream
+from nona.proxy.upstream import Upstream, relayed_headers
 
 
 def entity_header(conversation: AnonymizedConversation) -> str:
@@ -32,9 +33,16 @@ def entity_header(conversation: AnonymizedConversation) -> str:
     return ",".join(f"{kind}={n}" for kind, n in sorted(counts.items()))
 
 
-async def _body(request: Request) -> dict[str, JSON]:
+def _not_json(_literal: str) -> JSON:
+    raise ValueError
+
+
+async def _body(request: Request, max_bytes: int) -> dict[str, JSON]:
+    raw = await request.body()
+    if len(raw) > max_bytes:
+        raise NonaError(413, "nona_body_too_large", "the request body is too large", "invalid_request_error")
     try:
-        body: JSON = json.loads(await request.body())
+        body: JSON = json.loads(raw, parse_constant=_not_json)  # NaN/Infinity: not JSON, can't be forwarded
     except ValueError:
         body = None
     if not isinstance(body, dict):
@@ -55,13 +63,33 @@ async def _body(request: Request) -> dict[str, JSON]:
     return body
 
 
-async def anonymize(nona: Nona, texts: list[str], timeout_s: float) -> AnonymizedConversation:
+class _BusyError(RuntimeError):
+    pass
+
+
+async def anonymize(
+    nona: Nona, texts: list[str], timeout_s: float, slots: threading.BoundedSemaphore
+) -> AnonymizedConversation:
     """Detection in a worker thread, under a deadline. A detector error or a timeout fails closed: nothing is
     forwarded (ADR-0003). A thread can't be killed, so a timed-out detection finishes in the background and
-    its result is dropped. The detector's own message is never copied (deep dive G)."""
+    its result is dropped; it keeps its slot in `slots` until it really ends, so abandoned work can't pile up
+    (when every slot is taken, 503 at once). The detector's own message is never copied (deep dive G)."""
+
+    def detect() -> AnonymizedConversation:
+        if not slots.acquire(blocking=False):
+            raise _BusyError
+        try:
+            return nona.anonymize_messages(texts)
+        finally:
+            slots.release()
+
     try:
         with anyio.fail_after(timeout_s):
-            return await anyio.to_thread.run_sync(nona.anonymize_messages, texts, abandon_on_cancel=True)
+            return await anyio.to_thread.run_sync(detect, abandon_on_cancel=True)
+    except _BusyError:
+        raise NonaError(
+            503, "nona_detector_busy", "the detector is busy; nothing was sent upstream"
+        ) from None
     except DetectorError:
         raise NonaError(
             503, "nona_detector_unavailable", "the detector failed; nothing was sent upstream"
@@ -72,11 +100,17 @@ async def anonymize(nona: Nona, texts: list[str], timeout_s: float) -> Anonymize
         ) from None
 
 
-async def complete(request: Request, settings: ProxySettings, nona: Nona, upstream: Upstream) -> Response:
+async def complete(
+    request: Request,
+    settings: ProxySettings,
+    nona: Nona,
+    upstream: Upstream,
+    slots: threading.BoundedSemaphore,
+) -> Response:
     started = time.perf_counter()
-    body = await _body(request)
+    body = await _body(request, settings.max_body_bytes)
     texts = request_texts(body, on_image=settings.on_image)
-    conversation = await anonymize(nona, texts, settings.detector_timeout_ms / 1000)
+    conversation = await anonymize(nona, texts, settings.detector_timeout_ms / 1000, slots)
     outgoing = replace_request_texts(body, conversation.texts, on_image=settings.on_image)
     headers = {"X-Nona-Request-Id": uuid.uuid4().hex}
     entities = entity_header(conversation)
@@ -94,15 +128,18 @@ async def complete(request: Request, settings: ProxySettings, nona: Nona, upstre
     def restore(text: str) -> str:
         return Nona.restore(text, conversation.mapping)
 
-    media_type = reply.headers.get("content-type")
+    headers.update(relayed_headers(reply.headers))
     try:
-        answer: JSON = reply.json()
-    except ValueError:
-        answer = None
-    if isinstance(answer, dict):
-        restored = restore_response(answer, restore) if reply.is_success else restore_strings(answer, restore)
-        content = json.dumps(restored, ensure_ascii=False).encode()
+        answer: JSON = json.loads(reply.content)
+    except ValueError:  # not JSON: restored as text, re-encoded and labelled UTF-8
+        mime = reply.headers.get("content-type", "text/plain").split(";")[0].strip() or "text/plain"
+        content, media_type = restore(reply.text).encode(), f"{mime}; charset=utf-8"
     else:
-        content = restore(reply.text).encode()
+        choices = answer.get("choices") if isinstance(answer, dict) else None
+        if reply.is_success and isinstance(answer, dict) and isinstance(choices, list):
+            restored = restore_response(answer, restore)
+        else:  # an error, or JSON that isn't a completion: every string value (it can echo the prompt)
+            restored = restore_strings(answer, restore)
+        content, media_type = json.dumps(restored, ensure_ascii=False).encode(), "application/json"
     headers["X-Nona-Overhead-Ms"] = str(max(0, round((time.perf_counter() - started - upstream_s) * 1000)))
     return Response(content, status_code=reply.status_code, media_type=media_type, headers=headers)

@@ -70,7 +70,9 @@ client.chat.completions.create(model="gpt-4o-mini", messages=[...], stream=True)
 
 ### Response headers (PII-free)
 
-`X-Nona-Request-Id`, `X-Nona-Entities: PERSON=3,PHONE=1`, `X-Nona-Overhead-Ms: 41`
+`X-Nona-Request-Id`, `X-Nona-Entities: PERSON=3,PHONE=1`, `X-Nona-Overhead-Ms: 41`. From the upstream, only retry
+hints, request ids and quotas are relayed (`retry-after`, `retry-after-ms`, `x-should-retry`, `x-request-id`,
+`x-ratelimit-*`, `openai-*`) with `content-type`; a body Nona rewrites as text is labelled UTF-8.
 
 ### Errors
 
@@ -80,6 +82,8 @@ Errors use the OpenAI error shape (`{"error": {"message", "type", "code"}}`) so 
 |---|---|---|
 | 503 | `nona_detector_unavailable` | Detector crashed or failed at runtime → **fail closed**, nothing forwarded. A model that is missing or fails to load never gets this far: it loads before the port opens, and `nona serve` exits; under `detection.ner: disabled` the model is never a reason for it, but a crashing recognizer still is |
 | 504 | `nona_detector_timeout` | Detection exceeded `detector_timeout_ms` |
+| 503 | `nona_detector_busy` | Every detection slot is taken (a timed-out detection keeps its slot until its thread ends) |
+| 413 | `nona_body_too_large` | The body is over the size limit (8 MB by default) |
 | 422 | `nona_unsupported_content` | Image content under `on_image: reject`; audio or file content always |
 | 400 | `nona_stream_not_supported` | `stream: true` before streaming lands (S6) |
 | 400 | `nona_invalid_request` | The body isn't a valid chat request. The message lists the wrong fields by path and never quotes the request |

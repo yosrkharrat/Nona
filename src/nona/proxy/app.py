@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
@@ -19,7 +20,7 @@ from nona.proxy.errors import NonaError, error_body
 from nona.proxy.settings import ProxySettings
 
 __all__ = ["ProxySettings", "create_app"]
-from nona.proxy.upstream import Upstream
+from nona.proxy.upstream import Upstream, relayed_headers
 
 _HTTP_CODES = {404: "nona_not_found", 405: "nona_method_not_allowed"}
 
@@ -45,6 +46,7 @@ def create_app(settings: ProxySettings, nona: Nona, *, ner: bool) -> FastAPI:
     app.state.settings = settings
     app.state.nona = nona
     app.state.ner = ner
+    slots = threading.BoundedSemaphore(settings.max_detections)
 
     @app.exception_handler(NonaError)
     async def _nona_error(_request: Request, exc: NonaError) -> JSONResponse:
@@ -88,13 +90,14 @@ def create_app(settings: ProxySettings, nona: Nona, *, ner: bool) -> FastAPI:
 
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request) -> Response:
-        return await complete(request, settings, nona, request.app.state.upstream)
+        return await complete(request, settings, nona, request.app.state.upstream, slots)
 
     @app.get("/v1/models")
     async def models(request: Request) -> Response:
         upstream: Upstream = request.app.state.upstream
         reply = await upstream.get("/models", request.headers)
         media_type = reply.headers.get("content-type")
-        return Response(reply.content, status_code=reply.status_code, media_type=media_type)
+        headers = relayed_headers(reply.headers)
+        return Response(reply.content, status_code=reply.status_code, media_type=media_type, headers=headers)
 
     return app

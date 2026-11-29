@@ -14,6 +14,20 @@ from nona.proxy.errors import NonaError
 FORWARDED_HEADERS = ("authorization", "openai-organization", "openai-project")
 
 
+# Upstream response headers relayed to the client: retry hints, request ids and quotas, which SDKs and users
+# rely on. They carry no request content. Everything else (cookies, encodings, lengths) stays behind.
+RELAYED_HEADERS = ("retry-after", "retry-after-ms", "x-should-retry", "x-request-id")
+RELAYED_PREFIXES = ("x-ratelimit-", "openai-")
+
+
+def relayed_headers(headers: Mapping[str, str]) -> dict[str, str]:
+    return {
+        name.lower(): value
+        for name, value in headers.items()
+        if name.lower() in RELAYED_HEADERS or name.lower().startswith(RELAYED_PREFIXES)
+    }
+
+
 def _forwarded(headers: Mapping[str, str]) -> dict[str, str]:
     lowered = {name.lower(): value for name, value in headers.items()}
     return {name: lowered[name] for name in FORWARDED_HEADERS if name in lowered}

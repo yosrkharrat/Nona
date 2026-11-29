@@ -14,3 +14,5 @@ class ProxySettings:
     upstream_timeout_s: float = 120.0
     on_image: Literal["reject", "passthrough"] = "reject"
     detector_timeout_ms: int = 2000
+    max_detections: int = 4  # detections running at once, abandoned ones included
+    max_body_bytes: int = 8_000_000
