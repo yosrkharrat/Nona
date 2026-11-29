@@ -401,6 +401,28 @@ def test_stopped_request_is_counted_and_logged(
     assert root.attributes["nona.outcome"] == result
 
 
+def test_failed_group_logs_what_failed() -> None:
+    """A group of plain errors gets the clean 500, logged under the failing member's class name."""
+    o = Observed()
+    app = o.client.app
+    dispatch = next(m.kwargs["dispatch"] for m in app.user_middleware)  # type: ignore[attr-defined]
+
+    async def call_next(_request: Request) -> Response:
+        raise ExceptionGroup("task group", [RuntimeError(), RuntimeError()])
+
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/healthz",
+        "headers": [],
+        "query_string": b"",
+        "app": app,
+    }
+    assert asyncio.run(dispatch(Request(scope), call_next)).status_code == 500
+    line = next(line for line in o.lines() if line["outcome"] == "internal_error")
+    assert line["error_type"] == "RuntimeError"
+
+
 @pytest.mark.parametrize(
     ("error", "status_code"),
     [

@@ -155,7 +155,7 @@ def create_app(
             try:
                 response = await call_next(request)
             except Exception as exc:
-                record.error_code, error_type = "nona_internal_error", type(exc).__name__
+                record.error_code, error_type = "nona_internal_error", failure_name(exc)
                 body = error_body("nona_internal_error", "internal error in the proxy", "server_error")
                 response = JSONResponse(body, status_code=500)
             except BaseException as exc:  # stopped (client gone, Ctrl+C, shutdown), or a group that failed
