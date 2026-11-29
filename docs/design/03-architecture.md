@@ -107,7 +107,10 @@ whole history on every request and keeps nothing between requests (ADR-0002).
 ## 5. Concurrency & performance
 
 - One uvicorn worker, async I/O. NER inference runs in a thread pool (`anyio.to_thread`), batched per request across messages.
-- Model loaded once at startup, and readiness gated by `/healthz`.
+- Model loaded once at startup, and readiness gated by `/healthz`. The model is required by default: if the `ner` extra
+  or the pulled weights are missing, `nona serve` exits with a message pointing to `nona models pull`, instead of
+  quietly serving at the gazetteer-only leak rate (ADR-0003). Running without the model takes `ner_model: null` in
+  `nona.yaml`, logged as a warning at startup and shown in `/healthz`.
 - Latency budget (NFR-6, 300 tokens): ≤ 150 ms at p95 without the model, ≤ 300 ms with it. The first budget assumed GLiNER would take 80–120 ms;
   measured in #72 part 3 (ADR-0008), everything but the model takes 2.5–4 ms at p95 and the model ~200 ms at p50, 214–245 ms at p95 on a quiet machine, so NFR-6 was amended for the model path. Under a heavy CPU job it reaches 770–840 ms. ONNX Runtime fp32 is 1.5× faster but keeps a second copy of the weights (2.4–2.6 GB); its int8 quantization breaks detection.
 - Streaming: restoration holds back only the length of the longest possible placeholder prefix (≤ 16 chars), so the added time-to-first-token stays small.

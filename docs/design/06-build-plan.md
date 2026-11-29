@@ -102,7 +102,7 @@ S1 benchmark ─► S2 structured PII ─► S3 linking ─► S4 GLiNER + froze
   - a shared httpx client
   - `/v1/models` passthrough and `/healthz` readiness
   - fail-closed 503 (ADR-0003), and errors in the OpenAI shape
-  - the inspection API
+  - the inspection API (`/v1/nona/anonymize`; `/v1/nona/restore` waits for stateful sessions, 02 §2)
   - `nona serve` and config loading from `nona.yaml`
 - Telemetry from the first commit (ADR-0005):
   - hand-written OTel spans per stage
@@ -153,7 +153,7 @@ S1 benchmark ─► S2 structured PII ─► S3 linking ─► S4 GLiNER + froze
   and spans (the FR-19 test); and no message is ever posted without an approval click (tested).
 
 ### After v0.1, in the order the benchmark suggests
-Stateful sessions with Redis (ADR-0006), tool calls (FR-13), ONNX int8, realistic surrogates (ADR-0001 option C), a
+Stateful sessions with Redis (ADR-0006) and `/v1/nona/restore` on top of them (02 §2), tool calls (FR-13), ONNX int8, realistic surrogates (ADR-0001 option C), a
 Helm chart, a TypeScript client, an MCP server, and fine-tuning GLiNER on Darija and Arabizi. Each one starts only when
 a number or a user need justifies it.
 
