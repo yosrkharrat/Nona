@@ -103,7 +103,9 @@ S1 benchmark ─► S2 structured PII ─► S3 linking ─► S4 GLiNER + froze
   - `/v1/models` passthrough and `/healthz` readiness
   - fail-closed 503 (ADR-0003), and errors in the OpenAI shape
   - the inspection API (`/v1/nona/anonymize`; `/v1/nona/restore` waits for stateful sessions, 02 §2)
-  - `nona serve` and config loading from `nona.yaml`
+  - `nona serve` and config loading from `nona.yaml`, with `detection.ner: required | disabled` validated (empty or
+    unknown values rejected), an exit at startup when the model is missing or fails to load, the startup warning
+    under `disabled`, and `"ner"` in the `/healthz` body (#109)
 - Telemetry from the first commit (ADR-0005):
   - hand-written OTel spans per stage
   - a Prometheus `/metrics` endpoint

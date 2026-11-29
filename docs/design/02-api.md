@@ -34,7 +34,7 @@ client.chat.completions.create(model="gpt-4o-mini", messages=[...], stream=True)
 |---|---|---|
 | `POST` | `/v1/chat/completions` | Anonymize → forward → restore. Supports `stream`, `tools`, `tool_choice`, `response_format` |
 | `GET` | `/v1/models` | Pure passthrough |
-| `GET` | `/healthz` | `200` once the detector is ready: the NER model is loaded, or the config says to run without it (readiness). The body says which: `{"status": "ready", "ner": true}`, or `"ner": false` under `ner: disabled`. While the model loads: `503` with `{"status": "loading"}`; after a detector crash: `503` with `{"status": "unavailable"}` |
+| `GET` | `/healthz` | `200` once the detector is ready: the NER model is loaded, or the config says to run without it (readiness). The body says which: `{"status": "ready", "ner": true}`, or `"ner": false` under `detection.ner: disabled`. While the model loads: `503` with `{"status": "loading"}`; after a detector crash: `503` with `{"status": "unavailable"}` |
 | `GET` | `/metrics` | Prometheus metrics, PII-free (optional) |
 
 ### What gets anonymized in a request
@@ -72,7 +72,7 @@ Errors use the OpenAI error shape (`{"error": {"message", "type", "code"}}`) so 
 
 | HTTP | `code` | When |
 |---|---|---|
-| 503 | `nona_detector_unavailable` | Detector not ready yet (model still loading), crashed, or failed at runtime → **fail closed**, nothing forwarded. A model that is missing or fails to load never gets this far (`nona serve` exits); under `ner: disabled` the model is never a reason for it, but a crashing recognizer still is |
+| 503 | `nona_detector_unavailable` | Detector not ready yet (model still loading), crashed, or failed at runtime → **fail closed**, nothing forwarded. A model that is missing or fails to load never gets this far (`nona serve` exits); under `detection.ner: disabled` the model is never a reason for it, but a crashing recognizer still is |
 | 504 | `nona_detector_timeout` | Detection exceeded `detector_timeout_ms` |
 | 422 | `nona_unsupported_content` | Image or file content under the `reject` policy |
 | 4xx/5xx | upstream code | Upstream errors are relayed **after** restoration (they can echo the prompt) |
@@ -127,7 +127,7 @@ logged (ADR-0006).
 ```python
 from nona import Nona
 
-nona = Nona.from_config("nona.yaml")          # loads the models once; fails without the model unless `ner: disabled`
+nona = Nona.from_config("nona.yaml")          # loads the models once; fails without the model unless `detection.ner: disabled`
 
 result = nona.anonymize("Appelle Ahmed Ben Salem au +216 22 123 456")
 result.text          # "Appelle PERSON_1 au PHONE_1"
@@ -172,13 +172,16 @@ class Recognizer(Protocol):
 
 ```
 nona serve   [--config nona.yaml] [--port 8787] [--upstream https://api.openai.com/v1]
-nona scan    <file|->  [--format text|json|html]        # anonymize a file, print a diff
+nona scan    <file|->  [--config nona.yaml] [--format text|json|html]   # anonymize a file, print a diff
 nona bench   [--systems nona,presidio,llmguard] [--split dev] [--out results/]
 nona bench   --split test --published ...               # the frozen split: only for the published run
 nona models  pull   [--dir ~/.cache/nona/models]        # explicit, pinned, hash-checked download (NFR-3)
 ```
 
 ## 5. Configuration (`nona.yaml`)
+
+`nona serve`, `nona scan` and `Nona.from_config` read the file given with `--config` (or as the argument), else
+`./nona.yaml` if it exists, else the defaults below.
 
 ```yaml
 upstream:

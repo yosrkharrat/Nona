@@ -20,4 +20,6 @@ against a local upstream such as Ollama.
   `nona scan` too) raise, rather than run at the
   gazetteer-only leak rate. This holds whatever `on_detector_error` says: the fail-open opt-in covers errors while
   serving, not a model that was never there. Running without the model is a choice written in the config
-  (`ner: disabled`), never a fallback: an empty or unknown value is a config error.
+  (`detection.ner: disabled`), never a fallback: an empty or unknown value is a config error. The rule covers what
+  reads the config (`nona serve`, `nona scan`, `Nona.from_config`); code that builds `Nona(...)` from recognizers it
+  picks has made that choice itself.
