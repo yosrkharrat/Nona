@@ -4,7 +4,8 @@ Every `dev` conversation goes through the app: answers that echo the masked prom
 upstream errors that quote it, dry runs. Then requests built to provoke a leak: personal data in the path, in
 a header, in a body the app refuses, and in the message of a detector's exception. The haystack is every span
 (name, attributes, events, status, resource), every log line (Nona's JSON logs, and every stdlib logger at
-DEBUG: httpx, anyio, uvicorn's), and a `/metrics` scrape.
+DEBUG, httpx's included), and a `/metrics` scrape. uvicorn doesn't run here: its access log prints the path
+and query string, so `nona serve` (#114) must turn it off.
 """
 
 from __future__ import annotations

@@ -3,18 +3,21 @@ response. The FR-19 leak test is in `test_fr19.py`."""
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 from collections.abc import Iterator, Sequence
 
 import pytest
 import respx
+from fastapi import Request, Response
 from fastapi.testclient import TestClient
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
 
+from nona.core.observe import Stage
 from nona.core.pipeline import DetectorError, Nona
 from nona.core.pseudonymize import AnonymizedConversation
 from nona.core.recognizers import default_recognizers
@@ -283,3 +286,85 @@ def test_source(detector: str, expected: Source) -> None:
 def test_sample_ratio_checked() -> None:
     with pytest.raises(ValueError, match="sample_ratio"):
         ProxySettings(sample_ratio=1.5)
+
+
+def test_crash_after_an_upstream_error_is_nonas(
+    upstream: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    upstream.post("/chat/completions").respond(400, json={"error": {"message": "PERSON_1 is wrong"}})
+
+    def broken(*_args: object) -> object:
+        raise RuntimeError
+
+    monkeypatch.setattr("nona.proxy.chat._restore_json", broken)
+    o = Observed()
+    assert o.client.post("/v1/chat/completions", json=ask(o.client, TEXT)).status_code == 500
+    assert 'nona_requests_total{outcome="internal_error",route="/v1/chat/completions"} 1.0' in o.scrape()
+
+
+@pytest.mark.parametrize(
+    ("status", "result"), [(401, "client_error"), (404, "client_error"), (503, "upstream_error")]
+)
+def test_upstream_status_outcome(upstream: respx.MockRouter, status: int, result: str) -> None:
+    upstream.post("/chat/completions").respond(status, json={"error": {"message": "no"}})
+    upstream.get("/models").respond(status, json={"error": {"message": "no"}})
+    o = Observed()
+    o.client.post("/v1/chat/completions", json=ask(o.client, TEXT))
+    o.client.get("/v1/models")
+    scrape = o.scrape()
+    assert f'nona_requests_total{{outcome="{result}",route="/v1/chat/completions"}} 1.0' in scrape
+    assert f'nona_requests_total{{outcome="{result}",route="/v1/models"}} 1.0' in scrape
+
+
+@pytest.mark.parametrize(
+    ("nona", "status_code"),
+    [
+        (None, StatusCode.UNSET),
+        (Failing(DetectorError("gazetteer")), StatusCode.ERROR),
+        (Failing(KeyError()), StatusCode.ERROR),
+    ],
+)
+def test_root_span_status(upstream: respx.MockRouter, nona: Nona | None, status_code: StatusCode) -> None:
+    chat_ok(upstream)
+    o = Observed(nona)
+    o.client.post("/v1/chat/completions", json=ask(o.client, TEXT))
+    root = next(s for s in o.finished() if s.name == "nona.request")
+    assert root.status.status_code is status_code
+    assert root.status.description is None
+
+
+def test_finished_observer_records_nothing() -> None:
+    spans = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(spans))
+    telemetry = Telemetry(tracer_provider=provider)
+    watch = telemetry.begin("0" * 32).observer
+    watch.finish()
+    with watch.stage(Stage.DETECT), watch.recognizer("gazetteer"), watch.ner_inference():
+        watch.cache(hit=True)
+    assert not spans.get_finished_spans()
+    assert telemetry.metrics.cache.labels("hit")._value.get() == 0  # pyright: ignore[reportAttributeAccessIssue]
+
+
+def test_cancelled_request_is_counted_and_logged() -> None:
+    """Cancelled from outside (client gone, shutdown): the middleware itself is cancelled mid-request."""
+    o = Observed()
+    app = o.client.app
+    dispatch = next(m.kwargs["dispatch"] for m in app.user_middleware)  # type: ignore[attr-defined]
+
+    async def call_next(_request: Request) -> Response:
+        raise asyncio.CancelledError
+
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/healthz",
+        "headers": [],
+        "query_string": b"",
+        "app": app,
+    }
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(dispatch(Request(scope), call_next))
+    assert 'nona_requests_total{outcome="cancelled",route="/healthz"} 1.0' in o.scrape()
+    line = next(line for line in o.lines() if line["outcome"] == "cancelled")
+    assert "status" not in line

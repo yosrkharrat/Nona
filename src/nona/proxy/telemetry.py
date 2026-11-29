@@ -61,6 +61,10 @@ class Outcome(StrEnum):
     UPSTREAM_ERROR = "upstream_error"  # the upstream failed, or answered with an error
     CLIENT_ERROR = "client_error"
     INTERNAL_ERROR = "internal_error"
+    CANCELLED = "cancelled"  # the client went away or the server stopped before an answer
+
+
+FAILED = frozenset({Outcome.FAIL_CLOSED, Outcome.UPSTREAM_ERROR, Outcome.INTERNAL_ERROR})  # span status ERROR
 
 
 class ProxyStage(StrEnum):
@@ -122,9 +126,18 @@ def recognizer_label(name: str) -> str:
     return name if name in RECOGNIZERS else CUSTOM
 
 
+def upstream_failed(status: int) -> bool:
+    """The upstream's own failure: a 5xx or a rate limit. Another 4xx (a bad key, an unknown model) is the
+    client's."""
+    return status >= 500 or status == 429
+
+
 def outcome(status: int, code: ErrorCode | None, upstream_failed: bool) -> Outcome:
+    """Nona's own failures first: a crash while restoring an upstream error is Nona's, not the upstream's."""
     if code in _FAIL_CLOSED:
         return Outcome.FAIL_CLOSED
+    if code == "nona_internal_error":
+        return Outcome.INTERNAL_ERROR
     if code in _UPSTREAM or upstream_failed:
         return Outcome.UPSTREAM_ERROR
     if status >= 500:
@@ -295,7 +308,8 @@ class RequestRecord:
 class RequestObserver:
     """The pipeline's observer for one request (`nona.core.observe`): a span per stage, recognizer and NER
     inference, and stage times summed over the messages, recorded once when the request ends. A detection
-    abandoned at its deadline may still run: what it reports after `finish` is not recorded."""
+    abandoned at its deadline may still run: what it reports after `finish` is not recorded, spans
+    included."""
 
     def __init__(self, telemetry: Telemetry) -> None:
         self._telemetry = telemetry
@@ -305,6 +319,9 @@ class RequestObserver:
 
     @contextmanager
     def stage(self, stage: Stage | ProxyStage) -> Iterator[None]:
+        if not self._open:
+            yield
+            return
         started = time.perf_counter()
         try:
             with self._telemetry.span(f"nona.{stage.value}"):  # pyright: ignore[reportArgumentType]
@@ -317,16 +334,23 @@ class RequestObserver:
 
     @contextmanager
     def recognizer(self, name: str) -> Iterator[None]:
+        if not self._open:
+            yield
+            return
         with self._telemetry.span("nona.recognize", {"nona.recognizer": recognizer_label(name)}):
             yield
 
     @contextmanager
     def ner_inference(self) -> Iterator[None]:
+        if not self._open:
+            yield
+            return
         with self._telemetry.span("nona.ner.inference"):
             yield
 
     def cache(self, *, hit: bool) -> None:
-        self._telemetry.metrics.cache.labels("hit" if hit else "miss").inc()
+        if self._open:
+            self._telemetry.metrics.cache.labels("hit" if hit else "miss").inc()
 
     def finish(self) -> None:
         with self._lock:

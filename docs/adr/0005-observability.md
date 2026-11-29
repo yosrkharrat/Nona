@@ -37,7 +37,10 @@ NFR-3 says Nona sends nothing anywhere except to the configured upstream.
    and headers. Manual spans let us decide exactly which attributes exist.
 2. **Metrics: a Prometheus `/metrics` endpoint.** Prometheus pulls it, so Nona makes no outbound connection.
    - `nona_requests_total{route, outcome}` with outcome in `ok | fail_closed | upstream_error | client_error |
-     internal_error`, and route one of Nona's routes or `other` (a path can carry anything a client sent)
+     internal_error | cancelled`, and route one of Nona's routes or `other` (a path can carry anything a client
+     sent). `upstream_error` is the upstream's own failure (transport, 5xx, 429); another 4xx from it (a bad key)
+     is `client_error`, and a crash in Nona is `internal_error` even while relaying an upstream error. The
+     `nona.request` span gets the ERROR status for `fail_closed`, `upstream_error` and `internal_error`
    - `nona_entities_total{type, source}`, masked mentions, with source the detector's family: `regex | checksum |
      context | phonenumbers | ner | gazetteer | propagated | look_ahead | denylist | piece | other`
    - `nona_stage_duration_seconds{stage}` (summed over a request's messages) and `nona_overhead_seconds` (histograms)

@@ -25,7 +25,7 @@ from nona.core.walker import JSON, replace_request_texts, request_texts, restore
 from nona.proxy.errors import ErrorCode, ErrorType, NonaError
 from nona.proxy.schema import ChatCompletionRequest
 from nona.proxy.settings import ProxySettings
-from nona.proxy.telemetry import ProxyStage, RequestRecord, Telemetry, mentions
+from nona.proxy.telemetry import ProxyStage, RequestRecord, Telemetry, mentions, upstream_failed
 from nona.proxy.upstream import Upstream, relayed_headers
 
 
@@ -230,7 +230,7 @@ async def complete(
     with record.observer.stage(ProxyStage.UPSTREAM):
         reply = await upstream.post_json("/chat/completions", outgoing, request.headers)
     upstream_s = time.perf_counter() - sent
-    record.upstream_failed = not reply.is_success
+    record.upstream_failed = upstream_failed(reply.status_code)
 
     def restore(text: str) -> str:
         return Nona.restore(text, conversation.mapping)

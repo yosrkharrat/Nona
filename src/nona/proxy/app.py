@@ -13,6 +13,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
+from opentelemetry.trace import SpanContext, Status, StatusCode
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -21,7 +22,17 @@ from nona.core.walker import MalformedPayloadError, UnsupportedContentError
 from nona.proxy.chat import complete
 from nona.proxy.errors import ErrorCode, NonaError, error_body
 from nona.proxy.settings import ProxySettings
-from nona.proxy.telemetry import ProxyStage, RequestRecord, Telemetry, method_label, outcome, route_label
+from nona.proxy.telemetry import (
+    FAILED,
+    Outcome,
+    ProxyStage,
+    RequestRecord,
+    Telemetry,
+    method_label,
+    outcome,
+    route_label,
+    upstream_failed,
+)
 from nona.proxy.upstream import Upstream, relayed_headers
 
 __all__ = ["ProxySettings", "create_app"]
@@ -106,7 +117,36 @@ def create_app(
         request.state.record = record
         route, method = route_label(request.url.path), method_label(request.method)
         error_type: str | None = None
+
+        def close(status: int | None, result: Outcome, context: SpanContext) -> None:
+            """The request's stage times, counter and log line, however it ended."""
+            record.observer.finish()
+            telemetry.metrics.request(route, result)
+            fields: dict[str, object | None] = {
+                "request_id": record.request_id,
+                "route": route,
+                "method": method,
+                "status": status,
+                "outcome": result.value,
+                "duration_ms": round((time.perf_counter() - started) * 1000),
+                "error_code": record.error_code,
+                "error_type": error_type,
+                "messages": record.messages,
+                "entities": record.entities or None,
+                "dry_run": record.dry_run,
+                "overhead_ms": record.overhead_ms,
+            }
+            if context.is_valid:
+                fields["trace_id"] = format(context.trace_id, "032x")
+                fields["span_id"] = format(context.span_id, "016x")
+            present = {k: v for k, v in fields.items() if v is not None}
+            if error_type is not None:
+                telemetry.log.error("internal_error", **present)
+            else:
+                telemetry.log.info("request", **present)
+
         with telemetry.span("nona.request", {"nona.route": route, "http.request.method": method}) as span:
+            context = span.get_span_context()
             # Not an `Exception` handler: Starlette re-raises after those, and uvicorn would log the
             # traceback with the exception's text, which may quote the request (deep dive G). Nothing is
             # forwarded; only the exception's class name is logged.
@@ -116,6 +156,10 @@ def create_app(
                 record.error_code, error_type = "nona_internal_error", type(exc).__name__
                 body = error_body("nona_internal_error", "internal error in the proxy", "server_error")
                 response = JSONResponse(body, status_code=500)
+            except BaseException:  # cancelled (client gone, shutdown): still counted and logged
+                telemetry.annotate(span, {"nona.outcome": Outcome.CANCELLED.value})
+                close(None, Outcome.CANCELLED, context)
+                raise
             result = outcome(response.status_code, record.error_code, record.upstream_failed)
             telemetry.annotate(
                 span,
@@ -128,34 +172,10 @@ def create_app(
                     "nona.dry_run": record.dry_run,
                 },
             )
-            context = span.get_span_context()
-        record.observer.finish()
+            if result in FAILED:
+                span.set_status(Status(StatusCode.ERROR))
+        close(response.status_code, result, context)
         response.headers["X-Nona-Request-Id"] = record.request_id
-        telemetry.metrics.request(route, result)
-        fields: dict[str, object] = {
-            "request_id": record.request_id,
-            "route": route,
-            "method": method,
-            "status": response.status_code,
-            "outcome": result.value,
-            "duration_ms": round((time.perf_counter() - started) * 1000),
-        }
-        if context.is_valid:
-            fields["trace_id"] = format(context.trace_id, "032x")
-            fields["span_id"] = format(context.span_id, "016x")
-        optional = {
-            "error_code": record.error_code,
-            "error_type": error_type,
-            "messages": record.messages,
-            "entities": record.entities or None,
-            "dry_run": record.dry_run,
-            "overhead_ms": record.overhead_ms,
-        }
-        fields.update({k: v for k, v in optional.items() if v is not None})
-        if error_type is not None:
-            telemetry.log.error("internal_error", **fields)
-        else:
-            telemetry.log.info("request", **fields)
         return response
 
     @app.exception_handler(StarletteHTTPException)
@@ -179,7 +199,7 @@ def create_app(
         record = _record(request)
         with record.observer.stage(ProxyStage.UPSTREAM):
             reply = await upstream.get("/models", request.headers)
-        record.upstream_failed = not reply.is_success
+        record.upstream_failed = upstream_failed(reply.status_code)
         media_type = reply.headers.get("content-type")
         headers = relayed_headers(reply.headers)
         return Response(reply.content, status_code=reply.status_code, media_type=media_type, headers=headers)
