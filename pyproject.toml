@@ -52,6 +52,7 @@ dev = [
     "pyright>=1.1.380",
     "pytest>=8.3",
     "pytest-cov>=5.0",
+    "openai>=1.40",  # FR-10 test: the official SDK through the proxy
     "respx>=0.21",
     "ruff>=0.6",
 ]
