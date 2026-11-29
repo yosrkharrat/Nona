@@ -18,4 +18,4 @@ against a local upstream such as Ollama.
 - A NER model that is missing or fails to load at startup (#109) makes `nona serve` exit rather than run at the
   gazetteer-only leak rate. This holds whatever `on_detector_error` says: the fail-open opt-in covers errors while
   serving, not a model that was never there. Running without the model is a choice written in the config
-  (`ner_model: null`), never a fallback.
+  (`ner: disabled`), never a fallback: an empty or unknown value is a config error.

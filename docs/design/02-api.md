@@ -34,7 +34,7 @@ client.chat.completions.create(model="gpt-4o-mini", messages=[...], stream=True)
 |---|---|---|
 | `POST` | `/v1/chat/completions` | Anonymize → forward → restore. Supports `stream`, `tools`, `tool_choice`, `response_format` |
 | `GET` | `/v1/models` | Pure passthrough |
-| `GET` | `/healthz` | `200` once the detector is ready: the NER model is loaded, or the config says to run without it (readiness). The body says which: `{"status": "ready", "ner": true}`. While the model loads: `503` with `{"status": "loading"}`; after a detector crash: `503` with `{"status": "unavailable"}` |
+| `GET` | `/healthz` | `200` once the detector is ready: the NER model is loaded, or the config says to run without it (readiness). The body says which: `{"status": "ready", "ner": true}`, or `"ner": false` under `ner: disabled`. While the model loads: `503` with `{"status": "loading"}`; after a detector crash: `503` with `{"status": "unavailable"}` |
 | `GET` | `/metrics` | Prometheus metrics, PII-free (optional) |
 
 ### What gets anonymized in a request
@@ -72,7 +72,7 @@ Errors use the OpenAI error shape (`{"error": {"message", "type", "code"}}`) so 
 
 | HTTP | `code` | When |
 |---|---|---|
-| 503 | `nona_detector_unavailable` | Detector not ready yet (model still loading), crashed, or failed at runtime → **fail closed**, nothing forwarded. A model that is missing or fails to load never gets this far (`nona serve` exits), and `ner_model: null` never returns it |
+| 503 | `nona_detector_unavailable` | Detector not ready yet (model still loading), crashed, or failed at runtime → **fail closed**, nothing forwarded. A model that is missing or fails to load never gets this far (`nona serve` exits); under `ner: disabled` the model is never a reason for it, but a crashing recognizer still is |
 | 504 | `nona_detector_timeout` | Detection exceeded `detector_timeout_ms` |
 | 422 | `nona_unsupported_content` | Image or file content under the `reject` policy |
 | 4xx/5xx | upstream code | Upstream errors are relayed **after** restoration (they can echo the prompt) |
@@ -117,7 +117,8 @@ returns are for inspection only: they list each mention as written, so one place
 they are not a mapping to restore from.
 
 Like `/v1/nona/anonymize`, it returns original values, so it binds to localhost only and `inspection_api: false`
-turns it off too.
+turns it off too. The session id is the only key to a session's values, so it is a secret: random, ≥ 128 bits, never
+logged (ADR-0006).
 
 ---
 
@@ -126,7 +127,7 @@ turns it off too.
 ```python
 from nona import Nona
 
-nona = Nona.from_config("nona.yaml")          # loads the models once
+nona = Nona.from_config("nona.yaml")          # loads the models once; fails without the model unless `ner: disabled`
 
 result = nona.anonymize("Appelle Ahmed Ben Salem au +216 22 123 456")
 result.text          # "Appelle PERSON_1 au PHONE_1"
@@ -189,12 +190,14 @@ server:
   inspection_api: true
 detection:
   languages: [fr, en, ar, aeb]            # aeb = Tunisian Arabic (ISO 639-3)
+  ner: required                           # required (also when the key is left out) | disabled. Required: if the
+                                          # `ner` extra or the pulled weights are missing, or loading fails,
+                                          # `nona serve` and `Nona.from_config` fail, whatever on_detector_error
+                                          # says (ADR-0003). disabled = run without the model, on purpose: a
+                                          # warning at startup, `"ner": false` in /healthz. Any other value,
+                                          # including an empty one, is a config error. Dev leak rate: 30.5%
+                                          # without the model, 4.1% with it (06 §6)
   ner_model: urchade/gliner_multi-v2.1    # revision and file hashes pinned in nona.models (ADR-0008)
-                                          # also the value when the key is left out. If the `ner` extra or the
-                                          # pulled weights are missing, or loading fails, `nona serve` exits,
-                                          # whatever on_detector_error says (ADR-0003).
-                                          # null = run without it, on purpose: a warning at startup, `"ner": false`
-                                          # in /healthz. Dev leak rate: 30.5% without it, 4.1% with it (06 §6)
   ner_threshold: 0.5                      # ADR-0008: 0.4 finds 2 more names but doubles touched distractors
   detector_timeout_ms: 2000
   custom_recognizers:

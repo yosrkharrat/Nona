@@ -51,8 +51,9 @@ uv run nona --version
 ```
 
 The NER model is heavy (torch): install the `ner` extra, then pull the pinned weights once. Loading never touches
-the network ([ADR-0008](docs/adr/0008-ner-model.md)). The library and the benchmark run without it; `nona serve`
-refuses to start without it unless `nona.yaml` sets `ner_model: null` (ADR-0003).
+the network ([ADR-0008](docs/adr/0008-ner-model.md)). A `Nona(...)` built from the default recognizers and the
+benchmark run without it; `nona serve` and `Nona.from_config` refuse to without it unless `nona.yaml` sets
+`ner: disabled` (ADR-0003).
 
 ```bash
 uv sync --extra ner
