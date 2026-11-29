@@ -320,22 +320,26 @@ def replace_request_texts(
 
 
 def restore_response(body: dict[str, JSON], restore: Callable[[str], str]) -> dict[str, JSON]:
-    """A copy of a chat completion with `restore` applied to each choice's `message.content`,
-    `message.refusal`, `message.tool_calls[]` (`function.arguments`, `custom.input`) and
-    `message.function_call.arguments` (02 §1). Usage, ids and finish reasons are untouched."""
+    """A copy of a chat completion with `restore` applied inside each choice (02 §1): tool-call arguments as
+    JSON (`function.arguments`, `custom.input`, `function_call.arguments`), every other string of the choice
+    (`content`, `refusal`, `audio.transcript`, citation titles, `logprobs` tokens) as text. Each string is
+    restored once: restoring twice would turn a placeholder the user typed into a value. Ids, model and usage,
+    outside the choices, are untouched."""
     out = copy.deepcopy(body)
     choices = out.get("choices")
     if isinstance(choices, list):
         for choice in choices:
             if not isinstance(choice, dict):
                 continue
+            for key, value in choice.items():
+                if key != "message":
+                    choice[key] = restore_strings(value, restore)
             message = choice.get("message")
             if not isinstance(message, dict):
                 continue
-            for key in ("content", "refusal"):
-                value = message.get(key)
-                if isinstance(value, str):
-                    message[key] = restore(value)
+            for key, value in message.items():
+                if key not in ("tool_calls", "function_call"):
+                    message[key] = restore_strings(value, restore)
             calls = message.get("tool_calls")
             if isinstance(calls, list):
                 for call in calls:

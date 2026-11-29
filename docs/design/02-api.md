@@ -56,8 +56,9 @@ client.chat.completions.create(model="gpt-4o-mini", messages=[...], stream=True)
 
 ### What gets restored in a response
 
-`choices[].message.content`, `choices[].message.refusal`, `choices[].message.tool_calls[]` (`function.arguments`,
-`custom.input`), `choices[].message.function_call.arguments`, and the equivalent
+Every string inside `choices[]`: `message.content`, `message.refusal`, `message.audio.transcript`, citation titles,
+`logprobs` tokens, and tool-call arguments as JSON (`function.arguments`, `custom.input`, `function_call.arguments`),
+each restored once; and the equivalent
 `delta` fields in streaming chunks. Usage, ids and finish reasons pass through untouched.
 
 ### Optional request headers

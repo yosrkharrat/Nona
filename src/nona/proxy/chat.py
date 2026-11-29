@@ -8,7 +8,7 @@ import threading
 import time
 import uuid
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 import anyio
 import anyio.to_thread
@@ -105,20 +105,27 @@ async def anonymize(
             slots.release()
 
     try:
-        with anyio.fail_after(timeout_s):
+        with anyio.move_on_after(timeout_s):
             return await anyio.to_thread.run_sync(detect, abandon_on_cancel=True)
     except _BusyError:
         raise NonaError(
             503, "nona_detector_busy", "the detector is busy; nothing was sent upstream"
         ) from None
-    except DetectorError:
+    except (DetectorError, TimeoutError):  # a recognizer's own TimeoutError is a failure, not the deadline
         raise NonaError(
             503, "nona_detector_unavailable", "the detector failed; nothing was sent upstream"
         ) from None
-    except TimeoutError:
-        raise NonaError(
-            504, "nona_detector_timeout", "detection took too long; nothing was sent upstream"
-        ) from None
+    # Only reached when the deadline cancelled the wait.
+    raise NonaError(504, "nona_detector_timeout", "detection took too long; nothing was sent upstream")
+
+
+def _restore_json(answer: JSON, success: bool, restore: Callable[[str], str]) -> JSON:
+    choices = answer.get("choices") if isinstance(answer, dict) else None
+    if success and isinstance(answer, dict) and isinstance(choices, list):
+        return restore_response(answer, restore)
+    return restore_strings(
+        answer, restore
+    )  # an error, or JSON that isn't a completion: it can echo the prompt
 
 
 def _dry_run(request: Request) -> bool:
@@ -164,17 +171,13 @@ async def complete(
         return Nona.restore(text, conversation.mapping)
 
     headers.update(relayed_headers(reply.headers))
-    try:
-        answer: JSON = json.loads(reply.content)
-    except ValueError:  # not JSON: restored as text, re-encoded and labelled UTF-8
+    try:  # NaN/Infinity or nesting deeper than Python's stack: relayed as text, never re-encoded as JSON
+        answer: JSON = json.loads(reply.content, parse_constant=_not_json)
+        restored = _restore_json(answer, reply.is_success, restore)
+    except (ValueError, RecursionError):  # not JSON: restored as text, re-encoded and labelled UTF-8
         mime = reply.headers.get("content-type", "text/plain").split(";")[0].strip() or "text/plain"
         content, media_type = restore(reply.text).encode(), f"{mime}; charset=utf-8"
     else:
-        choices = answer.get("choices") if isinstance(answer, dict) else None
-        if reply.is_success and isinstance(answer, dict) and isinstance(choices, list):
-            restored = restore_response(answer, restore)
-        else:  # an error, or JSON that isn't a completion: every string value (it can echo the prompt)
-            restored = restore_strings(answer, restore)
         content, media_type = json.dumps(restored, ensure_ascii=False).encode(), "application/json"
     headers["X-Nona-Overhead-Ms"] = str(max(0, round((time.perf_counter() - started - upstream_s) * 1000)))
     return Response(content, status_code=reply.status_code, media_type=media_type, headers=headers)

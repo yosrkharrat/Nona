@@ -378,3 +378,24 @@ def test_deeply_nested_body_is_invalid(upstream: respx.MockRouter) -> None:
         response = c.post("/v1/chat/completions", content=raw, headers={"content-type": "application/json"})
     assert response.status_code == 400
     assert not route.called
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [b'{"choices": [], "score": NaN, "who": "PERSON_1"}', b'{"x": ' + b"[" * 100_000 + b"]" * 100_000 + b"}"],
+)
+def test_odd_upstream_json_relayed_as_text(upstream: respx.MockRouter, raw: bytes) -> None:
+    upstream.post("/chat/completions").respond(200, content=raw, headers={"content-type": "application/json"})
+    with client() as c:
+        response = c.post("/v1/chat/completions", json=ask(c, TEXT))
+    assert response.status_code == 200
+    assert "PERSON_1" not in response.text
+
+
+def test_recognizer_timeout_error_is_a_detector_failure(upstream: respx.MockRouter) -> None:
+    route = upstream.post("/chat/completions").respond(200, json=completion("ok"))
+    with client(_Failing(TimeoutError("socket"))) as c:
+        response = c.post("/v1/chat/completions", json=ask(c, TEXT))
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "nona_detector_unavailable"
+    assert not route.called
