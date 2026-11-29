@@ -42,10 +42,12 @@ client.chat.completions.create(model="gpt-4o-mini", messages=[...], stream=True)
 | Field | Anonymized? | Note |
 |---|---|---|
 | `messages[].content` (string) | ✅ | All roles, including `system` and earlier `assistant` turns (ADR-0002) |
-| `messages[].content[]` parts of type `text` | ✅ | `image_url` parts → rejected with `422` by default (policy `on_image: reject \| passthrough`) |
-| `messages[].tool_calls[].function.arguments` | ✅ | Parsed as JSON, and only **string values** are scanned |
+| `messages[].content[]` parts of type `text` | ✅ | `image_url` parts → rejected with `422` by default (policy `on_image: reject \| passthrough`, images only). `input_audio` and `file` parts → always `422`, their data can't be scanned. Any other part type → `400` |
+| `messages[].tool_calls[].function.arguments` | ✅ | Parsed as JSON, and only **string values** are scanned. Arguments that don't parse, repeat a key, hold a number of 6+ digits or a key that isn't an identifier are scanned whole, as one text (escapes decoded) |
+| `messages[].tool_calls[].custom.input` | ✅ | Free text of a custom tool call |
 | `messages[role=tool].content` | ✅ | Tool results often contain the most PII |
-| `messages[].name`, `user` | ✅ | `user` is often an email |
+| `messages[].name`, `user` | ✅ | `user` is often an email. On `role: function` messages, `name` is the function's and isn't scanned |
+| `safety_identifier`, `prompt_cache_key`, `metadata` values, `web_search_options.user_location.approximate` values | ✅ | Usually an email, a user id or a city |
 | `messages[].refusal` and `refusal` content parts | ✅ | Earlier assistant turns; a refusal can quote the prompt |
 | `prediction.content` | ✅ | Predicted Outputs carry the user's document. Only text parts are accepted there |
 | `tools[].function.description` | ❌ | Written by the developer, not user data |
@@ -54,7 +56,8 @@ client.chat.completions.create(model="gpt-4o-mini", messages=[...], stream=True)
 
 ### What gets restored in a response
 
-`choices[].message.content`, `choices[].message.tool_calls[].function.arguments`, and the equivalent
+`choices[].message.content`, `choices[].message.refusal`, `choices[].message.tool_calls[]` (`function.arguments`,
+`custom.input`), `choices[].message.function_call.arguments`, and the equivalent
 `delta` fields in streaming chunks. Usage, ids and finish reasons pass through untouched.
 
 ### Optional request headers

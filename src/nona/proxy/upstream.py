@@ -41,5 +41,5 @@ class Upstream:
             # `from None`: the httpx exception holds the URL; keep it out of tracebacks shown to clients.
             raise NonaError(504, "nona_upstream_timeout", "the upstream did not answer in time") from None
         except (httpx.RequestError, httpx.InvalidURL):
-            # Connection failures, broken compression, redirect loops, a malformed `upstream.base_url`.
+            # Connection failures, broken compression, a malformed `upstream.base_url`. Redirects aren't followed.
             raise NonaError(502, "nona_upstream_unavailable", "the upstream could not be reached") from None

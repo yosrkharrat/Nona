@@ -114,7 +114,7 @@ def test_function_call_arguments_walked() -> None:
             {"role": "function", "name": "f", "content": "done for Sami"},
         ],
     }
-    assert request_texts(body) == ["Sami", "f", "done for Sami"]
+    assert request_texts(body) == ["Sami", "done for Sami"]
 
 
 def _with_part(part: dict[str, JSON]) -> dict[str, JSON]:
@@ -267,3 +267,134 @@ def test_prediction_content_is_a_text(content: JSON) -> None:
 def test_unexpected_shapes_fail_closed(messages: JSON) -> None:
     with pytest.raises(MalformedPayloadError):
         request_texts({"model": "m", "messages": messages})
+
+
+# --- /code-review high on PR #116 ---------------------------------------------------------------
+
+
+def test_custom_tool_call_input_is_a_text() -> None:
+    body: dict[str, JSON] = {
+        "model": "m",
+        "messages": [
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {"id": "t", "type": "custom", "custom": {"name": "shell", "input": "mail Sami"}}
+                ],
+            }
+        ],
+    }
+    assert request_texts(body) == ["mail Sami"]
+    assert request_texts(replace_request_texts(body, ["mail PERSON_1"])) == ["mail PERSON_1"]
+
+
+def test_unknown_tool_call_shape_fails_closed() -> None:
+    body: dict[str, JSON] = {
+        "model": "m",
+        "messages": [
+            {"role": "assistant", "tool_calls": [{"id": "t", "type": "mystery", "mystery": {"x": "Sami"}}]}
+        ],
+    }
+    with pytest.raises(MalformedPayloadError):
+        request_texts(body)
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        {"type": "input_text", "text": "Sami Trabelsi"},
+        {"text": "Sami Trabelsi"},
+        {"type": "Text", "text": "Sami Trabelsi"},
+    ],
+)
+def test_unknown_part_types_fail_closed_even_under_passthrough(part: dict[str, JSON]) -> None:
+    with pytest.raises(MalformedPayloadError):
+        request_texts(_with_part(part), on_image="passthrough")
+
+
+@pytest.mark.parametrize("part_type", ["input_audio", "file"])
+def test_audio_and_file_rejected_even_under_passthrough(part_type: str) -> None:
+    with pytest.raises(UnsupportedContentError):
+        request_texts(_with_part({"type": part_type, part_type: {"data": "..."}}), on_image="passthrough")
+
+
+def test_identifier_fields_are_texts() -> None:
+    body: dict[str, JSON] = {
+        "model": "m",
+        "messages": [{"role": "user", "content": "hi"}],
+        "user": "u",
+        "safety_identifier": "sami@x.tn",
+        "prompt_cache_key": "cache-sami",
+        "metadata": {"customer": "Sami Trabelsi", "tier": "gold"},
+        "web_search_options": {
+            "search_context_size": "low",
+            "user_location": {"type": "approximate", "approximate": {"city": "Sfax", "country": "TN"}},
+        },
+    }
+    assert request_texts(body) == [
+        "hi",
+        "u",
+        "sami@x.tn",
+        "cache-sami",
+        "Sami Trabelsi",
+        "gold",
+        "Sfax",
+        "TN",
+    ]
+    out = replace_request_texts(body, [str(i) for i in range(8)])
+    assert request_texts(out) == [str(i) for i in range(8)]
+    options = out["web_search_options"]
+    assert isinstance(options, dict)
+    assert options["search_context_size"] == "low"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ['{"phone": 22123456}', '{"Sami Trabelsi": "vip"}', '{"ids": [1, 8123456]}'],
+)
+def test_arguments_with_long_numbers_or_free_text_keys_are_one_text(raw: str) -> None:
+    assert request_texts(_assistant_call(raw)) == [raw]
+
+
+def test_short_numbers_and_identifier_keys_still_parse() -> None:
+    assert request_texts(_assistant_call('{"count": 3, "to_name": "Sami"}')) == ["Sami"]
+
+
+def test_broken_arguments_are_unescaped_before_scanning() -> None:
+    raw = '{"to": "\\u0633\\u0627\\u0645\\u064a", "tel": "22\\u0020123\\u0020456'
+    assert request_texts(_assistant_call(raw)) == ['{"to": "سامي", "tel": "22 123 456']
+
+
+def test_deep_nesting_is_malformed_not_a_crash() -> None:
+    deep: JSON = "x"
+    for _ in range(5000):
+        deep = [deep]
+    with pytest.raises(MalformedPayloadError):
+        request_texts({"model": "m", "messages": [{"role": "user", "content": "hi"}], "x_unknown": deep})
+
+
+def test_absent_content_stays_absent() -> None:
+    body: dict[str, JSON] = {"model": "m", "messages": [{"role": "assistant", "tool_calls": []}]}
+    out = replace_request_texts(body, [])
+    assert out == body
+
+
+def test_function_role_name_is_not_a_text() -> None:
+    body: dict[str, JSON] = {
+        "model": "m",
+        "messages": [{"role": "function", "name": "lookup", "content": "Sami"}],
+    }
+    assert request_texts(body) == ["Sami"]
+
+
+def test_restore_response_restores_refusal() -> None:
+    response: dict[str, JSON] = {
+        "choices": [
+            {"index": 0, "message": {"role": "assistant", "content": None, "refusal": "not PERSON_1"}}
+        ]
+    }
+    out = restore_response(response, lambda t: t.replace("PERSON_1", "Sami"))
+    choices = out["choices"]
+    assert isinstance(choices, list)
+    assert isinstance(choices[0], dict)
+    assert choices[0]["message"] == {"role": "assistant", "content": None, "refusal": "not Sami"}
