@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from nona.core.pipeline import Nona
+from nona.core.walker import MalformedPayloadError, UnsupportedContentError
 from nona.proxy.errors import NonaError, error_body
 from nona.proxy.upstream import Upstream
 
@@ -60,6 +61,23 @@ def create_app(settings: ProxySettings, nona: Nona, *, ner: bool) -> FastAPI:
     async def _invalid(_request: Request, exc: RequestValidationError) -> JSONResponse:
         body = error_body("nona_invalid_request", _validation_message(exc), "invalid_request_error")
         return JSONResponse(body, status_code=400)
+
+    @app.exception_handler(MalformedPayloadError)
+    async def _malformed(_request: Request, exc: MalformedPayloadError) -> JSONResponse:
+        return JSONResponse(
+            error_body("nona_invalid_request", str(exc), "invalid_request_error"), status_code=400
+        )
+
+    @app.exception_handler(UnsupportedContentError)
+    async def _unsupported(_request: Request, exc: UnsupportedContentError) -> JSONResponse:
+        body = error_body("nona_unsupported_content", str(exc), "invalid_request_error")
+        return JSONResponse(body, status_code=422)
+
+    @app.exception_handler(Exception)
+    async def _unexpected(_request: Request, _exc: Exception) -> JSONResponse:
+        # A fixed message: an exception's text may quote the request (deep dive G). Nothing is forwarded.
+        body = error_body("nona_internal_error", "internal error in the proxy", "server_error")
+        return JSONResponse(body, status_code=500)
 
     @app.exception_handler(StarletteHTTPException)
     async def _http_error(_request: Request, exc: StarletteHTTPException) -> JSONResponse:

@@ -9,16 +9,17 @@ then `refusal`, then each `tool_calls[].function.arguments`, then `function_call
 message, `prediction.content`, `user`, `safety_identifier`, `prompt_cache_key`, the values of `metadata` and
 of `web_search_options.user_location.approximate`. Custom tool calls give `custom.input`; on `role: function`
 messages `name` is the function's and is skipped. A field it reads with an unknown shape raises
-`MalformedPayloadError` rather than being skipped. Arguments are parsed as JSON and only their string values
-are texts (keys are not); arguments that don't parse, repeat a key, or hold a long number or a non-identifier
-key are one text (escapes decoded), so broken JSON from a model is still scanned. `tools`, `model` and every
-other field are left alone.
+`MalformedPayloadError` rather than being skipped. Arguments are parsed as JSON; their keys, string values and
+numbers of 6+ digits are texts, and a masked number becomes a quoted placeholder, so the JSON stays valid.
+Arguments that don't parse (or repeat a key, or hold NaN or Infinity) are one text, escapes decoded, so broken
+JSON from a model is still scanned. `tools`, `model` and every other field are left alone.
 """
 
 from __future__ import annotations
 
 import copy
 import json
+import math
 import re
 from collections.abc import Callable, Iterator, Sequence
 from typing import Literal, TypeAlias
@@ -49,37 +50,11 @@ Fn = Callable[[str], str]
 
 # A JSON number with this many digits or more may be a phone, CIN or card number written without quotes.
 _LONG_NUMBER_DIGITS = 6
-_IDENTIFIER_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_.\-]*")
 _ESCAPE = re.compile(r'\\(u[0-9a-fA-F]{4}|["\\/bfnrt])')
 _SIMPLE_ESCAPES = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
 
 
-def _map_strings(value: JSON, fn: Fn) -> JSON:
-    """`value` with `fn` applied to every string value, depth first, dict values in key order."""
-    if isinstance(value, str):
-        return fn(value)
-    if isinstance(value, list):
-        return [_map_strings(item, fn) for item in value]
-    if isinstance(value, dict):
-        return {key: _map_strings(item, fn) for key, item in value.items()}
-    return value
-
-
-def _strings_hold_everything(value: JSON) -> bool:
-    """Whether scanning only the string values of `value` covers all of its text: no long numbers, and keys
-    that look like identifiers (a key like `Sami Trabelsi` is user data)."""
-    if isinstance(value, bool) or value is None or isinstance(value, str):
-        return True
-    if isinstance(value, int | float):
-        return len(str(abs(int(value)))) < _LONG_NUMBER_DIGITS
-    if isinstance(value, list):
-        return all(_strings_hold_everything(item) for item in value)
-    return all(
-        _IDENTIFIER_KEY.fullmatch(key) and _strings_hold_everything(item) for key, item in value.items()
-    )
-
-
-class _DuplicateKeyError(ValueError):
+class _UnparsableError(ValueError):
     pass
 
 
@@ -87,8 +62,55 @@ def _no_duplicate_keys(pairs: list[tuple[str, JSON]]) -> dict[str, JSON]:
     keys = [key for key, _ in pairs]
     if len(set(keys)) != len(keys):
         # `json.loads` would keep only the last value; the others would go upstream unscanned.
-        raise _DuplicateKeyError
+        raise _UnparsableError
     return dict(pairs)
+
+
+def _finite(literal: str) -> float:
+    value = float(literal)
+    if not math.isfinite(value):  # `1e999`: can't be written back as JSON
+        raise _UnparsableError
+    return value
+
+
+def _non_standard(_literal: str) -> float:
+    raise _UnparsableError  # NaN, Infinity: accepted by `json.loads`, not JSON
+
+
+def _parse(raw: str) -> JSON:
+    """`raw` as JSON we can rewrite faithfully, or `_UnparsableError`."""
+    try:
+        parsed: JSON = json.loads(
+            raw, object_pairs_hook=_no_duplicate_keys, parse_float=_finite, parse_constant=_non_standard
+        )
+    except ValueError as exc:  # includes _UnparsableError and JSONDecodeError
+        raise _UnparsableError from exc
+    return parsed
+
+
+def _map_json(value: JSON, fn: Fn) -> JSON:
+    """`value` with `fn` applied to its keys, string values, and numbers of 6+ digits (as text), depth
+    first, in key order. A number `fn` changes becomes a string (the placeholder); one it leaves alone keeps
+    its type."""
+    if isinstance(value, str):
+        return fn(value)
+    if isinstance(value, bool) or value is None:
+        return value
+    if isinstance(value, int | float):
+        if len(str(abs(int(value)))) < _LONG_NUMBER_DIGITS:
+            return value
+        text = json.dumps(value)
+        new = fn(text)
+        return value if new == text else new
+    if isinstance(value, list):
+        return [_map_json(item, fn) for item in value]
+    out: dict[str, JSON] = {}
+    for key, item in value.items():
+        new_key = fn(key)
+        if new_key in out:
+            raise MalformedPayloadError("tool arguments (two keys collide once masked)")
+        out[new_key] = _map_json(item, fn)
+    return out
 
 
 def _unescape(raw: str) -> str:
@@ -103,19 +125,17 @@ def _unescape(raw: str) -> str:
     return decoded.encode("utf-16", "surrogatepass").decode("utf-16", "replace")  # joins surrogate pairs
 
 
-def _map_whole(raw: str, text: str, fn: Fn) -> str:
-    """`fn` over `text` (a decoded form of `raw`) as one text; `raw` kept as is when nothing changes."""
-    new = fn(text)
-    return raw if new == text else new
-
-
-def _map_arguments(raw: str, fn: Fn) -> str:
+def _map_arguments(raw: str, fn: Fn, *, scan: bool) -> str:
+    """Tool-call arguments with `fn` applied. Parsed JSON is rewritten in place and re-serialized only if
+    something changed. Arguments that don't parse are one text: decoded first when scanning a request
+    (`scan`), so escapes can't hide a value; left as written when restoring, so the client gets its escapes
+    back."""
     try:
-        parsed: JSON = json.loads(raw, object_pairs_hook=_no_duplicate_keys)
-    except ValueError:
-        return _map_whole(raw, _unescape(raw), fn)  # not JSON we can rewrite faithfully: one text
-    if not _strings_hold_everything(parsed):
-        return _map_whole(raw, json.dumps(parsed, ensure_ascii=False), fn)
+        parsed = _parse(raw)
+    except _UnparsableError:
+        text = _unescape(raw) if scan else raw
+        new = fn(text)
+        return raw if new == text else new
     changed = False
 
     def apply(text: str) -> str:
@@ -124,17 +144,18 @@ def _map_arguments(raw: str, fn: Fn) -> str:
         changed = changed or new != text
         return new
 
-    mapped = _map_strings(parsed, apply)
-    # Re-serialize only when something changed, so untouched arguments keep their exact bytes.
+    mapped = _map_json(parsed, apply)
     return json.dumps(mapped, ensure_ascii=False) if changed else raw
 
 
-def _map_call(holder: dict[str, JSON], key: str, field: str, fn: Fn, *, strict: bool) -> None:
+def _map_call(
+    holder: dict[str, JSON], key: str, field: str, fn: Fn, *, strict: bool, required: bool = False
+) -> None:
     """Apply `fn` to `holder[key][field]` in place (`function.arguments` as JSON arguments, `custom.input` as
-    free text). `strict`: an unknown shape raises `MalformedPayloadError` (requests); otherwise it is left
-    alone (responses, where nothing can leak)."""
+    free text). `strict` (requests): a missing or unknown shape raises `MalformedPayloadError`; otherwise it
+    is left alone (responses, where nothing can leak). An absent `key` is fine unless `required`."""
     inner = holder.get(key)
-    if inner is None:
+    if inner is None and not required:
         return
     if not isinstance(inner, dict):
         if strict:
@@ -142,16 +163,23 @@ def _map_call(holder: dict[str, JSON], key: str, field: str, fn: Fn, *, strict: 
         return
     value = inner.get(field)
     if isinstance(value, str):
-        inner[field] = _map_arguments(value, fn) if field == "arguments" else fn(value)
+        inner[field] = _map_arguments(value, fn, scan=strict) if field == "arguments" else fn(value)
     elif value is not None and strict:
         raise MalformedPayloadError(f"{key}.{field}")
 
 
+_CALL_FIELDS = {"function": "arguments", "custom": "input"}
+
+
 def _map_tool_call(call: dict[str, JSON], fn: Fn, *, strict: bool) -> None:
-    if "function" in call:
-        _map_call(call, "function", "arguments", fn, strict=strict)
-    elif "custom" in call:
-        _map_call(call, "custom", "input", fn, strict=strict)
+    """Dispatch on `type`; an untyped call must hold exactly one kind. Anything else is malformed in a
+    request, so a second payload can't ride next to the one that is read."""
+    kind = call.get("type")
+    present = [k for k in _CALL_FIELDS if k in call]
+    if kind is None and len(present) == 1:
+        kind = present[0]
+    if isinstance(kind, str) and kind in _CALL_FIELDS and all(k == kind or call[k] is None for k in present):
+        _map_call(call, kind, _CALL_FIELDS[kind], fn, strict=strict, required=True)
     elif strict:
         raise MalformedPayloadError("tool_call")
 

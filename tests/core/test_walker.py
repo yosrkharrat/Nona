@@ -47,7 +47,7 @@ def _body() -> dict[str, JSON]:
 
 
 def test_texts_in_conversation_order() -> None:
-    assert request_texts(_body()) == ["sys", "b", "c", "n", "x", "y", "z", "u@x.com"]
+    assert request_texts(_body()) == ["sys", "b", "c", "n", "to", "x", "n", "cc", "y", "z", "u@x.com"]
 
 
 def test_replace_round_trip_keeps_unknown_fields() -> None:
@@ -79,7 +79,7 @@ def test_replace_writes_back_in_place_order() -> None:
     assert function["name"] == "send"  # the tool's name is not user data
     arguments = function["arguments"]
     assert isinstance(arguments, str)
-    assert json.loads(arguments) == {"to": "X", "n": 1, "cc": ["Y"]}
+    assert json.loads(arguments) == {"TO": "X", "N": 1, "CC": ["Y"]}  # keys are texts too
     assert messages[3] == {"role": "tool", "tool_call_id": "t1", "content": "Z"}
     assert out["user"] == "U@X.COM"
     assert out["tools"] == body["tools"]  # developer text, not scanned
@@ -114,7 +114,7 @@ def test_function_call_arguments_walked() -> None:
             {"role": "function", "name": "f", "content": "done for Sami"},
         ],
     }
-    assert request_texts(body) == ["Sami", "done for Sami"]
+    assert request_texts(body) == ["to", "Sami", "done for Sami"]
 
 
 def _with_part(part: dict[str, JSON]) -> dict[str, JSON]:
@@ -348,16 +348,129 @@ def test_identifier_fields_are_texts() -> None:
     assert options["search_context_size"] == "low"
 
 
-@pytest.mark.parametrize(
-    "raw",
-    ['{"phone": 22123456}', '{"Sami Trabelsi": "vip"}', '{"ids": [1, 8123456]}'],
-)
-def test_arguments_with_long_numbers_or_free_text_keys_are_one_text(raw: str) -> None:
+def test_keys_and_long_numbers_are_texts() -> None:
+    raw = '{"tel_22123456": "ok", "Sami": "vip", "phone": 22123456, "n": 3, "price": 12.5}'
+    assert request_texts(_assistant_call(raw)) == [
+        "tel_22123456",
+        "ok",
+        "Sami",
+        "vip",
+        "phone",
+        "22123456",
+        "n",
+        "price",
+    ]
+
+
+def test_masked_number_becomes_a_quoted_placeholder() -> None:
+    out = replace_request_texts(_assistant_call('{"phone": 22123456, "n": 3}'), ["phone", "PHONE_1", "n"])
+    assert request_texts(out) == ["phone", "PHONE_1", "n"]
+    messages = out["messages"]
+    assert isinstance(messages, list)
+    assert isinstance(messages[0], dict)
+    calls = messages[0]["tool_calls"]
+    assert isinstance(calls, list)
+    assert isinstance(calls[0], dict)
+    function = calls[0]["function"]
+    assert isinstance(function, dict)
+    assert isinstance(function["arguments"], str)
+    assert json.loads(function["arguments"]) == {"phone": "PHONE_1", "n": 3}
+
+
+def test_unmasked_number_keeps_its_type() -> None:
+    raw = '{"phone": 22123456}'
+    out = replace_request_texts(_assistant_call(raw), ["phone", "22123456"])
+    assert out == _assistant_call(raw)
+
+
+def test_keys_colliding_after_masking_fail_closed() -> None:
+    with pytest.raises(MalformedPayloadError):
+        replace_request_texts(_assistant_call('{"Sami": 1, "sami": 2}'), ["PERSON_1", "PERSON_1"])
+
+
+@pytest.mark.parametrize("raw", ['{"x": NaN, "to": "Sami"}', '{"x": Infinity}', '{"x": 1e999, "to": "Sami"}'])
+def test_non_finite_numbers_are_unparsable(raw: str) -> None:
     assert request_texts(_assistant_call(raw)) == [raw]
+    response = _response_call(raw.replace("Sami", "PERSON_1"))
+    assert _response_arguments(restore_response(response, lambda t: t.replace("PERSON_1", "Sami"))) == raw
 
 
-def test_short_numbers_and_identifier_keys_still_parse() -> None:
-    assert request_texts(_assistant_call('{"count": 3, "to_name": "Sami"}')) == ["Sami"]
+def _response_call(arguments: str) -> dict[str, JSON]:
+    return {
+        "choices": [
+            {
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {"id": "t", "type": "function", "function": {"name": "f", "arguments": arguments}}
+                    ],
+                },
+            }
+        ]
+    }
+
+
+def _response_arguments(response: dict[str, JSON]) -> str:
+    choices = response["choices"]
+    assert isinstance(choices, list)
+    assert isinstance(choices[0], dict)
+    message = choices[0]["message"]
+    assert isinstance(message, dict)
+    calls = message["tool_calls"]
+    assert isinstance(calls, list)
+    assert isinstance(calls[0], dict)
+    function = calls[0]["function"]
+    assert isinstance(function, dict)
+    arguments = function["arguments"]
+    assert isinstance(arguments, str)
+    return arguments
+
+
+def test_restore_with_long_number_keeps_json_valid() -> None:
+    response = _response_call('{"order": 1234567, "to": "PERSON_1"}')
+    out = restore_response(response, lambda t: t.replace("PERSON_1", 'Sami "B" T'))
+    assert json.loads(_response_arguments(out)) == {"order": 1234567, "to": 'Sami "B" T'}
+
+
+def test_restore_broken_arguments_keeps_escapes() -> None:
+    response = _response_call('{"note": "line1\\nPERSON_1')
+    out = restore_response(response, lambda t: t.replace("PERSON_1", "Sami"))
+    assert _response_arguments(out) == '{"note": "line1\\nSami'
+
+
+def _call_with(call: dict[str, JSON]) -> dict[str, JSON]:
+    return {"model": "m", "messages": [{"role": "assistant", "tool_calls": [call]}]}
+
+
+def test_custom_call_is_read_by_type() -> None:
+    call: dict[str, JSON] = {
+        "id": "t",
+        "type": "custom",
+        "function": None,
+        "custom": {"name": "s", "input": "mail Sami"},
+    }
+    assert request_texts(_call_with(call)) == ["mail Sami"]
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        {"id": "t", "custom": {"input": "a"}, "function": {"arguments": "{}"}},
+        {"id": "t"},
+        {"id": "t", "type": "function", "function": None},
+        {"id": "t", "type": "custom", "custom": None},
+    ],
+)
+def test_ambiguous_or_empty_calls_fail_closed(call: dict[str, JSON]) -> None:
+    with pytest.raises(MalformedPayloadError):
+        request_texts(_call_with(call))
+
+
+def test_untyped_call_with_one_kind_is_read() -> None:
+    call: dict[str, JSON] = {"id": "t", "function": {"name": "f", "arguments": '{"to": "Sami"}'}}
+    assert request_texts(_call_with(call)) == ["to", "Sami"]
 
 
 def test_broken_arguments_are_unescaped_before_scanning() -> None:

@@ -25,7 +25,7 @@
 2. `tool_calls[].function.arguments` that are not valid JSON (models do emit broken JSON) → the whole string is treated as one text and still anonymized, never skipped. Test in Task 1.
 3. Deprecated `function_call.arguments` (older SDK callers) carries the same PII as `tool_calls` → walked the same way. Test in Task 1.
 4. Upstream down or slow on `/v1/models` → 502 `nona_upstream_unavailable` / 504 `nona_upstream_timeout` in the OpenAI shape, not a raw 500 traceback. Test in Task 3.
-5. Non-text content parts other than `image_url` (`input_audio`, `file`) → same policy as images (`reject` → 422 `nona_unsupported_content`), never forwarded unscanned. Test in Task 1.
+5. Non-text content parts other than `image_url` (`input_audio`, `file`) → always 422 `nona_unsupported_content` (amended in review: `on_image: passthrough` covers images only), never forwarded unscanned. Test in Task 1.
 
 ---
 

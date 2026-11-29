@@ -10,6 +10,7 @@ import respx
 from fastapi.testclient import TestClient
 
 from nona.core.pipeline import Nona
+from nona.core.walker import MalformedPayloadError, UnsupportedContentError
 from nona.proxy.app import ProxySettings, create_app
 from nona.proxy.schema import ChatCompletionRequest
 
@@ -130,3 +131,36 @@ def test_models_invalid_upstream_url_is_502() -> None:
         response = client.get("/v1/models")
     assert response.status_code == 502
     assert response.json()["error"]["code"] == "nona_upstream_unavailable"
+
+
+def _raising_app(error: Exception) -> TestClient:
+    app = create_app(ProxySettings(upstream_base_url=UPSTREAM), Nona(), ner=False)
+
+    @app.get("/_raise")
+    def _raise() -> None:
+        raise error
+
+    return TestClient(app, raise_server_exceptions=False)
+
+
+@pytest.mark.parametrize(
+    ("error", "status", "code"),
+    [
+        (MalformedPayloadError("prediction"), 400, "nona_invalid_request"),
+        (UnsupportedContentError("input_audio"), 422, "nona_unsupported_content"),
+    ],
+)
+def test_walker_errors_openai_shape(error: Exception, status: int, code: str) -> None:
+    with _raising_app(error) as client:
+        response = client.get("/_raise")
+    assert response.status_code == status
+    assert response.json()["error"]["code"] == code
+    assert response.json()["error"]["type"] == "invalid_request_error"
+
+
+def test_unexpected_error_is_a_fixed_openai_500() -> None:
+    with _raising_app(RuntimeError("Sami Trabelsi 22 123 456")) as client:
+        response = client.get("/_raise")
+    assert response.status_code == 500
+    assert response.json()["error"]["code"] == "nona_internal_error"
+    assert "Sami" not in response.text

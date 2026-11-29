@@ -43,7 +43,7 @@ client.chat.completions.create(model="gpt-4o-mini", messages=[...], stream=True)
 |---|---|---|
 | `messages[].content` (string) | ✅ | All roles, including `system` and earlier `assistant` turns (ADR-0002) |
 | `messages[].content[]` parts of type `text` | ✅ | `image_url` parts → rejected with `422` by default (policy `on_image: reject \| passthrough`, images only). `input_audio` and `file` parts → always `422`, their data can't be scanned. Any other part type → `400` |
-| `messages[].tool_calls[].function.arguments` | ✅ | Parsed as JSON, and only **string values** are scanned. Arguments that don't parse, repeat a key, hold a number of 6+ digits or a key that isn't an identifier are scanned whole, as one text (escapes decoded) |
+| `messages[].tool_calls[].function.arguments` | ✅ | Parsed as JSON: **keys, string values and numbers of 6+ digits** are scanned; a masked number becomes a quoted placeholder, so the JSON stays valid. Arguments that don't parse, repeat a key or hold NaN/Infinity are scanned whole, as one text, escapes decoded |
 | `messages[].tool_calls[].custom.input` | ✅ | Free text of a custom tool call |
 | `messages[role=tool].content` | ✅ | Tool results often contain the most PII |
 | `messages[].name`, `user` | ✅ | `user` is often an email. On `role: function` messages, `name` is the function's and isn't scanned |
@@ -80,7 +80,7 @@ Errors use the OpenAI error shape (`{"error": {"message", "type", "code"}}`) so 
 |---|---|---|
 | 503 | `nona_detector_unavailable` | Detector crashed or failed at runtime → **fail closed**, nothing forwarded. A model that is missing or fails to load never gets this far: it loads before the port opens, and `nona serve` exits; under `detection.ner: disabled` the model is never a reason for it, but a crashing recognizer still is |
 | 504 | `nona_detector_timeout` | Detection exceeded `detector_timeout_ms` |
-| 422 | `nona_unsupported_content` | Image, audio or file content under the `reject` policy |
+| 422 | `nona_unsupported_content` | Image content under `on_image: reject`; audio or file content always |
 | 400 | `nona_invalid_request` | The body isn't a valid chat request. The message lists the wrong fields by path and never quotes the request |
 | 502 | `nona_upstream_unavailable` | The upstream can't be reached |
 | 504 | `nona_upstream_timeout` | The upstream didn't answer within `upstream.timeout_s` |
