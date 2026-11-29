@@ -301,6 +301,10 @@ def test_crash_after_an_upstream_error_is_nonas(
     o = Observed()
     assert o.client.post("/v1/chat/completions", json=ask(o.client, TEXT)).status_code == 500
     assert 'nona_requests_total{outcome="internal_error",route="/v1/chat/completions"} 1.0' in o.scrape()
+    line = next(line for line in o.lines() if line.get("route") == "/v1/chat/completions")
+    assert (line["outcome"], line["error_type"]) == ("internal_error", "RuntimeError")
+    root = next(s for s in o.finished() if s.name == "nona.request")
+    assert root.status.status_code is StatusCode.ERROR
 
 
 @pytest.mark.parametrize(
@@ -351,10 +355,25 @@ class Stop(BaseException):
     """Not an `Exception`, like `SystemExit` or `KeyboardInterrupt`: the server stopping."""
 
 
-@pytest.mark.parametrize("error", [asyncio.CancelledError, Stop])
-def test_stopped_request_is_counted_and_logged(error: type[BaseException]) -> None:
+def _group_with_a_failure() -> BaseException:
+    return BaseExceptionGroup("task group", [RuntimeError(), asyncio.CancelledError()])
+
+
+@pytest.mark.parametrize(
+    ("error", "result", "status_code"),
+    [
+        (asyncio.CancelledError(), "cancelled", StatusCode.UNSET),
+        (Stop(), "cancelled", StatusCode.UNSET),
+        (BaseExceptionGroup("task group", [asyncio.CancelledError()]), "cancelled", StatusCode.UNSET),
+        (_group_with_a_failure(), "internal_error", StatusCode.ERROR),
+    ],
+)
+def test_stopped_request_is_counted_and_logged(
+    error: BaseException, result: str, status_code: StatusCode
+) -> None:
     """Stopped from outside (client gone, Ctrl+C, shutdown): the middleware itself is interrupted
-    mid-request. Counted and logged as cancelled, not as a failure."""
+    mid-request. Counted and logged as cancelled, not as a failure; a group with a real error in it is
+    Nona's failure."""
     o = Observed()
     app = o.client.app
     dispatch = next(m.kwargs["dispatch"] for m in app.user_middleware)  # type: ignore[attr-defined]
@@ -370,28 +389,33 @@ def test_stopped_request_is_counted_and_logged(error: type[BaseException]) -> No
         "query_string": b"",
         "app": app,
     }
-    with pytest.raises(error):
+    with pytest.raises(type(error)):
         asyncio.run(dispatch(Request(scope), call_next))
-    assert 'nona_requests_total{outcome="cancelled",route="/healthz"} 1.0' in o.scrape()
-    line = next(line for line in o.lines() if line["outcome"] == "cancelled")
+    assert f'nona_requests_total{{outcome="{result}",route="/healthz"}} 1.0' in o.scrape()
+    line = next(line for line in o.lines() if line["outcome"] == result)
     assert "status" not in line
     root = next(s for s in o.finished() if s.name == "nona.request")
-    assert root.status.status_code is StatusCode.UNSET  # a client hanging up isn't a failure (ADR-0005)
+    assert root.status.status_code is status_code  # a client hanging up isn't a failure (ADR-0005)
     assert root.attributes is not None
-    assert root.attributes["nona.outcome"] == "cancelled"
+    assert root.attributes["nona.outcome"] == result
 
 
 @pytest.mark.parametrize(
     ("error", "status_code"),
-    [(asyncio.CancelledError, StatusCode.UNSET), (Stop, StatusCode.UNSET), (KeyError, StatusCode.ERROR)],
+    [
+        (asyncio.CancelledError(), StatusCode.UNSET),
+        (Stop(), StatusCode.UNSET),
+        (KeyError(), StatusCode.ERROR),
+        (_group_with_a_failure(), StatusCode.ERROR),
+    ],
 )
-def test_span_status(error: type[BaseException], status_code: StatusCode) -> None:
+def test_span_status(error: BaseException, status_code: StatusCode) -> None:
     """Stage spans too: an `Exception` sets ERROR; a stop (any other `BaseException`) leaves it unset."""
     spans = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(spans))
     telemetry = Telemetry(tracer_provider=provider)
-    with pytest.raises(error), telemetry.span("nona.upstream"):
+    with pytest.raises(type(error)), telemetry.span("nona.upstream"):
         raise error
     (span,) = spans.get_finished_spans()
     assert span.status.status_code is status_code

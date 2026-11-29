@@ -126,6 +126,15 @@ def recognizer_label(name: str) -> str:
     return name if name in RECOGNIZERS else CUSTOM
 
 
+def stopped(exc: BaseException) -> bool:
+    """A stop, not a failure: any `BaseException` that isn't an `Exception` (a cancellation, Ctrl+C,
+    `SystemExit`). A group stops only if none of its members failed."""
+    if isinstance(exc, BaseExceptionGroup):
+        failed, _ = exc.split(Exception)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
+        return failed is None
+    return not isinstance(exc, Exception)
+
+
 def upstream_failed(status: int) -> bool:
     """The upstream's own failure: a 5xx or a rate limit. Another 4xx (a bad key, an unknown model) is the
     client's."""
@@ -420,8 +429,9 @@ class Telemetry:
     @contextmanager
     def span(self, name: SpanName, attributes: Mapping[str, object] | None = None) -> Iterator[trace.Span]:
         """A span with allowlisted attributes, current while the block runs. An exception sets the ERROR
-        status, without its message, and is re-raised. Any other `BaseException` (a cancellation, Ctrl+C,
-        `SystemExit`: the client went away or the server stopped) leaves the status unset."""
+        status, without its message, and is re-raised. A stop (`stopped`: the client went away or the server
+        stopped) leaves the status unset. A stage under its own deadline must set ERROR itself: the deadline's
+        cancellation looks like a stop here."""
         kept, _ = allowed(SPAN_ATTRIBUTES, attributes or {})
         with self.tracer.start_as_current_span(
             name,
@@ -431,8 +441,9 @@ class Telemetry:
         ) as current:
             try:
                 yield current
-            except Exception:
-                current.set_status(Status(StatusCode.ERROR))
+            except BaseException as exc:
+                if not stopped(exc):
+                    current.set_status(Status(StatusCode.ERROR))
                 raise
 
     @staticmethod

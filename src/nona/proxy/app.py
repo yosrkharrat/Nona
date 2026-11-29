@@ -31,6 +31,7 @@ from nona.proxy.telemetry import (
     method_label,
     outcome,
     route_label,
+    stopped,
     upstream_failed,
 )
 from nona.proxy.upstream import Upstream, relayed_headers
@@ -156,9 +157,12 @@ def create_app(
                 record.error_code, error_type = "nona_internal_error", type(exc).__name__
                 body = error_body("nona_internal_error", "internal error in the proxy", "server_error")
                 response = JSONResponse(body, status_code=500)
-            except BaseException:  # stopped, not failed (client gone, Ctrl+C, shutdown): counted, logged
-                telemetry.annotate(span, {"nona.outcome": Outcome.CANCELLED.value})
-                close(None, Outcome.CANCELLED, context)
+            except BaseException as exc:  # stopped (client gone, Ctrl+C, shutdown), or a group that failed
+                ended = Outcome.CANCELLED if stopped(exc) else Outcome.INTERNAL_ERROR
+                if ended is Outcome.INTERNAL_ERROR:
+                    record.error_code, error_type = "nona_internal_error", type(exc).__name__
+                telemetry.annotate(span, {"nona.outcome": ended.value, "nona.error.code": record.error_code})
+                close(None, ended, context)
                 raise
             result = outcome(response.status_code, record.error_code, record.upstream_failed)
             telemetry.annotate(
