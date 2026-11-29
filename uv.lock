@@ -804,6 +804,7 @@ name = "nona-proxy"
 version = "0.0.1"
 source = { editable = "." }
 dependencies = [
+    { name = "anyio" },
     { name = "fastapi" },
     { name = "httpx" },
     { name = "phonenumbers" },
@@ -833,6 +834,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "anyio", specifier = ">=4.1" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "gliner", marker = "extra == 'ner'", specifier = "==0.2.30" },
     { name = "httpx", specifier = ">=0.27" },

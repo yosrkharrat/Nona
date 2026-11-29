@@ -65,7 +65,7 @@ client.chat.completions.create(model="gpt-4o-mini", messages=[...], stream=True)
 | Header | Values | Default |
 |---|---|---|
 | `X-Nona-Policy` | name of a policy profile from config | `default` |
-| `X-Nona-Dry-Run` | `true` → `200` with the anonymized request body, exactly what *would* be sent upstream; sends nothing | `false` |
+| `X-Nona-Dry-Run` | `true` → `200` with the anonymized request body, exactly what *would* be sent upstream; sends nothing. Any value but `true`/`false` → `400` | `false` |
 | `X-Nona-Session` | random id, ≥ 128 bits → enables stateful mode (v0.2, ADR-0002, ADR-0006) | absent = stateless |
 
 ### Response headers (PII-free)

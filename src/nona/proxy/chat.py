@@ -8,6 +8,7 @@ import threading
 import time
 import uuid
 from collections import Counter
+from collections.abc import Sequence
 
 import anyio
 import anyio.to_thread
@@ -25,11 +26,15 @@ from nona.proxy.settings import ProxySettings
 from nona.proxy.upstream import Upstream, relayed_headers
 
 
-def entity_header(conversation: AnonymizedConversation) -> str:
-    """`X-Nona-Entities`: `TYPE=n` per type, sorted; placeholders counted by their `TYPE_` prefix, redacted
-    spans by their type. Counts only, never values."""
-    counts: Counter[str] = Counter(p.rsplit("_", 1)[0] for p in conversation.mapping.placeholders)
-    counts.update(str(span.type) for message in conversation.messages for span in message.redacted)
+def entity_header(conversation: AnonymizedConversation, originals: Sequence[str]) -> str:
+    """`X-Nona-Entities`: `TYPE=n` per type, sorted. Each entity counts once however often it appears: a
+    pseudonymized one by its id (a placeholder the user typed is not an entity), a redacted one by its text
+    in `originals`. Counts only, never values."""
+    seen: set[tuple[str, object]] = set()
+    for message, original in zip(conversation.messages, originals, strict=True):
+        seen.update((str(entity.type), entity.id) for entity in message.entities)
+        seen.update((str(span.type), original[span.start : span.end]) for span in message.redacted)
+    counts = Counter(kind for kind, _ in seen)
     return ",".join(f"{kind}={n}" for kind, n in sorted(counts.items()))
 
 
@@ -37,13 +42,29 @@ def _not_json(_literal: str) -> JSON:
     raise ValueError
 
 
+_TOO_LARGE = (413, "nona_body_too_large", "the request body is too large", "invalid_request_error")
+
+
+async def _read(request: Request, max_bytes: int) -> bytes:
+    """The body, read chunk by chunk and cut off past `max_bytes`, so a huge body is never held in memory."""
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > max_bytes:
+        raise NonaError(*_TOO_LARGE)
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > max_bytes:
+            raise NonaError(*_TOO_LARGE)
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 async def _body(request: Request, max_bytes: int) -> dict[str, JSON]:
-    raw = await request.body()
-    if len(raw) > max_bytes:
-        raise NonaError(413, "nona_body_too_large", "the request body is too large", "invalid_request_error")
+    raw = await _read(request, max_bytes)
     try:
         body: JSON = json.loads(raw, parse_constant=_not_json)  # NaN/Infinity: not JSON, can't be forwarded
-    except ValueError:
+    except (ValueError, RecursionError):
         body = None
     if not isinstance(body, dict):
         raise NonaError(
@@ -100,6 +121,19 @@ async def anonymize(
         ) from None
 
 
+def _dry_run(request: Request) -> bool:
+    """`X-Nona-Dry-Run`: `true` or `false`. Anything else is refused: a client asking for a preview with
+    another spelling (`1`, `yes`) must not have its request sent."""
+    value = request.headers.get("x-nona-dry-run")
+    if value is None or value.lower() == "false":
+        return False
+    if value.lower() == "true":
+        return True
+    raise NonaError(
+        400, "nona_invalid_request", "X-Nona-Dry-Run must be true or false", "invalid_request_error"
+    )
+
+
 async def complete(
     request: Request,
     settings: ProxySettings,
@@ -107,17 +141,18 @@ async def complete(
     upstream: Upstream,
     slots: threading.BoundedSemaphore,
 ) -> Response:
-    started = time.perf_counter()
     body = await _body(request, settings.max_body_bytes)
+    dry_run = _dry_run(request)
+    started = time.perf_counter()  # after the upload: a slow client is not proxy overhead
     texts = request_texts(body, on_image=settings.on_image)
     conversation = await anonymize(nona, texts, settings.detector_timeout_ms / 1000, slots)
     outgoing = replace_request_texts(body, conversation.texts, on_image=settings.on_image)
     headers = {"X-Nona-Request-Id": uuid.uuid4().hex}
-    entities = entity_header(conversation)
+    entities = entity_header(conversation, texts)
     if entities:
         headers["X-Nona-Entities"] = entities
 
-    if request.headers.get("x-nona-dry-run", "").lower() == "true":
+    if dry_run:
         headers["X-Nona-Overhead-Ms"] = str(round((time.perf_counter() - started) * 1000))
         return JSONResponse(outgoing, headers=headers)
 

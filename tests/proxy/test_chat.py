@@ -319,3 +319,62 @@ def test_other_json_replies_restored_as_json(
     with client() as c:
         response = c.post("/v1/chat/completions", json=ask(c, TEXT))
     assert response.json() == expected
+
+
+# --- /code-review high on PR #117 ---------------------------------------------------------------
+
+
+def test_chunked_body_over_the_limit_is_cut_off(upstream: respx.MockRouter) -> None:
+    route = upstream.post("/chat/completions").respond(200, json=completion("ok"))
+
+    def chunks() -> Iterator[bytes]:
+        yield b'{"model": "m", "messages": [{"role": "user", "content": "'
+        for _ in range(100):
+            yield b"x" * 100
+
+    with client(max_body_bytes=1000) as c:
+        response = c.post(
+            "/v1/chat/completions", content=chunks(), headers={"content-type": "application/json"}
+        )
+    assert response.status_code == 413
+    assert not route.called
+
+
+def test_entity_header_counts_real_entities_once(upstream: respx.MockRouter) -> None:
+    upstream.post("/chat/completions").respond(200, json=completion("ok"))
+    with client() as c:
+        typed = c.post(
+            "/v1/chat/completions", json=ask(c, "Appelle Ahmed Ben Salem", "ok", "Il écrit PERSON_1")
+        )
+        cards = c.post(
+            "/v1/chat/completions", json=ask(c, "Carte 4111 1111 1111 1111", "ok", "4111 1111 1111 1111")
+        )
+    assert typed.headers["x-nona-entities"] == "PERSON=1"
+    assert cards.headers["x-nona-entities"] == "CARD=1"
+
+
+@pytest.mark.parametrize("value", ["1", "yes", "on"])
+def test_unknown_dry_run_value_is_refused(upstream: respx.MockRouter, value: str) -> None:
+    route = upstream.post("/chat/completions").respond(200, json=completion("ok"))
+    with client() as c:
+        response = c.post("/v1/chat/completions", json=ask(c, TEXT), headers={"X-Nona-Dry-Run": value})
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "nona_invalid_request"
+    assert not route.called
+
+
+def test_dry_run_false_sends(upstream: respx.MockRouter) -> None:
+    route = upstream.post("/chat/completions").respond(200, json=completion("ok"))
+    with client() as c:
+        response = c.post("/v1/chat/completions", json=ask(c, TEXT), headers={"X-Nona-Dry-Run": "false"})
+    assert response.status_code == 200
+    assert route.called
+
+
+def test_deeply_nested_body_is_invalid(upstream: respx.MockRouter) -> None:
+    route = upstream.post("/chat/completions").respond(200, json=completion("ok"))
+    raw = b'{"model": "m", "x": ' + b"[" * 100_000 + b"]" * 100_000 + b"}"
+    with client(max_body_bytes=1_000_000) as c:
+        response = c.post("/v1/chat/completions", content=raw, headers={"content-type": "application/json"})
+    assert response.status_code == 400
+    assert not route.called

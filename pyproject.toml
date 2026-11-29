@@ -24,6 +24,7 @@ classifiers = [
 # Runtime dependencies are added in the slice that needs them (06 build plan). The proxy stack is not an extra:
 # the proxy is what `nona-proxy` is for. The NER model is the `ner` extra below.
 dependencies = [
+    "anyio>=4.1",  # to_thread.run_sync(abandon_on_cancel=...)
     "fastapi>=0.115",
     "httpx>=0.27",
     "phonenumbers>=8.13",
