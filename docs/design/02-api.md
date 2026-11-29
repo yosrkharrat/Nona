@@ -65,7 +65,7 @@ client.chat.completions.create(model="gpt-4o-mini", messages=[...], stream=True)
 | Header | Values | Default |
 |---|---|---|
 | `X-Nona-Policy` | name of a policy profile from config | `default` |
-| `X-Nona-Dry-Run` | `true` → returns what *would* be sent upstream, sends nothing | `false` |
+| `X-Nona-Dry-Run` | `true` → `200` with the anonymized request body, exactly what *would* be sent upstream; sends nothing | `false` |
 | `X-Nona-Session` | random id, ≥ 128 bits → enables stateful mode (v0.2, ADR-0002, ADR-0006) | absent = stateless |
 
 ### Response headers (PII-free)
@@ -81,6 +81,7 @@ Errors use the OpenAI error shape (`{"error": {"message", "type", "code"}}`) so 
 | 503 | `nona_detector_unavailable` | Detector crashed or failed at runtime → **fail closed**, nothing forwarded. A model that is missing or fails to load never gets this far: it loads before the port opens, and `nona serve` exits; under `detection.ner: disabled` the model is never a reason for it, but a crashing recognizer still is |
 | 504 | `nona_detector_timeout` | Detection exceeded `detector_timeout_ms` |
 | 422 | `nona_unsupported_content` | Image content under `on_image: reject`; audio or file content always |
+| 400 | `nona_stream_not_supported` | `stream: true` before streaming lands (S6) |
 | 400 | `nona_invalid_request` | The body isn't a valid chat request. The message lists the wrong fields by path and never quotes the request |
 | 502 | `nona_upstream_unavailable` | The upstream can't be reached |
 | 504 | `nona_upstream_timeout` | The upstream didn't answer within `upstream.timeout_s` |
