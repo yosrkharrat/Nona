@@ -4,13 +4,15 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+import time
+from collections.abc import Iterator, Sequence
 
 import pytest
 import respx
 from fastapi.testclient import TestClient
 
-from nona.core.pipeline import Nona
+from nona.core.pipeline import DetectorError, Nona
+from nona.core.pseudonymize import AnonymizedConversation
 from nona.proxy.app import ProxySettings, create_app
 
 UPSTREAM = "https://up.test/v1"
@@ -181,3 +183,48 @@ def test_upstream_non_json_restored(upstream: respx.MockRouter) -> None:
     assert response.status_code == 200
     assert response.text == "<p>Ahmed Ben Salem</p>"
     assert response.headers["content-type"].startswith("text/html")
+
+
+class _Failing(Nona):
+    def __init__(self, error: Exception | None = None, delay_s: float = 0.0) -> None:
+        super().__init__()
+        self._error = error
+        self._delay_s = delay_s
+
+    def anonymize_messages(self, messages: Sequence[str]) -> AnonymizedConversation:
+        if self._delay_s:
+            time.sleep(self._delay_s)
+        if self._error is not None:
+            raise self._error
+        return super().anonymize_messages(messages)
+
+
+def test_detector_error_fails_closed(upstream: respx.MockRouter) -> None:
+    route = upstream.post("/chat/completions").respond(200, json=completion("ok"))
+    with client(_Failing(DetectorError("ner"))) as c:
+        response = c.post("/v1/chat/completions", json=ask(c, TEXT))
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "nona_detector_unavailable"
+    assert not route.called
+
+
+def test_detector_timeout_fails_closed(upstream: respx.MockRouter) -> None:
+    route = upstream.post("/chat/completions").respond(200, json=completion("ok"))
+    with client(_Failing(delay_s=0.5), detector_timeout_ms=50) as c:
+        started = time.perf_counter()
+        response = c.post("/v1/chat/completions", json=ask(c, TEXT))
+        elapsed = time.perf_counter() - started
+    assert response.status_code == 504
+    assert response.json()["error"]["code"] == "nona_detector_timeout"
+    assert elapsed < 0.4
+    assert not route.called
+
+
+def test_other_detector_crash_fails_closed(upstream: respx.MockRouter) -> None:
+    route = upstream.post("/chat/completions").respond(200, json=completion("ok"))
+    with client(_Failing(RuntimeError("Ahmed Ben Salem"))) as c:
+        response = c.post("/v1/chat/completions", json=ask(c, TEXT))
+    assert response.status_code == 500
+    assert response.json()["error"]["code"] == "nona_internal_error"
+    assert "Ahmed" not in response.text
+    assert not route.called

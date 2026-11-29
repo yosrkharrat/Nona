@@ -8,12 +8,14 @@ import time
 import uuid
 from collections import Counter
 
+import anyio
+import anyio.to_thread
 from fastapi import Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import ValidationError
 
-from nona.core.pipeline import Nona
+from nona.core.pipeline import DetectorError, Nona
 from nona.core.pseudonymize import AnonymizedConversation
 from nona.core.walker import JSON, replace_request_texts, request_texts, restore_response, restore_strings
 from nona.proxy.errors import NonaError
@@ -54,7 +56,20 @@ async def _body(request: Request) -> dict[str, JSON]:
 
 
 async def anonymize(nona: Nona, texts: list[str], timeout_s: float) -> AnonymizedConversation:
-    return nona.anonymize_messages(texts)
+    """Detection in a worker thread, under a deadline. A detector error or a timeout fails closed: nothing is
+    forwarded (ADR-0003). A thread can't be killed, so a timed-out detection finishes in the background and
+    its result is dropped. The detector's own message is never copied (deep dive G)."""
+    try:
+        with anyio.fail_after(timeout_s):
+            return await anyio.to_thread.run_sync(nona.anonymize_messages, texts, abandon_on_cancel=True)
+    except DetectorError:
+        raise NonaError(
+            503, "nona_detector_unavailable", "the detector failed; nothing was sent upstream"
+        ) from None
+    except TimeoutError:
+        raise NonaError(
+            504, "nona_detector_timeout", "detection took too long; nothing was sent upstream"
+        ) from None
 
 
 async def complete(request: Request, settings: ProxySettings, nona: Nona, upstream: Upstream) -> Response:
