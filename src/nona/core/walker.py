@@ -343,3 +343,15 @@ def restore_response(body: dict[str, JSON], restore: Callable[[str], str]) -> di
                         _map_tool_call(call, restore, strict=False)
             _map_call(message, "function_call", "arguments", restore, strict=False)
     return out
+
+
+def restore_strings(value: JSON, restore: Callable[[str], str]) -> JSON:
+    """A copy of `value` with `restore` applied to every string value; keys are left alone. For upstream
+    error bodies, which can echo the prompt (02 §1)."""
+    if isinstance(value, str):
+        return restore(value)
+    if isinstance(value, list):
+        return [restore_strings(item, restore) for item in value]
+    if isinstance(value, dict):
+        return {key: restore_strings(item, restore) for key, item in value.items()}
+    return value

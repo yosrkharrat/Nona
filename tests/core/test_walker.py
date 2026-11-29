@@ -15,6 +15,7 @@ from nona.core.walker import (
     replace_request_texts,
     request_texts,
     restore_response,
+    restore_strings,
 )
 
 
@@ -528,3 +529,11 @@ def test_prediction_refuses_refusal_parts() -> None:
     }
     with pytest.raises(MalformedPayloadError):
         request_texts(body)
+
+
+def test_restore_strings_values_only() -> None:
+    value: JSON = {
+        "error": {"message": "near PERSON_1", "PERSON_1": "PERSON_1", "n": 3, "list": ["PERSON_1", None]}
+    }
+    out = restore_strings(value, lambda t: t.replace("PERSON_1", "Sami"))
+    assert out == {"error": {"message": "near Sami", "PERSON_1": "Sami", "n": 3, "list": ["Sami", None]}}

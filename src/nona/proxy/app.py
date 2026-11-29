@@ -1,11 +1,10 @@
-"""The FastAPI app (02 §1). `create_app` takes a ready `Nona`, so this module never loads the NER model."""
+"""The FastAPI app (02 §1). `create_app` takes a ready `Nona`, so this module never loads the NER model.
+`ProxySettings` lives in `nona.proxy.settings` and is re-exported here."""
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
-from typing import Literal
 
 import httpx
 from fastapi import FastAPI, Request
@@ -15,18 +14,12 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from nona.core.pipeline import Nona
 from nona.core.walker import MalformedPayloadError, UnsupportedContentError
+from nona.proxy.chat import complete
 from nona.proxy.errors import NonaError, error_body
+from nona.proxy.settings import ProxySettings
+
+__all__ = ["ProxySettings", "create_app"]
 from nona.proxy.upstream import Upstream
-
-
-@dataclass(frozen=True)
-class ProxySettings:
-    """What the app needs from the config (#114 builds it from `nona.yaml`)."""
-
-    upstream_base_url: str = "https://api.openai.com/v1"
-    upstream_timeout_s: float = 120.0
-    on_image: Literal["reject", "passthrough"] = "reject"
-
 
 _HTTP_CODES = {404: "nona_not_found", 405: "nona_method_not_allowed"}
 
@@ -92,6 +85,10 @@ def create_app(settings: ProxySettings, nona: Nona, *, ner: bool) -> FastAPI:
     @app.get("/healthz")
     async def healthz() -> dict[str, str | bool]:
         return {"status": "ready", "ner": ner}
+
+    @app.post("/v1/chat/completions")
+    async def chat_completions(request: Request) -> Response:
+        return await complete(request, settings, nona, request.app.state.upstream)
 
     @app.get("/v1/models")
     async def models(request: Request) -> Response:
