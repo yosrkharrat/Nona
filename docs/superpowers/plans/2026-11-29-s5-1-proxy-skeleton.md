@@ -8,6 +8,8 @@
 
 **Tech Stack:** FastAPI, uvicorn, httpx, pydantic v2 (runtime deps, not an extra); respx (dev). Python 3.11–3.13, uv, pytest, ruff, pyright.
 
+> **Amended in review (PR #116):** the code differs from this plan where review found leaks. Tool-argument keys and 6+ digit numbers are texts; refusals, `custom.input`, `prediction.content` and the identifier fields are scanned; unknown shapes raise `MalformedPayloadError`; the exception is `UnsupportedContentError`; audio and file parts are always refused. `src/nona/core/walker.py` and 02 §1 are the reference.
+
 **Spec:** `docs/design/02-api.md` §1 (fields, headers, errors), `docs/design/03-architecture.md` §2 and §6, ADR-0003, issue #111.
 
 ## Global Constraints

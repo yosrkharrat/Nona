@@ -43,7 +43,7 @@ client.chat.completions.create(model="gpt-4o-mini", messages=[...], stream=True)
 |---|---|---|
 | `messages[].content` (string) | ✅ | All roles, including `system` and earlier `assistant` turns (ADR-0002) |
 | `messages[].content[]` parts of type `text` | ✅ | `image_url` parts → rejected with `422` by default (policy `on_image: reject \| passthrough`, images only). `input_audio` and `file` parts → always `422`, their data can't be scanned. Any other part type → `400` |
-| `messages[].tool_calls[].function.arguments` | ✅ | Parsed as JSON: **keys, string values and numbers of 6+ digits** are scanned; a masked number becomes a quoted placeholder, so the JSON stays valid. Arguments that don't parse, repeat a key or hold NaN/Infinity are scanned whole, as one text, escapes decoded |
+| `messages[].tool_calls[].function.arguments` | ✅ | Parsed as JSON: **keys, string values and numbers of 6+ digits** are scanned; a masked number becomes a quoted placeholder, so the JSON stays valid (restored, it comes back as a string). Arguments that don't parse, repeat a key or hold NaN/Infinity are scanned whole, as one text, escapes decoded |
 | `messages[].tool_calls[].custom.input` | ✅ | Free text of a custom tool call |
 | `messages[role=tool].content` | ✅ | Tool results often contain the most PII |
 | `messages[].name`, `user` | ✅ | `user` is often an email. On `role: function` messages, `name` is the function's and isn't scanned |

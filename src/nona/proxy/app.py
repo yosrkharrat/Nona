@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Literal
@@ -73,11 +73,15 @@ def create_app(settings: ProxySettings, nona: Nona, *, ner: bool) -> FastAPI:
         body = error_body("nona_unsupported_content", str(exc), "invalid_request_error")
         return JSONResponse(body, status_code=422)
 
-    @app.exception_handler(Exception)
-    async def _unexpected(_request: Request, _exc: Exception) -> JSONResponse:
-        # A fixed message: an exception's text may quote the request (deep dive G). Nothing is forwarded.
-        body = error_body("nona_internal_error", "internal error in the proxy", "server_error")
-        return JSONResponse(body, status_code=500)
+    @app.middleware("http")
+    async def _unexpected(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+        # Not an `Exception` handler: Starlette re-raises after those, and uvicorn would log the traceback
+        # with the exception's text, which may quote the request (deep dive G). Nothing is forwarded.
+        try:
+            return await call_next(request)
+        except Exception:
+            body = error_body("nona_internal_error", "internal error in the proxy", "server_error")
+            return JSONResponse(body, status_code=500)
 
     @app.exception_handler(StarletteHTTPException)
     async def _http_error(_request: Request, exc: StarletteHTTPException) -> JSONResponse:

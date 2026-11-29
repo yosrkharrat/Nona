@@ -164,3 +164,18 @@ def test_unexpected_error_is_a_fixed_openai_500() -> None:
     assert response.status_code == 500
     assert response.json()["error"]["code"] == "nona_internal_error"
     assert "Sami" not in response.text
+
+
+def test_unexpected_error_is_not_re_raised(caplog: pytest.LogCaptureFixture) -> None:
+    """Starlette re-raises after an `Exception` handler, so uvicorn would log the traceback with its text."""
+    app = create_app(ProxySettings(upstream_base_url=UPSTREAM), Nona(), ner=False)
+
+    @app.get("/_raise")
+    def _raise() -> None:
+        raise RuntimeError("Sami Trabelsi 22 123 456")
+
+    with TestClient(app) as client:  # raise_server_exceptions=True: a re-raise would fail the test
+        response = client.get("/_raise")
+    assert response.status_code == 500
+    assert response.json()["error"]["code"] == "nona_internal_error"
+    assert "Sami" not in caplog.text

@@ -511,3 +511,20 @@ def test_restore_response_restores_refusal() -> None:
     assert isinstance(choices, list)
     assert isinstance(choices[0], dict)
     assert choices[0]["message"] == {"role": "assistant", "content": None, "refusal": "not Sami"}
+
+
+def test_restore_key_collision_keeps_the_reply() -> None:
+    response = _response_call('{"Sami": 1, "PERSON_1": 2}')
+    out = restore_response(response, lambda t: t.replace("PERSON_1", "Sami"))
+    # Restoring would merge two keys: the arguments come back as the model wrote them, nothing dropped.
+    assert _response_arguments(out) == '{"Sami": 1, "PERSON_1": 2}'
+
+
+def test_prediction_refuses_refusal_parts() -> None:
+    body: dict[str, JSON] = {
+        "model": "m",
+        "messages": [{"role": "user", "content": "x"}],
+        "prediction": {"type": "content", "content": [{"type": "refusal", "refusal": "no"}]},
+    }
+    with pytest.raises(MalformedPayloadError):
+        request_texts(body)

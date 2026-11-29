@@ -58,6 +58,10 @@ class _UnparsableError(ValueError):
     pass
 
 
+class _CollisionError(ValueError):
+    pass
+
+
 def _no_duplicate_keys(pairs: list[tuple[str, JSON]]) -> dict[str, JSON]:
     keys = [key for key, _ in pairs]
     if len(set(keys)) != len(keys):
@@ -108,7 +112,7 @@ def _map_json(value: JSON, fn: Fn) -> JSON:
     for key, item in value.items():
         new_key = fn(key)
         if new_key in out:
-            raise MalformedPayloadError("tool arguments (two keys collide once masked)")
+            raise _CollisionError
         out[new_key] = _map_json(item, fn)
     return out
 
@@ -144,7 +148,12 @@ def _map_arguments(raw: str, fn: Fn, *, scan: bool) -> str:
         changed = changed or new != text
         return new
 
-    mapped = _map_json(parsed, apply)
+    try:
+        mapped = _map_json(parsed, apply)
+    except _CollisionError:
+        if scan:
+            raise MalformedPayloadError("tool arguments (two keys collide once masked)") from None
+        return raw  # restoring would merge two keys: leave the reply as the model wrote it
     return json.dumps(mapped, ensure_ascii=False) if changed else raw
 
 
@@ -220,7 +229,7 @@ def _map_parts(holder: dict[str, JSON], fn: Fn, on_image: OnImage, field: str, *
             raise MalformedPayloadError(f"{field} part")
         raw_type = part.get("type")
         part_type = raw_type if isinstance(raw_type, str) else None
-        if part_type == "text" or part_type == "refusal":
+        if part_type == "text" or (part_type == "refusal" and images):
             text = part.get(part_type)
             if not isinstance(text, str):
                 raise MalformedPayloadError(f"{field} {part_type} part")
