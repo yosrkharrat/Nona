@@ -347,14 +347,25 @@ def test_finished_observer_records_nothing() -> None:
     assert telemetry.metrics.cache.labels("hit")._value.get() == 0  # pyright: ignore[reportAttributeAccessIssue]
 
 
-def test_cancelled_request_is_counted_and_logged() -> None:
-    """Cancelled from outside (client gone, shutdown): the middleware itself is cancelled mid-request."""
+class Stop(BaseException):
+    """Not an `Exception` and not a cancellation, like `SystemExit`."""
+
+
+@pytest.mark.parametrize(
+    ("error", "result", "status_code"),
+    [(asyncio.CancelledError, "cancelled", StatusCode.UNSET), (Stop, "internal_error", StatusCode.ERROR)],
+)
+def test_request_ended_by_a_base_exception_is_counted_and_logged(
+    error: type[BaseException], result: str, status_code: StatusCode
+) -> None:
+    """Cancelled from outside (client gone, shutdown): the middleware itself is cancelled mid-request. Any
+    other `BaseException` is still counted and logged, as Nona's own failure."""
     o = Observed()
     app = o.client.app
     dispatch = next(m.kwargs["dispatch"] for m in app.user_middleware)  # type: ignore[attr-defined]
 
     async def call_next(_request: Request) -> Response:
-        raise asyncio.CancelledError
+        raise error
 
     scope = {
         "type": "http",
@@ -364,10 +375,27 @@ def test_cancelled_request_is_counted_and_logged() -> None:
         "query_string": b"",
         "app": app,
     }
-    with pytest.raises(asyncio.CancelledError):
+    with pytest.raises(error):
         asyncio.run(dispatch(Request(scope), call_next))
-    assert 'nona_requests_total{outcome="cancelled",route="/healthz"} 1.0' in o.scrape()
-    line = next(line for line in o.lines() if line["outcome"] == "cancelled")
+    assert f'nona_requests_total{{outcome="{result}",route="/healthz"}} 1.0' in o.scrape()
+    line = next(line for line in o.lines() if line["outcome"] == result)
     assert "status" not in line
     root = next(s for s in o.finished() if s.name == "nona.request")
-    assert root.status.status_code is StatusCode.UNSET  # a client hanging up isn't a failure (ADR-0005)
+    assert root.status.status_code is status_code  # a client hanging up isn't a failure (ADR-0005)
+    assert root.attributes is not None
+    assert root.attributes["nona.outcome"] == result
+
+
+@pytest.mark.parametrize(
+    ("error", "status_code"), [(asyncio.CancelledError, StatusCode.UNSET), (Stop, StatusCode.ERROR)]
+)
+def test_span_status_on_a_base_exception(error: type[BaseException], status_code: StatusCode) -> None:
+    """Stage spans too: a cancellation leaves the status unset, anything else sets ERROR."""
+    spans = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(spans))
+    telemetry = Telemetry(tracer_provider=provider)
+    with pytest.raises(error), telemetry.span("nona.upstream"):
+        raise error
+    (span,) = spans.get_finished_spans()
+    assert span.status.status_code is status_code

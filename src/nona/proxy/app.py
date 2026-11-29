@@ -157,9 +157,14 @@ def create_app(
                 record.error_code, error_type = "nona_internal_error", type(exc).__name__
                 body = error_body("nona_internal_error", "internal error in the proxy", "server_error")
                 response = JSONResponse(body, status_code=500)
-            except asyncio.CancelledError:  # cancelled (client gone, shutdown): still counted and logged
-                telemetry.annotate(span, {"nona.outcome": Outcome.CANCELLED.value})
-                close(None, Outcome.CANCELLED, context)
+            except BaseException as exc:  # still counted and logged, then re-raised
+                if isinstance(exc, asyncio.CancelledError):  # client gone, shutdown
+                    ended = Outcome.CANCELLED
+                else:  # SystemExit and the like: Nona's own failure
+                    ended = Outcome.INTERNAL_ERROR
+                    record.error_code, error_type = "nona_internal_error", type(exc).__name__
+                telemetry.annotate(span, {"nona.outcome": ended.value, "nona.error.code": record.error_code})
+                close(None, ended, context)
                 raise
             result = outcome(response.status_code, record.error_code, record.upstream_failed)
             telemetry.annotate(
