@@ -244,7 +244,7 @@ d.arrow("a_pr_tag", [(160, 400), (160, 270)], "pr", "tag", GRAY)
 d.text("t_gate", 168, 330, "gates every\nmerge to main", 12, GRAY)
 
 d.box("run", 300, 490, 1120, 200, "run it (03 §8)", 13, GRAY, label_top=True, color=GRAY)
-d.box("laptop", 320, 530, 320, 130, "laptop\npip install nona-proxy[ner]\nnona models pull · nona serve\nbinds 127.0.0.1:8787", 13, bg=LIGHT)
+d.box("laptop", 320, 530, 320, 130, "laptop\npip install 'nona-proxy[ner]'\nnona models pull · nona serve\nbinds 127.0.0.1:8787", 13, bg=LIGHT)
 d.box("compose", 660, 530, 340, 130, "docker compose\nnona + Grafana LGTM dashboard\n(ADR-0005)\n+ Valkey for stateful mode", 13, bg=LIGHT)
 d.box("k8s", 1020, 530, 380, 130, "Kubernetes (Helm chart)\nsidecar: app → http://nona:8787/v1\ngateway: N replicas share the\nRedis session store (ADR-0006)", 13, bg=LIGHT)
 d.arrow("a_verify_run", [(1600, 320), (1600, 590), (1420, 590)], "verify", "run")

@@ -134,7 +134,7 @@ direct identifiers present in the text.
 
 ## 7. Success criteria for v0.1
 
-1. `pip install 'nona-proxy[ner]'` and `nona models pull` once (or `docker run`), change `base_url`, and the chat works with names restored, with or without streaming.
+1. `pip install 'nona-proxy[ner]'` (after CPU-only torch on Linux, 03 §8) and `nona models pull` once (or `docker run`), change `base_url`, and the chat works with names restored, with or without streaming.
 2. A public benchmark table: Nona vs Presidio vs LLM Guard, per language, with leak rate, over-masking rate, latency, and utility loss on at least one task.
 3. A demo GIF at the top of the README.
 4. A threat model and its limits stated plainly.

@@ -192,7 +192,7 @@ detection:
   languages: [fr, en, ar, aeb]            # aeb = Tunisian Arabic (ISO 639-3)
   ner: required                           # required (also when the key is left out) | disabled. Required: if the
                                           # `ner` extra or the pulled weights are missing, or loading fails,
-                                          # `nona serve` and `Nona.from_config` fail, whatever on_detector_error
+                                          # `nona serve`, `nona scan` and `Nona.from_config` fail, whatever on_detector_error
                                           # says (ADR-0003). disabled = run without the model, on purpose: a
                                           # warning at startup, `"ner": false` in /healthz. Any other value,
                                           # including an empty one, is a config error. Dev leak rate: 30.5%
