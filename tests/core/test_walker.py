@@ -10,6 +10,7 @@ import pytest
 
 from nona.core.walker import (
     JSON,
+    MalformedPayloadError,
     UnsupportedContentError,
     replace_request_texts,
     request_texts,
@@ -202,3 +203,67 @@ def test_restore_response_fields() -> None:
     assert choices[1]["message"] == {"role": "assistant", "content": None}
     assert out["usage"] == response["usage"]
     assert out["id"] == "chatcmpl-1"
+
+
+def _assistant_call(arguments: str) -> dict[str, JSON]:
+    return {
+        "model": "m",
+        "messages": [
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {"id": "t", "type": "function", "function": {"name": "f", "arguments": arguments}}
+                ],
+            }
+        ],
+    }
+
+
+def test_duplicate_keys_in_arguments_are_one_text() -> None:
+    """`json.loads` keeps only the last of two equal keys, so the first value would go upstream unscanned."""
+    raw = '{"to": "Sami Trabelsi", "to": "x"}'
+    assert request_texts(_assistant_call(raw)) == [raw]
+
+
+def test_refusal_parts_and_field_are_texts() -> None:
+    body: dict[str, JSON] = {
+        "model": "m",
+        "messages": [
+            {"role": "assistant", "content": [{"type": "refusal", "refusal": "I won't call Sami"}]},
+            {"role": "assistant", "content": None, "refusal": "Not for Sami either"},
+        ],
+    }
+    assert request_texts(body) == ["I won't call Sami", "Not for Sami either"]
+    out = replace_request_texts(body, ["A", "B"])
+    assert request_texts(out) == ["A", "B"]
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["Sami Trabelsi 22 123 456", [{"type": "text", "text": "Sami Trabelsi 22 123 456"}]],
+)
+def test_prediction_content_is_a_text(content: JSON) -> None:
+    body: dict[str, JSON] = {
+        "model": "m",
+        "messages": [{"role": "user", "content": "fix this"}],
+        "prediction": {"type": "content", "content": content},
+        "user": "u",
+    }
+    assert request_texts(body) == ["fix this", "Sami Trabelsi 22 123 456", "u"]
+    out = replace_request_texts(body, ["a", "b", "c"])
+    assert request_texts(out) == ["a", "b", "c"]
+
+
+@pytest.mark.parametrize(
+    "messages",
+    [
+        ["just a string"],
+        [{"role": "user", "content": ["a bare string part"]}],
+        [{"role": "user", "content": [{"type": "text", "text": {"name": "Sami"}}]}],
+        [{"role": "assistant", "tool_calls": ["not a call"]}],
+        [{"role": "user", "content": 42}],
+    ],
+)
+def test_unexpected_shapes_fail_closed(messages: JSON) -> None:
+    with pytest.raises(MalformedPayloadError):
+        request_texts({"model": "m", "messages": messages})

@@ -4,11 +4,12 @@ It works on the raw JSON body, not on typed models, so every field it doesn't to
 extensions) reaches the upstream exactly as the client sent it.
 
 The order of `request_texts` is the conversation order given to `Nona.anonymize_messages`, so it decides the
-placeholder numbers. For each message: `name`, then `content` (a string, or each `text` part), then each
-`tool_calls[].function.arguments`, then `function_call.arguments`; after every message, the top-level `user`.
-Arguments are parsed as JSON and only their string values are texts (keys are not); arguments that
-don't parse are one text, so broken JSON from a model is still scanned. `tools`, `model` and every other field
-are left alone.
+placeholder numbers. For each message: `name`, then `content` (a string, or each `text` and `refusal` part),
+then `refusal`, then each `tool_calls[].function.arguments`, then `function_call.arguments`; after every
+message, `prediction.content`, then the top-level `user`. A field it reads with an unknown shape raises
+`MalformedPayloadError` rather than being skipped. Arguments are parsed as JSON and only their string values
+are texts (keys are not); arguments that don't parse, or repeat a key, are one text, so broken JSON from a
+model is still scanned. `tools`, `model` and every other field are left alone.
 """
 
 from __future__ import annotations
@@ -31,7 +32,19 @@ class UnsupportedContentError(ValueError):
         self.part_type = part_type
 
 
-def _map_strings(value: JSON, fn: Callable[[str], str]) -> JSON:
+class MalformedPayloadError(ValueError):
+    """A request field the walker reads has a shape it doesn't know. Skipping it could send its text upstream
+    unscanned, so the walker refuses instead (ADR-0003). The message names the field, never its value."""
+
+    def __init__(self, field: str) -> None:
+        super().__init__(f"unexpected shape for {field}")
+        self.field = field
+
+
+Fn = Callable[[str], str]
+
+
+def _map_strings(value: JSON, fn: Fn) -> JSON:
     """`value` with `fn` applied to every string value, depth first, dict values in key order."""
     if isinstance(value, str):
         return fn(value)
@@ -42,11 +55,23 @@ def _map_strings(value: JSON, fn: Callable[[str], str]) -> JSON:
     return value
 
 
-def _map_arguments(raw: str, fn: Callable[[str], str]) -> str:
+class _DuplicateKeyError(ValueError):
+    pass
+
+
+def _no_duplicate_keys(pairs: list[tuple[str, JSON]]) -> dict[str, JSON]:
+    keys = [key for key, _ in pairs]
+    if len(set(keys)) != len(keys):
+        # `json.loads` would keep only the last value; the others would go upstream unscanned.
+        raise _DuplicateKeyError
+    return dict(pairs)
+
+
+def _map_arguments(raw: str, fn: Fn) -> str:
     try:
-        parsed: JSON = json.loads(raw)
-    except ValueError:
-        return fn(raw)
+        parsed: JSON = json.loads(raw, object_pairs_hook=_no_duplicate_keys)
+    except (ValueError, RecursionError):
+        return fn(raw)  # not JSON we can rewrite faithfully: the whole string is one text
     changed = False
 
     def apply(text: str) -> str:
@@ -60,53 +85,81 @@ def _map_arguments(raw: str, fn: Callable[[str], str]) -> str:
     return json.dumps(mapped, ensure_ascii=False) if changed else raw
 
 
-def _map_call_arguments(holder: JSON, key: str, fn: Callable[[str], str]) -> None:
-    """Apply `fn` to `holder[key].arguments` (a `function_call`) in place."""
-    if not isinstance(holder, dict):
-        return
+def _map_call_arguments(holder: dict[str, JSON], key: str, fn: Fn, *, strict: bool) -> None:
+    """Apply `fn` to `holder[key].arguments` (a `function_call`) in place. `strict`: an unknown shape raises
+    `MalformedPayloadError` (requests); otherwise it is left alone (responses, where nothing can leak)."""
     function = holder.get(key)
-    if isinstance(function, dict):
-        arguments = function.get("arguments")
-        if isinstance(arguments, str):
-            function["arguments"] = _map_arguments(arguments, fn)
+    if function is None:
+        return
+    if not isinstance(function, dict):
+        if strict:
+            raise MalformedPayloadError(key)
+        return
+    arguments = function.get("arguments")
+    if isinstance(arguments, str):
+        function["arguments"] = _map_arguments(arguments, fn)
+    elif arguments is not None and strict:
+        raise MalformedPayloadError(f"{key}.arguments")
 
 
-def _map_content(message: dict[str, JSON], fn: Callable[[str], str], on_image: OnImage) -> None:
-    content = message.get("content")
+def _map_string_field(holder: dict[str, JSON], key: str, fn: Fn, field: str) -> None:
+    value = holder.get(key)
+    if isinstance(value, str):
+        holder[key] = fn(value)
+    elif value is not None:
+        raise MalformedPayloadError(field)
+
+
+def _map_parts(content: JSON, fn: Fn, on_image: OnImage, field: str) -> JSON:
+    """A `content` value: a string, or a list of parts whose `text` and `refusal` parts are texts."""
+    if content is None:
+        return None
     if isinstance(content, str):
-        message["content"] = fn(content)
-    elif isinstance(content, list):
-        for part in content:
-            if not isinstance(part, dict):
-                continue
-            part_type = part.get("type")
-            if part_type == "text":
-                text = part.get("text")
-                if isinstance(text, str):
-                    part["text"] = fn(text)
-            elif on_image == "reject":
-                raise UnsupportedContentError(part_type if isinstance(part_type, str) else "unknown")
+        return fn(content)
+    if not isinstance(content, list):
+        raise MalformedPayloadError(field)
+    for part in content:
+        if not isinstance(part, dict):
+            raise MalformedPayloadError(f"{field} part")
+        part_type = part.get("type")
+        if part_type in ("text", "refusal"):
+            key = str(part_type)
+            text = part.get(key)
+            if not isinstance(text, str):
+                raise MalformedPayloadError(f"{field} {key} part")
+            part[key] = fn(text)
+        elif on_image == "reject":
+            raise UnsupportedContentError(part_type if isinstance(part_type, str) else "unknown")
+    return content
 
 
-def _map_request(body: dict[str, JSON], fn: Callable[[str], str], on_image: OnImage) -> dict[str, JSON]:
+def _map_request(body: dict[str, JSON], fn: Fn, on_image: OnImage) -> dict[str, JSON]:
     out = copy.deepcopy(body)
     messages = out.get("messages")
-    if isinstance(messages, list):
-        for message in messages:
-            if not isinstance(message, dict):
-                continue
-            name = message.get("name")
-            if isinstance(name, str):
-                message["name"] = fn(name)
-            _map_content(message, fn, on_image)
-            calls = message.get("tool_calls")
-            if isinstance(calls, list):
-                for call in calls:
-                    _map_call_arguments(call, "function", fn)
-            _map_call_arguments(message, "function_call", fn)
-    user = out.get("user")
-    if isinstance(user, str):
-        out["user"] = fn(user)
+    if not isinstance(messages, list):
+        raise MalformedPayloadError("messages")
+    for message in messages:
+        if not isinstance(message, dict):
+            raise MalformedPayloadError("message")
+        _map_string_field(message, "name", fn, "name")
+        message["content"] = _map_parts(message.get("content"), fn, on_image, "content")
+        _map_string_field(message, "refusal", fn, "refusal")
+        calls = message.get("tool_calls")
+        if calls is not None:
+            if not isinstance(calls, list):
+                raise MalformedPayloadError("tool_calls")
+            for call in calls:
+                if not isinstance(call, dict):
+                    raise MalformedPayloadError("tool_call")
+                _map_call_arguments(call, "function", fn, strict=True)
+        _map_call_arguments(message, "function_call", fn, strict=True)
+    prediction = out.get("prediction")
+    if prediction is not None:
+        if not isinstance(prediction, dict):
+            raise MalformedPayloadError("prediction")
+        # Predicted outputs carry user text (the document being edited); only text parts are allowed there.
+        prediction["content"] = _map_parts(prediction.get("content"), fn, "reject", "prediction.content")
+    _map_string_field(out, "user", fn, "user")
     return out
 
 
@@ -152,6 +205,7 @@ def restore_response(body: dict[str, JSON], restore: Callable[[str], str]) -> di
             calls = message.get("tool_calls")
             if isinstance(calls, list):
                 for call in calls:
-                    _map_call_arguments(call, "function", restore)
-            _map_call_arguments(message, "function_call", restore)
+                    if isinstance(call, dict):
+                        _map_call_arguments(call, "function", restore, strict=False)
+            _map_call_arguments(message, "function_call", restore, strict=False)
     return out

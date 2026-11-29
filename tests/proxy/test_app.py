@@ -110,3 +110,23 @@ def test_wrong_method_openai_shape() -> None:
         response = client.post("/healthz")
     assert response.status_code == 405
     assert response.json()["error"]["code"] == "nona_method_not_allowed"
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [httpx.DecodingError("bad gzip"), httpx.TooManyRedirects("loop"), httpx.UnsupportedProtocol("ftp")],
+)
+def test_models_other_httpx_errors_are_502(upstream: respx.MockRouter, failure: Exception) -> None:
+    upstream.get("/models").mock(side_effect=failure)
+    with _client() as client:
+        response = client.get("/v1/models")
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "nona_upstream_unavailable"
+
+
+def test_models_invalid_upstream_url_is_502() -> None:
+    app = create_app(ProxySettings(upstream_base_url="http://[bad"), Nona(), ner=False)
+    with TestClient(app) as client:
+        response = client.get("/v1/models")
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "nona_upstream_unavailable"

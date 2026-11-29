@@ -46,8 +46,11 @@ client.chat.completions.create(model="gpt-4o-mini", messages=[...], stream=True)
 | `messages[].tool_calls[].function.arguments` | ✅ | Parsed as JSON, and only **string values** are scanned |
 | `messages[role=tool].content` | ✅ | Tool results often contain the most PII |
 | `messages[].name`, `user` | ✅ | `user` is often an email |
+| `messages[].refusal` and `refusal` content parts | ✅ | Earlier assistant turns; a refusal can quote the prompt |
+| `prediction.content` | ✅ | Predicted Outputs carry the user's document. Only text parts are accepted there |
 | `tools[].function.description` | ❌ | Written by the developer, not user data |
 | `model`, `temperature`, … | ❌ | — |
+| A field above with an unknown shape | — | Rejected with `400 nona_invalid_request`, never skipped: skipping it would forward its text unscanned |
 
 ### What gets restored in a response
 
