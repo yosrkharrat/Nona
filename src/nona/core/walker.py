@@ -323,8 +323,8 @@ def restore_response(body: dict[str, JSON], restore: Callable[[str], str]) -> di
     """A copy of a chat completion with `restore` applied inside each choice (02 §1): tool-call arguments as
     JSON (`function.arguments`, `custom.input`, `function_call.arguments`), every other string of the choice
     (`content`, `refusal`, `audio.transcript`, citation titles, `logprobs` tokens) as text. Each string is
-    restored once: restoring twice would turn a placeholder the user typed into a value. Ids, model and usage,
-    outside the choices, are untouched."""
+    restored once: restoring twice would turn a placeholder the user typed into a value. `index` and
+    `finish_reason`, and ids, model and usage outside the choices, are untouched."""
     out = copy.deepcopy(body)
     choices = out.get("choices")
     if isinstance(choices, list):
@@ -332,7 +332,7 @@ def restore_response(body: dict[str, JSON], restore: Callable[[str], str]) -> di
             if not isinstance(choice, dict):
                 continue
             for key, value in choice.items():
-                if key != "message":
+                if key not in ("message", "index", "finish_reason"):
                     choice[key] = restore_strings(value, restore)
             message = choice.get("message")
             if not isinstance(message, dict):

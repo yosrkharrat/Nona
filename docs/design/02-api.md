@@ -82,8 +82,7 @@ Errors use the OpenAI error shape (`{"error": {"message", "type", "code"}}`) so 
 | HTTP | `code` | When |
 |---|---|---|
 | 503 | `nona_detector_unavailable` | Detector crashed or failed at runtime → **fail closed**, nothing forwarded. A model that is missing or fails to load never gets this far: it loads before the port opens, and `nona serve` exits; under `detection.ner: disabled` the model is never a reason for it, but a crashing recognizer still is |
-| 504 | `nona_detector_timeout` | Detection exceeded `detector_timeout_ms` |
-| 503 | `nona_detector_busy` | Every detection slot is taken (a timed-out detection keeps its slot until its thread ends) |
+| 504 | `nona_detector_timeout` | Detection, including the wait for a detection slot, exceeded `detector_timeout_ms`. At most 4 detections run at once; a timed-out one keeps its slot until its thread ends |
 | 413 | `nona_body_too_large` | The body is over the size limit (8 MB by default) |
 | 422 | `nona_unsupported_content` | Image content under `on_image: reject`; audio or file content always |
 | 400 | `nona_stream_not_supported` | `stream: true` before streaming lands (S6) |

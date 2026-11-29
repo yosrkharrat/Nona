@@ -4,6 +4,8 @@ restore the answer. The mapping lives only in this request's frames and is dropp
 from __future__ import annotations
 
 import json
+import math
+import re
 import threading
 import time
 import uuid
@@ -26,6 +28,11 @@ from nona.proxy.settings import ProxySettings
 from nona.proxy.upstream import Upstream, relayed_headers
 
 
+def _folded(surface: str) -> str:
+    """A redacted value without separators or case, so `4111 1111…` and `4111-1111…` count once."""
+    return re.sub(r"[\s.\-_/]", "", surface).casefold()
+
+
 def entity_header(conversation: AnonymizedConversation, originals: Sequence[str]) -> str:
     """`X-Nona-Entities`: `TYPE=n` per type, sorted. Each entity counts once however often it appears: a
     pseudonymized one by its id (a placeholder the user typed is not an entity), a redacted one by its text
@@ -33,13 +40,26 @@ def entity_header(conversation: AnonymizedConversation, originals: Sequence[str]
     seen: set[tuple[str, object]] = set()
     for message, original in zip(conversation.messages, originals, strict=True):
         seen.update((str(entity.type), entity.id) for entity in message.entities)
-        seen.update((str(span.type), original[span.start : span.end]) for span in message.redacted)
+        seen.update((str(span.type), _folded(original[span.start : span.end])) for span in message.redacted)
     counts = Counter(kind for kind, _ in seen)
     return ",".join(f"{kind}={n}" for kind, n in sorted(counts.items()))
 
 
 def _not_json(_literal: str) -> JSON:
     raise ValueError
+
+
+def _finite(literal: str) -> float:
+    value = float(literal)
+    if not math.isfinite(value):  # `1e999`: Python reads it as inf, which isn't JSON
+        raise ValueError
+    return value
+
+
+def _loads(raw: bytes) -> JSON:
+    """Strict JSON: no NaN, no Infinity, no number too large for a float."""
+    loaded: JSON = json.loads(raw, parse_constant=_not_json, parse_float=_finite)
+    return loaded
 
 
 _TOO_LARGE = (413, "nona_body_too_large", "the request body is too large", "invalid_request_error")
@@ -63,7 +83,7 @@ async def _read(request: Request, max_bytes: int) -> bytes:
 async def _body(request: Request, max_bytes: int) -> dict[str, JSON]:
     raw = await _read(request, max_bytes)
     try:
-        body: JSON = json.loads(raw, parse_constant=_not_json)  # NaN/Infinity: not JSON, can't be forwarded
+        body = _loads(raw)  # NaN, Infinity, 1e999: not JSON, can't be forwarded
     except (ValueError, RecursionError):
         body = None
     if not isinstance(body, dict):
@@ -84,39 +104,39 @@ async def _body(request: Request, max_bytes: int) -> dict[str, JSON]:
     return body
 
 
-class _BusyError(RuntimeError):
-    pass
-
-
 async def anonymize(
     nona: Nona, texts: list[str], timeout_s: float, slots: threading.BoundedSemaphore
 ) -> AnonymizedConversation:
-    """Detection in a worker thread, under a deadline. A detector error or a timeout fails closed: nothing is
-    forwarded (ADR-0003). A thread can't be killed, so a timed-out detection finishes in the background and
-    its result is dropped; it keeps its slot in `slots` until it really ends, so abandoned work can't pile up
-    (when every slot is taken, 503 at once). The detector's own message is never copied (deep dive G)."""
+    """Detection in a worker thread, under a deadline that includes waiting for a slot. A detector error or a
+    timeout fails closed: nothing is forwarded (ADR-0003). A thread can't be killed, so a timed-out detection
+    finishes in the background and its result is dropped; it keeps its slot until it really ends, so at most
+    `slots` detections ever run. A request still waiting when its deadline passes gives up without running.
+    The detector's own message is never copied (deep dive G)."""
+    abandoned = threading.Event()
 
-    def detect() -> AnonymizedConversation:
-        if not slots.acquire(blocking=False):
-            raise _BusyError
+    def detect() -> AnonymizedConversation | None:
+        if not slots.acquire(timeout=timeout_s):
+            return None
         try:
-            return nona.anonymize_messages(texts)
+            return None if abandoned.is_set() else nona.anonymize_messages(texts)
         finally:
             slots.release()
 
     try:
         with anyio.move_on_after(timeout_s):
-            return await anyio.to_thread.run_sync(detect, abandon_on_cancel=True)
-    except _BusyError:
-        raise NonaError(
-            503, "nona_detector_busy", "the detector is busy; nothing was sent upstream"
-        ) from None
+            result = await anyio.to_thread.run_sync(detect, abandon_on_cancel=True)
+            if result is not None:
+                return result
     except (DetectorError, TimeoutError):  # a recognizer's own TimeoutError is a failure, not the deadline
         raise NonaError(
             503, "nona_detector_unavailable", "the detector failed; nothing was sent upstream"
         ) from None
-    # Only reached when the deadline cancelled the wait.
+    abandoned.set()
     raise NonaError(504, "nona_detector_timeout", "detection took too long; nothing was sent upstream")
+
+
+def _textual(mime: str) -> bool:
+    return not mime or mime.startswith("text/") or mime.endswith(("json", "+xml", "/xml"))
 
 
 def _restore_json(answer: JSON, success: bool, restore: Callable[[str], str]) -> JSON:
@@ -171,13 +191,15 @@ async def complete(
         return Nona.restore(text, conversation.mapping)
 
     headers.update(relayed_headers(reply.headers))
-    try:  # NaN/Infinity or nesting deeper than Python's stack: relayed as text, never re-encoded as JSON
-        answer: JSON = json.loads(reply.content, parse_constant=_not_json)
-        restored = _restore_json(answer, reply.is_success, restore)
-    except (ValueError, RecursionError):  # not JSON: restored as text, re-encoded and labelled UTF-8
-        mime = reply.headers.get("content-type", "text/plain").split(";")[0].strip() or "text/plain"
-        content, media_type = restore(reply.text).encode(), f"{mime}; charset=utf-8"
-    else:
+    content_type = reply.headers.get("content-type")
+    mime = (content_type or "").split(";")[0].strip().lower()
+    try:  # strict JSON only; NaN, 1e999 or nesting deeper than Python's stack go down the text path
+        restored = _restore_json(_loads(reply.content), reply.is_success, restore)
         content, media_type = json.dumps(restored, ensure_ascii=False).encode(), "application/json"
+    except (ValueError, RecursionError):
+        if reply.content and _textual(mime):  # restored as text, re-encoded and labelled UTF-8
+            content, media_type = restore(reply.text).encode(), f"{mime or 'text/plain'}; charset=utf-8"
+        else:  # empty or binary: relayed byte for byte
+            content, media_type = reply.content, content_type
     headers["X-Nona-Overhead-Ms"] = str(max(0, round((time.perf_counter() - started - upstream_s) * 1000)))
     return Response(content, status_code=reply.status_code, media_type=media_type, headers=headers)

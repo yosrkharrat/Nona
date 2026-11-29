@@ -569,3 +569,14 @@ def test_restore_response_restores_every_other_choice_string() -> None:
         "annotations": [{"type": "url_citation", "url_citation": {"title": "About Sami"}}],
     }
     assert out["id"] == "PERSON_1-id"  # outside the choices: ids, model, usage are untouched
+
+
+def test_restore_response_leaves_finish_reason_and_index() -> None:
+    response: dict[str, JSON] = {
+        "choices": [{"index": 0, "finish_reason": "PERSON_1", "message": {"content": "x"}}]
+    }
+    out = restore_response(response, lambda t: t.replace("PERSON_1", "Sami"))
+    choices = out["choices"]
+    assert isinstance(choices, list)
+    assert isinstance(choices[0], dict)
+    assert choices[0]["finish_reason"] == "PERSON_1"

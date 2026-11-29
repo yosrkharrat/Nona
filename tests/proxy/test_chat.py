@@ -190,8 +190,10 @@ class _Failing(Nona):
         super().__init__()
         self._error = error
         self._delay_s = delay_s
+        self.calls = 0
 
     def anonymize_messages(self, messages: Sequence[str]) -> AnonymizedConversation:
+        self.calls += 1
         if self._delay_s:
             time.sleep(self._delay_s)
         if self._error is not None:
@@ -233,15 +235,18 @@ def test_other_detector_crash_fails_closed(upstream: respx.MockRouter) -> None:
 # --- final review --------------------------------------------------------------------------------
 
 
-def test_abandoned_detections_count_against_the_limit(upstream: respx.MockRouter) -> None:
-    """A timed-out detection keeps its thread; it must keep its slot too, or abandoned work piles up."""
+def test_abandoned_detections_keep_their_slot(upstream: respx.MockRouter) -> None:
+    """A timed-out detection keeps its thread, and its slot, until it ends: the next request waits for the
+    slot until its own deadline and gives up without running, so abandoned work can't pile up."""
     route = upstream.post("/chat/completions").respond(200, json=completion("ok"))
-    with client(_Failing(delay_s=0.5), detector_timeout_ms=50, max_detections=1) as c:
+    slow = _Failing(delay_s=0.5)
+    with client(slow, detector_timeout_ms=50, max_detections=1) as c:
         first = c.post("/v1/chat/completions", json=ask(c, TEXT))
         second = c.post("/v1/chat/completions", json=ask(c, TEXT))
+        time.sleep(0.6)  # the first detection ends; the second's waiter has given up by now
     assert first.status_code == 504
-    assert second.status_code == 503
-    assert second.json()["error"]["code"] == "nona_detector_busy"
+    assert second.status_code == 504
+    assert slow.calls == 1
     assert not route.called
 
 
@@ -399,3 +404,46 @@ def test_recognizer_timeout_error_is_a_detector_failure(upstream: respx.MockRout
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "nona_detector_unavailable"
     assert not route.called
+
+
+def test_overflowing_number_in_body_is_invalid(upstream: respx.MockRouter) -> None:
+    route = upstream.post("/chat/completions").respond(200, json=completion("ok"))
+    raw = b'{"model": "m", "x": 1e999, "messages": [{"role": "user", "content": "hi"}]}'
+    with client() as c:
+        response = c.post("/v1/chat/completions", content=raw, headers={"content-type": "application/json"})
+    assert response.status_code == 400
+    assert not route.called
+
+
+def test_overflowing_number_in_reply_is_relayed_as_text(upstream: respx.MockRouter) -> None:
+    raw = b'{"choices": [], "score": 1e999, "who": "PERSON_1"}'
+    upstream.post("/chat/completions").respond(200, content=raw, headers={"content-type": "application/json"})
+    with client() as c:
+        response = c.post("/v1/chat/completions", json=ask(c, TEXT))
+    assert response.text == '{"choices": [], "score": 1e999, "who": "Ahmed Ben Salem"}'
+
+
+@pytest.mark.parametrize(
+    ("status", "content", "content_type"),
+    [(502, b"\xff\xfe\x00PERSON_1", "application/octet-stream"), (204, b"", None)],
+)
+def test_binary_or_empty_reply_relayed_as_is(
+    upstream: respx.MockRouter, status: int, content: bytes, content_type: str | None
+) -> None:
+    headers = {"content-type": content_type} if content_type else {}
+    upstream.post("/chat/completions").respond(status, content=content, headers=headers)
+    with client() as c:
+        response = c.post("/v1/chat/completions", json=ask(c, TEXT))
+    assert response.status_code == status
+    assert response.content == content
+    if content_type:
+        assert response.headers["content-type"] == content_type
+
+
+def test_card_written_two_ways_counts_once(upstream: respx.MockRouter) -> None:
+    upstream.post("/chat/completions").respond(200, json=completion("ok"))
+    with client() as c:
+        response = c.post(
+            "/v1/chat/completions", json=ask(c, "Carte 4111 1111 1111 1111", "ok", "4111-1111-1111-1111")
+        )
+    assert response.headers["x-nona-entities"] == "CARD=1"
