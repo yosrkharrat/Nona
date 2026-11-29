@@ -34,7 +34,7 @@ client.chat.completions.create(model="gpt-4o-mini", messages=[...], stream=True)
 |---|---|---|
 | `POST` | `/v1/chat/completions` | Anonymize → forward → restore. Supports `stream`, `tools`, `tool_choice`, `response_format` |
 | `GET` | `/v1/models` | Pure passthrough |
-| `GET` | `/healthz` | `200` once the detector is ready: the NER model is loaded, or the config says to run without it (readiness). The body says which: `{"status": "ready", "ner": true}` |
+| `GET` | `/healthz` | `200` once the detector is ready: the NER model is loaded, or the config says to run without it (readiness). The body says which: `{"status": "ready", "ner": true}`. While the model loads: `503` with `{"status": "loading"}` |
 | `GET` | `/metrics` | Prometheus metrics, PII-free (optional) |
 
 ### What gets anonymized in a request
@@ -72,7 +72,7 @@ Errors use the OpenAI error shape (`{"error": {"message", "type", "code"}}`) so 
 
 | HTTP | `code` | When |
 |---|---|---|
-| 503 | `nona_detector_unavailable` | Model not loaded or detector crashed → **fail closed**, nothing forwarded |
+| 503 | `nona_detector_unavailable` | Detector crashed or failed at runtime → **fail closed**, nothing forwarded. A missing model never gets this far (`nona serve` refuses to start), and `ner_model: null` never returns it |
 | 504 | `nona_detector_timeout` | Detection exceeded `detector_timeout_ms` |
 | 422 | `nona_unsupported_content` | Image or file content under the `reject` policy |
 | 4xx/5xx | upstream code | Upstream errors are relayed **after** restoration (they can echo the prompt) |
@@ -111,8 +111,10 @@ don't use the Python library.
 It waits for stateful mode (ADR-0006) because in stateless mode (ADR-0002) Nona keeps no mapping after a request, so
 there is nothing for a restore call to read. The alternative, a `mapping_token` carrying the values encrypted to the
 client, was dropped: it hands the client a second copy of every value to store and protect, while the client already has
-them. In v0.1, `/v1/nona/anonymize` returns the values with their placeholders, and `Nona.restore` (§3) restores
-text from them.
+them. So v0.1 has **no restore for clients outside Python**: the proxy restores its own responses, and Python callers
+keep the `Mapping` from `Nona.anonymize` and pass it to `Nona.restore` (§3). The `entities` that `/v1/nona/anonymize`
+returns are for inspection only: they list each mention as written, so one placeholder can carry several values, and
+they are not a mapping to restore from.
 
 ---
 
@@ -185,7 +187,8 @@ server:
 detection:
   languages: [fr, en, ar, aeb]            # aeb = Tunisian Arabic (ISO 639-3)
   ner_model: urchade/gliner_multi-v2.1    # revision and file hashes pinned in nona.models (ADR-0008)
-                                          # if the model isn't pulled, `nona serve` refuses to start (ADR-0003).
+                                          # if the `ner` extra or the pulled weights are missing, `nona serve`
+                                          # refuses to start, whatever on_detector_error says (ADR-0003).
                                           # null = run without it, on purpose: a warning at startup, `"ner": false`
                                           # in /healthz. Dev leak rate: 30.5% without it, 4.1% with it (06 §6)
   ner_threshold: 0.5                      # ADR-0008: 0.4 finds 2 more names but doubles touched distractors
