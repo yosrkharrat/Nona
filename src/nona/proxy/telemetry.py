@@ -135,6 +135,17 @@ def stopped(exc: BaseException) -> bool:
     return not isinstance(exc, Exception)
 
 
+def failure_name(exc: BaseException) -> str:
+    """The class name of what failed: in a group, its first `Exception`. Only the name is ever logged."""
+    if isinstance(exc, BaseExceptionGroup):
+        failed, _ = exc.split(Exception)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
+        leaf: BaseException = failed if failed is not None else exc  # pyright: ignore[reportUnknownVariableType]
+        while isinstance(leaf, BaseExceptionGroup):
+            leaf = leaf.exceptions[0]  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        return type(leaf).__name__
+    return type(exc).__name__
+
+
 def upstream_failed(status: int) -> bool:
     """The upstream's own failure: a 5xx or a rate limit. Another 4xx (a bad key, an unknown model) is the
     client's."""

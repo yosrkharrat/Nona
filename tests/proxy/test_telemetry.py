@@ -394,6 +394,7 @@ def test_stopped_request_is_counted_and_logged(
     assert f'nona_requests_total{{outcome="{result}",route="/healthz"}} 1.0' in o.scrape()
     line = next(line for line in o.lines() if line["outcome"] == result)
     assert "status" not in line
+    assert line.get("error_type") == ("RuntimeError" if result == "internal_error" else None)
     root = next(s for s in o.finished() if s.name == "nona.request")
     assert root.status.status_code is status_code  # a client hanging up isn't a failure (ADR-0005)
     assert root.attributes is not None
