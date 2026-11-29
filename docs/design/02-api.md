@@ -74,7 +74,10 @@ Errors use the OpenAI error shape (`{"error": {"message", "type", "code"}}`) so 
 |---|---|---|
 | 503 | `nona_detector_unavailable` | Detector crashed or failed at runtime → **fail closed**, nothing forwarded. A model that is missing or fails to load never gets this far: it loads before the port opens, and `nona serve` exits; under `detection.ner: disabled` the model is never a reason for it, but a crashing recognizer still is |
 | 504 | `nona_detector_timeout` | Detection exceeded `detector_timeout_ms` |
-| 422 | `nona_unsupported_content` | Image or file content under the `reject` policy |
+| 422 | `nona_unsupported_content` | Image, audio or file content under the `reject` policy |
+| 400 | `nona_invalid_request` | The body isn't a valid chat request. The message lists the wrong fields by path and never quotes the request |
+| 502 | `nona_upstream_unavailable` | The upstream can't be reached |
+| 504 | `nona_upstream_timeout` | The upstream didn't answer within `upstream.timeout_s` |
 | 4xx/5xx | upstream code | Upstream errors are relayed **after** restoration (they can echo the prompt) |
 
 ---
