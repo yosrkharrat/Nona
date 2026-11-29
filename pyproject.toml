@@ -115,6 +115,10 @@ strict = ["src/nona/core"]  # NFR-10: strict typing on the core library
 testpaths = ["tests"]
 addopts = ["-ra", "--strict-markers", "--strict-config"]  # `model` tests: see tests/conftest.py
 xfail_strict = true
+filterwarnings = [
+    # starlette 1.x's TestClient wants `httpx2`; the proxy itself uses httpx (03 §7). Only this warning is muted.
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated",
+]
 markers = [
     "e2e: end-to-end tests that need a running upstream (Ollama)",
     "model: tests that load the real NER model (`nona models pull` first); run with `-m model`",
