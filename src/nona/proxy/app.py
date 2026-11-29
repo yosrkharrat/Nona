@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 import uuid
@@ -156,7 +157,7 @@ def create_app(
                 record.error_code, error_type = "nona_internal_error", type(exc).__name__
                 body = error_body("nona_internal_error", "internal error in the proxy", "server_error")
                 response = JSONResponse(body, status_code=500)
-            except BaseException:  # cancelled (client gone, shutdown): still counted and logged
+            except asyncio.CancelledError:  # cancelled (client gone, shutdown): still counted and logged
                 telemetry.annotate(span, {"nona.outcome": Outcome.CANCELLED.value})
                 close(None, Outcome.CANCELLED, context)
                 raise

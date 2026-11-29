@@ -421,8 +421,8 @@ class Telemetry:
     @contextmanager
     def span(self, name: SpanName, attributes: Mapping[str, object] | None = None) -> Iterator[trace.Span]:
         """A span with allowlisted attributes, current while the block runs. An exception sets the ERROR
-        status, without its message, and is re-raised; a cancellation (the client went away) leaves the
-        status unset."""
+        status, without its message, and is re-raised; a cancellation (the client went away or the server
+        stopped) leaves the status unset."""
         kept, _ = allowed(SPAN_ATTRIBUTES, attributes or {})
         with self.tracer.start_as_current_span(
             name,
