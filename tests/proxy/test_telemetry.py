@@ -288,10 +288,11 @@ def test_sample_ratio_checked() -> None:
         ProxySettings(sample_ratio=1.5)
 
 
+@pytest.mark.parametrize("status", [400, 503])  # 503: the upstream's own failure, the case the order decides
 def test_crash_after_an_upstream_error_is_nonas(
-    upstream: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+    upstream: respx.MockRouter, monkeypatch: pytest.MonkeyPatch, status: int
 ) -> None:
-    upstream.post("/chat/completions").respond(400, json={"error": {"message": "PERSON_1 is wrong"}})
+    upstream.post("/chat/completions").respond(status, json={"error": {"message": "PERSON_1 is wrong"}})
 
     def broken(*_args: object) -> object:
         raise RuntimeError
@@ -368,3 +369,5 @@ def test_cancelled_request_is_counted_and_logged() -> None:
     assert 'nona_requests_total{outcome="cancelled",route="/healthz"} 1.0' in o.scrape()
     line = next(line for line in o.lines() if line["outcome"] == "cancelled")
     assert "status" not in line
+    root = next(s for s in o.finished() if s.name == "nona.request")
+    assert root.status.status_code is StatusCode.UNSET  # a client hanging up isn't a failure (ADR-0005)

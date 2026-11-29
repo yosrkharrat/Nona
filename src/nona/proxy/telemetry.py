@@ -15,6 +15,7 @@ in a registry of their own, read through `GET /metrics`.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import sys
@@ -420,7 +421,8 @@ class Telemetry:
     @contextmanager
     def span(self, name: SpanName, attributes: Mapping[str, object] | None = None) -> Iterator[trace.Span]:
         """A span with allowlisted attributes, current while the block runs. An exception sets the ERROR
-        status, without its message, and is re-raised."""
+        status, without its message, and is re-raised; a cancellation (the client went away) leaves the
+        status unset."""
         kept, _ = allowed(SPAN_ATTRIBUTES, attributes or {})
         with self.tracer.start_as_current_span(
             name,
@@ -430,6 +432,8 @@ class Telemetry:
         ) as current:
             try:
                 yield current
+            except asyncio.CancelledError:
+                raise
             except BaseException:
                 current.set_status(Status(StatusCode.ERROR))
                 raise
