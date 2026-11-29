@@ -51,8 +51,8 @@ uv run nona --version
 ```
 
 The NER model is heavy (torch): install the `ner` extra, then pull the pinned weights once. Loading never touches
-the network ([ADR-0008](docs/adr/0008-ner-model.md)). `nona serve`, `nona scan` and `Nona.from_config` refuse to
-start without it unless `nona.yaml` sets `detection.ner: disabled` (ADR-0003). Without it, the benchmark runs every
+the network ([ADR-0008](docs/adr/0008-ner-model.md)). `nona serve`, `nona scan` and `Nona.from_config` (coming in S5) will
+refuse to start without it unless `nona.yaml` sets `detection.ner: disabled` (ADR-0003). Without it, the benchmark runs every
 system but `nona-ner`, and code can still build `Nona(...)` from the recognizers it chooses.
 
 ```bash

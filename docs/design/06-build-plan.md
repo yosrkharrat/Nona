@@ -112,7 +112,8 @@ S1 benchmark ─► S2 structured PII ─► S3 linking ─► S4 GLiNER + froze
   - structlog with a field allowlist
   - the FR-19 leak test over logs, spans and metric labels
 - Contract tests with respx, plus an `openai`-SDK test against a mock upstream.
-- The benchmark now measures **on the wire**: the `nona` system goes through the proxy to a capturing mock upstream (FR-21).
+- The benchmark now measures **on the wire**: the `nona` system goes through the proxy to a capturing mock upstream (FR-21). It starts the proxy with
+  `detection.ner: disabled`, and `nona-ner` with `required`, so `nona` still runs without the `ner` extra (#109).
 
 ### S6: Streaming (~14 h)
 **Goal:** FR-11. Placeholders split across chunks are restored correctly.

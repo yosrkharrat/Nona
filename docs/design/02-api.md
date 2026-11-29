@@ -34,7 +34,7 @@ client.chat.completions.create(model="gpt-4o-mini", messages=[...], stream=True)
 |---|---|---|
 | `POST` | `/v1/chat/completions` | Anonymize → forward → restore. Supports `stream`, `tools`, `tool_choice`, `response_format` |
 | `GET` | `/v1/models` | Pure passthrough |
-| `GET` | `/healthz` | `200` when the detector is ready (readiness). The model loads before the port opens, so a server that answers has it, or runs without it by config. The body says which: `{"status": "ready", "ner": true}`, or `"ner": false` under `detection.ner: disabled`. While requests are being rejected after a detector crash: `503` with `{"status": "unavailable"}` |
+| `GET` | `/healthz` | `200` when the detector is ready (readiness). The model loads before the port opens, so a server that answers has it, or runs without it by config. The body says which: `{"status": "ready", "ner": true}`, or `"ner": false` under `detection.ner: disabled`. A detector error while serving fails that request (below), not readiness |
 | `GET` | `/metrics` | Prometheus metrics, PII-free (optional) |
 
 ### What gets anonymized in a request
@@ -117,7 +117,7 @@ returns are for inspection only: they list each mention as written, so one place
 they are not a mapping to restore from.
 
 Like `/v1/nona/anonymize`, it returns original values, so it binds to localhost only and `inspection_api: false`
-turns it off too. The session id is the only key to a session's values, so it is a secret: random, ≥ 128 bits, never
+turns it off too. The session id is the only credential `/v1/nona/restore` asks for, so it is a bearer secret: random, ≥ 128 bits, never
 logged (ADR-0006).
 
 ---
