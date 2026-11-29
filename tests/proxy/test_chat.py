@@ -447,3 +447,42 @@ def test_card_written_two_ways_counts_once(upstream: respx.MockRouter) -> None:
             "/v1/chat/completions", json=ask(c, "Carte 4111 1111 1111 1111", "ok", "4111-1111-1111-1111")
         )
     assert response.headers["x-nona-entities"] == "CARD=1"
+
+
+# --- fourth /code-review high on PR #117 --------------------------------------------------------
+
+
+def test_lone_surrogate_is_invalid(upstream: respx.MockRouter) -> None:
+    route = upstream.post("/chat/completions").respond(200, json=completion("ok"))
+    raw = b'{"model": "m", "messages": [{"role": "user", "content": "hi \\ud83d there"}]}'
+    with client() as c:
+        response = c.post("/v1/chat/completions", content=raw, headers={"content-type": "application/json"})
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "nona_invalid_request"
+    assert not route.called
+
+
+def test_reply_without_content_type_relayed_as_is(upstream: respx.MockRouter) -> None:
+    upstream.post("/chat/completions").respond(200, content=b"\xff\xfe\x00\x89PNG")
+    with client() as c:
+        response = c.post("/v1/chat/completions", json=ask(c, TEXT))
+    assert response.content == b"\xff\xfe\x00\x89PNG"
+
+
+def test_json_looking_text_keeps_its_type(upstream: respx.MockRouter) -> None:
+    upstream.post("/chat/completions").respond(200, content=b"42", headers={"content-type": "text/plain"})
+    with client() as c:
+        response = c.post("/v1/chat/completions", json=ask(c, TEXT))
+    assert response.headers["content-type"] == "text/plain; charset=utf-8"
+    assert response.text == "42"
+
+
+@pytest.mark.parametrize(("value", "status"), [("default", 200), ("strict", 400)])
+def test_policy_header_only_default_until_profiles(
+    upstream: respx.MockRouter, value: str, status: int
+) -> None:
+    route = upstream.post("/chat/completions").respond(200, json=completion("ok"))
+    with client() as c:
+        response = c.post("/v1/chat/completions", json=ask(c, TEXT), headers={"X-Nona-Policy": value})
+    assert response.status_code == status
+    assert route.called is (status == 200)

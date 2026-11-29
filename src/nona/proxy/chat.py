@@ -91,6 +91,15 @@ async def _body(request: Request, max_bytes: int) -> dict[str, JSON]:
             400, "nona_invalid_request", "the body must be a JSON object", "invalid_request_error"
         )
     try:
+        json.dumps(body, ensure_ascii=False).encode()
+    except UnicodeEncodeError:  # a lone surrogate (`\ud83d`): can't be sent as UTF-8
+        raise NonaError(
+            400,
+            "nona_invalid_request",
+            "the body holds text that isn't valid Unicode",
+            "invalid_request_error",
+        ) from None
+    try:
         parsed = ChatCompletionRequest.model_validate(body)
     except ValidationError as exc:
         raise RequestValidationError(exc.errors()) from None
@@ -131,12 +140,18 @@ async def anonymize(
         raise NonaError(
             503, "nona_detector_unavailable", "the detector failed; nothing was sent upstream"
         ) from None
-    abandoned.set()
+    finally:  # on every way out (deadline, error, outside cancellation) a thread still waiting won't run
+        abandoned.set()
     raise NonaError(504, "nona_detector_timeout", "detection took too long; nothing was sent upstream")
 
 
+def _is_json(mime: str) -> bool:
+    return mime == "application/json" or mime.endswith("+json")
+
+
 def _textual(mime: str) -> bool:
-    return not mime or mime.startswith("text/") or mime.endswith(("json", "+xml", "/xml"))
+    """A body Nona may decode and rewrite. No content type counts as binary: it is relayed as is."""
+    return mime.startswith("text/") or _is_json(mime) or mime.endswith(("+xml", "/xml"))
 
 
 def _restore_json(answer: JSON, success: bool, restore: Callable[[str], str]) -> JSON:
@@ -170,6 +185,10 @@ async def complete(
 ) -> Response:
     body = await _body(request, settings.max_body_bytes)
     dry_run = _dry_run(request)
+    if request.headers.get("x-nona-policy", "default") != "default":
+        # Profiles come with the config (#114). Until then, a client asking for another one must not have its
+        # request sent under the default policy without knowing.
+        raise NonaError(400, "nona_invalid_request", "unknown X-Nona-Policy profile", "invalid_request_error")
     started = time.perf_counter()  # after the upload: a slow client is not proxy overhead
     texts = request_texts(body, on_image=settings.on_image)
     conversation = await anonymize(nona, texts, settings.detector_timeout_ms / 1000, slots)
@@ -194,6 +213,8 @@ async def complete(
     content_type = reply.headers.get("content-type")
     mime = (content_type or "").split(";")[0].strip().lower()
     try:  # strict JSON only; NaN, 1e999 or nesting deeper than Python's stack go down the text path
+        if not _is_json(mime):
+            raise ValueError
         restored = _restore_json(_loads(reply.content), reply.is_success, restore)
         content, media_type = json.dumps(restored, ensure_ascii=False).encode(), "application/json"
     except (ValueError, RecursionError):
