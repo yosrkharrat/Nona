@@ -28,7 +28,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# The NER model (ADR-0008). Heavy (torch), so optional: `uv sync --extra ner`, then `nona models pull`. With pip,
+# The NER model (ADR-0008). Heavy (torch), so an extra: `uv sync --extra ner`, then `nona models pull`. `nona serve`,
+# `nona scan` and `Nona.from_config` need it unless the config sets `detection.ner: disabled` (ADR-0003). With pip,
 # install CPU-only torch first with `--index-url https://download.pytorch.org/whl/cpu` (not `--extra-index-url`,
 # which lets pip pick a package from either index), or Linux gets the CUDA wheels.
 ner = [

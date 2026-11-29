@@ -166,6 +166,6 @@ The ONNX runs were at load ≈ 5. ONNX Runtime keeps its own copy of the weights
 
 - ➕ The leak rate drops by an order of magnitude on every language, including Arabic script.
 - ➕ One model for PERSON, LOCATION and ORGANIZATION, with zero-shot labels.
-- ➖ The heaviest dependency so far (torch, transformers), so it becomes an optional extra (`nona-proxy[ner]`), and weights come only through `nona models pull` (NFR-3).
+- ➖ The heaviest dependency so far (torch, transformers), so it becomes an extra (`nona-proxy[ner]`), and weights come only through `nona models pull` (NFR-3). The extra is optional to install, but `nona serve`, `nona scan` and `Nona.from_config` refuse to run without the model unless the config says `detection.ner: disabled` (ADR-0003, #109).
 - ➖ Over-masking and linking get worse before #72 fixes them, so the model isn't in the default pipeline until then.
 - ➖ The spike tuned on `dev`. The threshold and any filters #72 adds are checked once on the frozen `test` set (#75).

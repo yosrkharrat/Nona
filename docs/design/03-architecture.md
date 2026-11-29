@@ -107,7 +107,7 @@ whole history on every request and keeps nothing between requests (ADR-0002).
 ## 5. Concurrency & performance
 
 - One uvicorn worker, async I/O. NER inference runs in a thread pool (`anyio.to_thread`), batched per request across messages.
-- Model loaded once at startup, and readiness gated by `/healthz`. The model is required by default: if the `ner` extra
+- Model loaded once at startup, before the port opens, and readiness gated by `/healthz`. The model is required by default: if the `ner` extra
   or the pulled weights are missing, or loading fails, `nona serve` exits instead of quietly serving at the
   gazetteer-only leak rate (ADR-0003). The message names the fix: install `'nona-proxy[ner]'` (CPU-only torch first on
   Linux, §8) when the extra is missing, run `nona models pull` when only the weights are. Running without the model
