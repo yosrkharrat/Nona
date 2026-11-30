@@ -71,7 +71,7 @@ def test_ner_other_values_are_errors(tmp_path: Path, value: str) -> None:
 
 
 def test_duplicate_key_rejected(tmp_path: Path) -> None:
-    with pytest.raises(ConfigError, match=r"ner.*line 3"):
+    with pytest.raises(ConfigError, match=r"duplicate key at line 3"):
         _load(tmp_path, "detection:\n  ner: required\n  ner: disabled\n")
 
 
@@ -232,3 +232,29 @@ def test_from_config(tmp_path: Path) -> None:
     assert Nona.from_config(str(path), policy="strict").anonymize(TEXT).text.startswith("Appelle [PERSON]")
     with pytest.raises(ConfigError, match="policy"):
         Nona.from_config(path, policy="nope")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "detection:\n  allowlist: [2024-02-30]\n",  # PyYAML's date constructor raises a plain ValueError
+        "[" * 5000 + "]" * 5000 + "\n",
+    ],
+)
+def test_yaml_constructor_errors_are_config_errors(tmp_path: Path, text: str) -> None:
+    with pytest.raises(ConfigError):
+        _load(tmp_path, text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "detection:\n  denylist: {Ahmed Ben Salem: 1, Ahmed Ben Salem: 2}\n",
+        "detection:\n  allowlist: [!Ahmed x]\n",
+        "detection:\n  allowlist: [*Ahmed]\n",
+    ],
+)
+def test_yaml_errors_never_quote_the_file(tmp_path: Path, text: str) -> None:
+    with pytest.raises(ConfigError) as caught:
+        _load(tmp_path, text)
+    assert "Ahmed" not in str(caught.value)

@@ -1,8 +1,11 @@
 """`POST /v1/nona/anonymize` (02 §2): what Nona would do to one text, with the values it found.
 
-It returns original values, so it answers loopback clients only, and doesn't exist at all under
-`server.inspection_api: false`; to anyone else it is an ordinary 404. A local reverse proxy in front of Nona
-should set `X-Forwarded-For` (uvicorn trusts it from 127.0.0.1), or every client it forwards looks local.
+It returns original values, so it answers only a caller on this machine: the peer is `127.0.0.1` or `::1`
+(not the rest of `127.0.0.0/8`, where sidecar proxies such as Envoy's sit), and the request carries no
+forwarding header (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`), which a reverse proxy usually adds. It doesn't
+exist under `server.inspection_api: false`. To anyone else it is an ordinary 404, whatever the method. A
+reverse proxy on this machine that adds none of those headers still makes its clients look local: turn
+the inspection API off behind one.
 Detection runs like a chat request's: same body limit, slots and deadline, same fail-closed errors.
 """
 
@@ -35,14 +38,23 @@ class AnonymizeRequest(BaseModel):
     language_hint: Literal["fr", "en", "ar", "aeb"] | None = None  # accepted; every language is detected
 
 
+_LOCAL = (ipaddress.ip_address("127.0.0.1"), ipaddress.ip_address("::1"))
+_FORWARDED = ("forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip")
+
+
 def is_loopback(host: str | None) -> bool:
-    """`host` is a loopback address (`127.0.0.0/8`, `::1`, or `127.x` mapped into IPv6). A name isn't."""
+    """`host` is `127.0.0.1` or `::1` (also `::ffff:127.0.0.1`). A name isn't."""
     try:
         address = ipaddress.ip_address(host or "")
     except ValueError:
         return False
     mapped = address.ipv4_mapped if isinstance(address, ipaddress.IPv6Address) else None
-    return (mapped or address).is_loopback
+    return (mapped or address) in _LOCAL
+
+
+def _local(request: Request) -> bool:
+    peer = request.client.host if request.client else None
+    return is_loopback(peer) and not any(h in request.headers for h in _FORWARDED)
 
 
 def entity_items(anonymized: Anonymized, text: str) -> list[dict[str, object]]:
@@ -87,14 +99,20 @@ async def anonymize_route(
     profiles: Mapping[str, Nona],
     slots: threading.BoundedSemaphore,
 ) -> Response:
-    if not is_loopback(request.client.host if request.client else None):
+    if not _local(request):
         raise NonaError(404, "nona_not_found", "Not Found", "invalid_request_error")
+    if request.method != "POST":
+        raise NonaError(405, "nona_method_not_allowed", "Method Not Allowed", "invalid_request_error")
     record: RequestRecord = request.state.record
     body = await json_object(request, settings.max_body_bytes)
     try:
         asked = AnonymizeRequest.model_validate(body)
     except ValidationError as exc:
-        raise RequestValidationError(exc.errors()) from None
+        # An unknown field's name is the client's text: reported without it.
+        errors = [
+            {**e, "loc": ("unknown field",)} if e["type"] == "extra_forbidden" else e for e in exc.errors()
+        ]
+        raise RequestValidationError(errors) from None
     nona = profile(profiles, asked.policy)
     record.messages = 1
     timeout_s = settings.detector_timeout_ms / 1000

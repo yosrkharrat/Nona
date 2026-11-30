@@ -483,8 +483,37 @@ def test_failure_during_cancellation_reraises_only_the_stop() -> None:
     assert line["error_type"] == "RuntimeError"
 
 
-@pytest.mark.parametrize(
-    "error", [asyncio.CancelledError(), Stop(), BaseExceptionGroup("g", [asyncio.CancelledError()])]
-)
+@pytest.mark.parametrize("error", [asyncio.CancelledError(), Stop()])
 def test_plain_stop_reraised_unchanged(error: BaseException) -> None:
     assert _dispatch_raising(Observed(), error) is error
+
+
+def _cancelled_while_handling(message: str) -> asyncio.CancelledError:
+    """A cancellation raised inside an `except` block: its `__context__` is the error being handled."""
+    try:
+        try:
+            raise RuntimeError(message)
+        except RuntimeError:
+            raise asyncio.CancelledError  # noqa: B904 - chained on purpose
+    except asyncio.CancelledError as stop:
+        return stop
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        BaseExceptionGroup("g", [RuntimeError("x"), _cancelled_while_handling("Ahmed Ben Salem")]),
+        BaseExceptionGroup("Ahmed Ben Salem", [RuntimeError("x"), asyncio.CancelledError()]),
+        _cancelled_while_handling("Ahmed Ben Salem"),
+        BaseExceptionGroup("Ahmed Ben Salem", [asyncio.CancelledError()]),
+        asyncio.CancelledError("Ahmed Ben Salem"),
+    ],
+)
+def test_what_escapes_carries_no_text(error: BaseException) -> None:
+    """#121, review of #123: a kept stop can chain the failure it interrupted, and a group's own message or
+    notes can quote anything. What goes on to uvicorn is a fresh stop."""
+    if isinstance(error, BaseExceptionGroup):
+        error.add_note("Ahmed Ben Salem")
+    escaped = _dispatch_raising(Observed(), error)
+    assert "Ahmed" not in "".join(traceback.format_exception(escaped))
+    assert not isinstance(escaped, Exception)

@@ -179,7 +179,8 @@ def create_app(
                 rest = stop_part(exc)
                 if rest is exc:
                     raise
-                span.set_status(Status(StatusCode.ERROR))  # what goes on looks like a stop to the span
+                if ended is Outcome.INTERNAL_ERROR:  # what goes on is only the stop: the span would miss it
+                    span.set_status(Status(StatusCode.ERROR))
                 # uvicorn logs what escapes with its traceback, and a failing member's message can quote the
                 # request (#121): only the stop goes on, without the group it came from.
                 raise rest from None
@@ -228,8 +229,11 @@ def create_app(
         return Response(reply.content, status_code=reply.status_code, media_type=media_type, headers=headers)
 
     if settings.inspection_api:
-
-        @app.post("/v1/nona/anonymize")
+        # Every method, so a caller that isn't local gets 404 whatever it sends, never a 405 that shows the
+        # route exists.
+        @app.api_route(
+            "/v1/nona/anonymize", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+        )
         async def inspect_anonymize(request: Request) -> Response:
             return await anonymize_route(request, settings, profiles, slots)
 

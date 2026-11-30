@@ -15,6 +15,7 @@ in a registry of their own, read through `GET /metrics`.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import sys
@@ -126,14 +127,41 @@ def recognizer_label(name: str) -> str:
     return name if name in RECOGNIZERS else CUSTOM
 
 
+def _bare(exc: BaseException) -> bool:
+    """Nothing in `exc` can carry text: no arguments, notes, cause or shown context, not a group."""
+    return (
+        not isinstance(exc, BaseExceptionGroup)
+        and not exc.args
+        and not getattr(exc, "__notes__", None)
+        and exc.__cause__ is None
+        and (exc.__context__ is None or exc.__suppress_context__)
+    )
+
+
+def _fresh(stop: BaseException) -> BaseException:
+    """A new stop of the same kind, with nothing from the old one but `SystemExit`'s integer code."""
+    if isinstance(stop, BaseExceptionGroup):
+        return BaseExceptionGroup("stopped", [_fresh(member) for member in stop.exceptions])
+    if isinstance(stop, SystemExit):
+        return SystemExit(stop.code if isinstance(stop.code, int) else None)
+    try:
+        return type(stop)()
+    except Exception:  # a stop class that needs arguments
+        return asyncio.CancelledError()
+
+
 def stop_part(exc: BaseException) -> BaseException:
-    """What of `exc` may go on to the server once Nona has logged it: `exc` itself when it is only a stop
-    (`stopped`), else the group's members that aren't `Exception`s. A group that reaches here with a failure
-    in it has at least one of those, or `except Exception` would have taken it (#121)."""
-    if stopped(exc) or not isinstance(exc, BaseExceptionGroup):
+    """What of `exc` may go on to the server once Nona has logged it (#121). uvicorn prints it with its
+    traceback, and anything in it can quote the request: a failing member's message, a group's message or
+    notes, a failure a cancellation interrupted (its `__context__`). So `exc` itself only when bare (a plain
+    `CancelledError`), else a fresh copy of its stop members. A group that reaches here with a failure in it
+    has at least one stop member, or `except Exception` would have taken it."""
+    if _bare(exc):
         return exc
-    rest = exc.split(Exception)[1]
-    return exc if rest is None else rest
+    if isinstance(exc, BaseExceptionGroup) and not stopped(exc):
+        rest = exc.split(Exception)[1]
+        return _fresh(rest if rest is not None else exc)
+    return _fresh(exc)
 
 
 def stopped(exc: BaseException) -> bool:

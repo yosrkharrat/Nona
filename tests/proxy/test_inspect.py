@@ -95,7 +95,9 @@ def test_policy_profile() -> None:
     assert "nope" not in response.text
 
 
-@pytest.mark.parametrize("peer", [("10.0.0.5", 1), ("testclient", 1), ("192.168.1.2", 1)])
+@pytest.mark.parametrize(
+    "peer", [("10.0.0.5", 1), ("testclient", 1), ("192.168.1.2", 1), ("127.0.0.6", 1), ("127.0.0.2", 1)]
+)
 def test_not_loopback_is_404(peer: tuple[str, int]) -> None:
     with _client(client=peer) as client:
         response = client.post(ROUTE, json={"text": TEXT})
@@ -104,7 +106,7 @@ def test_not_loopback_is_404(peer: tuple[str, int]) -> None:
     assert "Ahmed" not in response.text
 
 
-@pytest.mark.parametrize("peer", [("::1", 1), ("::ffff:127.0.0.1", 1), ("127.0.0.2", 1)])
+@pytest.mark.parametrize("peer", [("::1", 1), ("::ffff:127.0.0.1", 1)])
 def test_loopback_variants_allowed(peer: tuple[str, int]) -> None:
     with _client(client=peer) as client:
         assert client.post(ROUTE, json={"text": TEXT}).status_code == 200
@@ -159,4 +161,29 @@ def test_detector_failure_fails_closed() -> None:
         response = client.post(ROUTE, json={"text": TEXT})
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "nona_detector_unavailable"
+    assert "Ahmed" not in response.text
+
+
+@pytest.mark.parametrize(
+    "header", ["X-Forwarded-For", "Forwarded", "X-Real-IP", "X-Forwarded-Host", "X-Forwarded-Proto"]
+)
+def test_forwarded_request_is_404(header: str) -> None:
+    """A request a proxy forwarded isn't the local caller's, whatever address it comes from."""
+    with _client() as client:
+        response = client.post(ROUTE, json={"text": TEXT}, headers={header: "127.0.0.1"})
+    assert response.status_code == 404
+
+
+@pytest.mark.parametrize("method", ["GET", "PUT", "DELETE"])
+def test_other_methods_look_absent_from_outside(method: str) -> None:
+    with _client(client=("10.0.0.5", 1)) as client:
+        assert client.request(method, ROUTE).status_code == 404
+    with _client() as client:
+        assert client.request(method, ROUTE).status_code == 405
+
+
+def test_unknown_field_name_not_echoed() -> None:
+    with _client() as client:
+        response = client.post(ROUTE, json={"text": "x", "Ahmed Ben Salem 22 123 456": 1})
+    assert response.status_code == 400
     assert "Ahmed" not in response.text

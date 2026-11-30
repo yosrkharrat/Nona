@@ -176,16 +176,16 @@ class _Loader(yaml.SafeLoader):
             key = self.construct_object(key_node, deep=True)  # pyright: ignore[reportUnknownMemberType]
             if isinstance(key, Hashable):
                 if key in seen:
-                    raise ConfigError(f"duplicate key {key!r} at line {key_node.start_mark.line + 1}")
+                    # the key isn't quoted: a list written as a mapping by mistake makes its terms keys
+                    raise ConfigError(f"duplicate key at line {key_node.start_mark.line + 1}")
                 seen.add(key)
         return super().construct_mapping(node, deep=deep)
 
 
 def _where(error: yaml.YAMLError) -> str:
-    """A YAML error's problem and line, without the snippet of the file PyYAML quotes."""
-    if isinstance(error, yaml.MarkedYAMLError):
-        line = f" at line {error.problem_mark.line + 1}" if error.problem_mark is not None else ""
-        return f"{error.problem or 'invalid YAML'}{line}"
+    """A YAML error's kind and line. Not PyYAML's message: it quotes the file (a snippet, a tag, an alias)."""
+    if isinstance(error, yaml.MarkedYAMLError) and error.problem_mark is not None:
+        return f"{type(error).__name__} at line {error.problem_mark.line + 1}"
     return type(error).__name__
 
 
@@ -208,6 +208,8 @@ def load_config(path: Path | None) -> NonaConfig:
         raise ConfigError(f"{path}: {exc}") from None
     except yaml.YAMLError as exc:
         raise ConfigError(f"{path}: not valid YAML ({_where(exc)})") from None
+    except (ValueError, TypeError, RecursionError) as exc:  # PyYAML's constructors (`2024-02-30`), nesting
+        raise ConfigError(f"{path}: not valid YAML ({type(exc).__name__})") from None
     if data is None:
         data = {}
     if not isinstance(data, dict):
