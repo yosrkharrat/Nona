@@ -95,10 +95,13 @@ def create_app(
     *,
     ner: bool,
     telemetry: Telemetry | None = None,
+    upstream_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     """`nona` is one `Nona`, or one per policy profile (`nona.config.build`), `default` included;
     `X-Nona-Policy` picks one. `telemetry` defaults to one built from `settings` (ADR-0005), stopped with
-    the app. One passed in (tests pass their own exporter) belongs to the caller, who stops it."""
+    the app. One passed in (tests pass their own exporter) belongs to the caller, who stops it.
+    `upstream_transport` replaces the network under the upstream client: the benchmark captures what the
+    upstream would receive with an in-process one (FR-21). Code only, never from the config."""
     profiles: dict[str, Nona] = dict(nona) if isinstance(nona, Mapping) else {"default": nona}
     if "default" not in profiles:
         raise ValueError("the profiles need a `default` one")
@@ -108,7 +111,9 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         try:
-            async with httpx.AsyncClient(timeout=settings.upstream_timeout_s) as client:
+            async with httpx.AsyncClient(
+                timeout=settings.upstream_timeout_s, transport=upstream_transport
+            ) as client:
                 app.state.upstream = Upstream(client, settings.upstream_base_url)
                 yield
         finally:

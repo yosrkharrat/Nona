@@ -1,8 +1,8 @@
-"""The `nona` system: Nona's own pipeline, as a library call, with its default configuration.
+"""A `Nona` called as a library (`nona-lib`, `nona-ner-lib`): the control for the on-the-wire systems.
 
 The whole conversation is anonymized with one shared mapping, causally (ADR-0004), so turn `i`'s payload is
-what every later request sends for it. From S5 the benchmark goes through the proxy and measures what leaves
-it (FR-21).
+what every later request sends for it. `nona` and `nona-ner` go through the proxy instead (`proxy.py`, FR-21);
+the same `Nona` must give the same numbers both ways (#115).
 """
 
 from __future__ import annotations

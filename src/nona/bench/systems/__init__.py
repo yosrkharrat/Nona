@@ -12,11 +12,13 @@ Every configuration lives in this package, so anyone can rerun it with `nona ben
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from typing import Protocol
+from typing import Literal, Protocol
 
 from nona.bench.dataset import Conversation
 from nona.bench.systems.identity import IdentitySystem
 from nona.bench.systems.nona import NonaSystem
+from nona.bench.systems.proxy import ProxySystem, bench_config
+from nona.config import build
 
 
 class System(Protocol):
@@ -28,20 +30,34 @@ class System(Protocol):
         ...
 
 
-def _nona_ner() -> System:
-    """Nona's default pipeline plus the NER model (ADR-0008). Needs the `ner` extra and `nona models pull`;
-    not the default `nona` system until #72 meets ADR-0008's conditions."""
-    from nona.core import Nona
-    from nona.core.recognizers import NerRecognizer, default_recognizers
-    from nona.models import load_ner_model
+def _nona() -> System:
+    """Nona as `nona serve` runs it with `detection.ner: disabled`: through the proxy, scored on what the
+    upstream receives (FR-21). Runs without the `ner` extra (#109)."""
+    return ProxySystem(bench_config("disabled"), name="nona")
 
-    return NonaSystem(Nona([*default_recognizers(), NerRecognizer(load_ner_model())]), name="nona-ner")
+
+def _nona_ner() -> System:
+    """The same with `detection.ner: required`: the NER model (ADR-0008). Needs the `ner` extra and
+    `nona models pull`."""
+    return ProxySystem(bench_config("required"), name="nona-ner")
+
+
+def _library(ner: Literal["required", "disabled"], name: str) -> Callable[[], System]:
+    """The same `Nona`, built from the same config, called as a library: the proxy taken out. `nona` and
+    `nona-lib` must give the same numbers (#115); a difference is the proxy's."""
+
+    def make() -> System:
+        return NonaSystem(build(bench_config(ner)).profiles["default"], name=name)
+
+    return make
 
 
 SYSTEMS: Mapping[str, Callable[[], System]] = {
     "identity": IdentitySystem,
-    "nona": NonaSystem,
+    "nona": _nona,
     "nona-ner": _nona_ner,
+    "nona-lib": _library("disabled", "nona-lib"),
+    "nona-ner-lib": _library("required", "nona-ner-lib"),
 }
 
-__all__ = ["SYSTEMS", "IdentitySystem", "NonaSystem", "System"]
+__all__ = ["SYSTEMS", "IdentitySystem", "NonaSystem", "ProxySystem", "System", "bench_config"]
