@@ -16,6 +16,8 @@ class ProxySettings:
     detector_timeout_ms: int = 2000
     max_detections: int = 4  # detections running at once, abandoned ones included
     max_body_bytes: int = 8_000_000
+    inspection_api: bool = True  # `POST /v1/nona/anonymize`, loopback clients only (02 §2)
+    log_level: Literal["debug", "info", "warning", "error"] = "info"
     # `observability:` (ADR-0005). `/metrics` is local; spans leave only for an OTLP/HTTP endpoint (NFR-3).
     metrics: bool = True
     otlp_endpoint: str | None = None  # e.g. http://localhost:4318; needs the `otlp` extra

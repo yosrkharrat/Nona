@@ -46,6 +46,7 @@ A partly masked text is never produced, so a caller can't forward it by mistake.
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Iterable, Sequence
 from collections.abc import Mapping as AbcMapping
@@ -452,6 +453,23 @@ class Nona:
                 found.extend(s for s in more if s.type not in _PROSE and not any(mask[s.start : s.end]))
         self._cache.put(key, found)
         return tuple(found)
+
+    @classmethod
+    def from_config(cls, path: str | os.PathLike[str] | None = None, *, policy: str = "default") -> Nona:
+        """A `Nona` from `nona.yaml` (02 §5), with the policy profile `policy`; the defaults when `path` is
+        `None`. Loads the NER model unless the config says `detection.ner: disabled`, and raises
+        `nona.models.ModelError` if it can't (ADR-0003); a bad config raises `nona.config.ConfigError`.
+
+        The one place `core` reaches up: reading YAML and validating it (pydantic) live in `nona.config`,
+        imported only when this is called, so importing `core` stays free of them."""
+        from pathlib import Path
+
+        from nona.config import ConfigError, build, load_config
+
+        profiles = build(load_config(None if path is None else Path(path))).profiles
+        if policy not in profiles:
+            raise ConfigError(f"no policy profile {policy!r} in the config")
+        return profiles[policy]
 
     @property
     def cache(self) -> DetectionCache:

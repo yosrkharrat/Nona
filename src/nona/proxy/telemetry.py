@@ -426,7 +426,8 @@ class Telemetry:
 
     @classmethod
     def from_settings(cls, settings: ProxySettings) -> Telemetry:
-        return cls(tracer_provider=_tracer_provider(settings))
+        level = logging.getLevelNamesMapping()[settings.log_level.upper()]
+        return cls(tracer_provider=_tracer_provider(settings), log_level=level)
 
     def shutdown(self) -> None:
         """Flush and stop the span exporter, if any."""

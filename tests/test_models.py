@@ -274,6 +274,9 @@ def test_bench_with_the_ner_system_and_no_model_says_how_to_pull(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("NONA_MODELS_DIR", str(tmp_path))
+    monkeypatch.setattr(
+        "nona.models._has_gliner", lambda: True
+    )  # without the extra, the install hint comes first
     assert main(["bench", "--systems", "nona-ner", "--out", str(tmp_path / "out")]) == 1
     assert "nona models pull" in capsys.readouterr().err
 

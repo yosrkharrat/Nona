@@ -200,6 +200,14 @@ use the defaults below when none is given. A file in the working directory is ne
 `nona.yaml` can't turn the model off or change the upstream. A named file that doesn't exist is an error. The path of
 the file loaded is logged at startup.
 
+Validation is strict (`nona.config`): an unknown key, a key repeated in one mapping, or a value of the wrong
+kind (`ner: off`, which YAML reads as `false`; `port: "8787"`) is a config error that names the key and never
+quotes a value. In v0.1 some keys accept only what Nona does today, and anything else is a config error:
+`languages` (all four), `ner_model` (the pinned model), `custom_recognizers` (empty), `on_detector_error`
+(`reject`) and `log_bodies` (`false`). `sessions` is checked but has no effect until stateful mode (v0.2).
+A policy profile is merged over the defaults, so a profile that lists only `PERSON` still redacts `CARD`;
+`X-Nona-Policy` and the `policy` field of `/v1/nona/anonymize` pick one by name.
+
 ```yaml
 upstream:
   base_url: https://api.openai.com/v1
@@ -220,10 +228,10 @@ detection:
   ner_model: urchade/gliner_multi-v2.1    # revision and file hashes pinned in nona.models (ADR-0008)
   ner_threshold: 0.5                      # ADR-0008: 0.4 finds 2 more names but doubles touched distractors
   detector_timeout_ms: 2000
-  custom_recognizers:
-    - name: client_ref
-      type: CUSTOMER_ID
-      pattern: '\bCL-\d{6}\b'
+  custom_recognizers: []                  # later (FR-4); a recognizer listed here is a config error in v0.1:
+                                          #   - name: client_ref
+                                          #     type: CUSTOMER_ID
+                                          #     pattern: '\bCL-\d{6}\b'
   allowlist: ["Acme Corp", "Nona"]
   denylist:  ["Projet Jasmin"]
 policies:

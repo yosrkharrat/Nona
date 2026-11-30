@@ -423,6 +423,8 @@ def load_ner_model(root: Path | None = None, *, models: ModelSet = PINNED) -> Gl
     temp folder holding it is deleted.
     """
     root = models_dir() if root is None else root
+    if not _has_gliner():  # first: without the extra, `nona models pull` can't run either
+        raise ModelError(_INSTALL_HINT)
     folder = check(root, models=models)
     GLiNER = _import_gliner_offline()  # noqa: N806 - a class
     try:

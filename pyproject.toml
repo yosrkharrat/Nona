@@ -34,6 +34,7 @@ dependencies = [
     "phonenumbers>=8.13",
     "prometheus-client>=0.20",
     "pydantic>=2.7",
+    "pyyaml>=6",  # nona.yaml (02 §5), read with a safe loader that also rejects duplicate keys
     "structlog>=24.1",
     "uvicorn>=0.30",
 ]

@@ -971,6 +971,7 @@ dependencies = [
     { name = "phonenumbers" },
     { name = "prometheus-client" },
     { name = "pydantic" },
+    { name = "pyyaml" },
     { name = "structlog" },
     { name = "uvicorn" },
 ]
@@ -1013,6 +1014,7 @@ requires-dist = [
     { name = "prometheus-client", specifier = ">=0.20" },
     { name = "protobuf", marker = "extra == 'ner'", specifier = ">=5" },
     { name = "pydantic", specifier = ">=2.7" },
+    { name = "pyyaml", specifier = ">=6" },
     { name = "structlog", specifier = ">=24.1" },
     { name = "torch", marker = "sys_platform == 'linux' and extra == 'ner'", specifier = ">=2.4", index = "https://download.pytorch.org/whl/cpu" },
     { name = "torch", marker = "sys_platform != 'linux' and extra == 'ner'", specifier = ">=2.4" },
