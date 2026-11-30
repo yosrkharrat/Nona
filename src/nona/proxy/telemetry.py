@@ -126,6 +126,16 @@ def recognizer_label(name: str) -> str:
     return name if name in RECOGNIZERS else CUSTOM
 
 
+def stop_part(exc: BaseException) -> BaseException:
+    """What of `exc` may go on to the server once Nona has logged it: `exc` itself when it is only a stop
+    (`stopped`), else the group's members that aren't `Exception`s. A group that reaches here with a failure
+    in it has at least one of those, or `except Exception` would have taken it (#121)."""
+    if stopped(exc) or not isinstance(exc, BaseExceptionGroup):
+        return exc
+    rest = exc.split(Exception)[1]
+    return exc if rest is None else rest
+
+
 def stopped(exc: BaseException) -> bool:
     """A stop, not a failure: any `BaseException` that isn't an `Exception` (a cancellation, Ctrl+C,
     `SystemExit`). A group stops only if none of its members failed."""

@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import traceback
 from collections.abc import Iterator, Sequence
 
 import pytest
@@ -442,3 +443,48 @@ def test_span_status(error: BaseException, status_code: StatusCode) -> None:
         raise error
     (span,) = spans.get_finished_spans()
     assert span.status.status_code is status_code
+
+
+def _dispatch_raising(o: Observed, error: BaseException) -> BaseException:
+    """Runs the middleware with `call_next` raising `error`; what escaped it (#121)."""
+    app = o.client.app
+    dispatch = next(m.kwargs["dispatch"] for m in app.user_middleware)  # type: ignore[attr-defined]
+
+    async def call_next(_request: Request) -> Response:
+        raise error
+
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/healthz",
+        "headers": [],
+        "query_string": b"",
+        "app": app,
+    }
+    try:
+        asyncio.run(dispatch(Request(scope), call_next))
+    except BaseException as escaped:
+        return escaped
+    pytest.fail("nothing escaped the middleware")
+
+
+def test_failure_during_cancellation_reraises_only_the_stop() -> None:
+    """#121: uvicorn logs what escapes the app with its traceback. A failing member's message can quote the
+    request, so only the stop goes on; the failure is logged by class name only."""
+    o = Observed()
+    failure = RuntimeError("Ahmed Ben Salem 22 123 456")
+    escaped = _dispatch_raising(o, BaseExceptionGroup("task group", [failure, asyncio.CancelledError()]))
+    assert isinstance(escaped, BaseExceptionGroup)
+    assert not escaped.split(Exception)[0]  # no failing member left
+    printed = "".join(traceback.format_exception(escaped))
+    assert "Ahmed" not in printed
+    assert "22 123 456" not in printed
+    line = next(line for line in o.lines() if line["outcome"] == "internal_error")
+    assert line["error_type"] == "RuntimeError"
+
+
+@pytest.mark.parametrize(
+    "error", [asyncio.CancelledError(), Stop(), BaseExceptionGroup("g", [asyncio.CancelledError()])]
+)
+def test_plain_stop_reraised_unchanged(error: BaseException) -> None:
+    assert _dispatch_raising(Observed(), error) is error

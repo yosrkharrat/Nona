@@ -33,6 +33,7 @@ from nona.proxy.telemetry import (
     method_label,
     outcome,
     route_label,
+    stop_part,
     stopped,
     upstream_failed,
 )
@@ -175,7 +176,13 @@ def create_app(
                     record.error_code, error_type = "nona_internal_error", failure_name(exc)
                 telemetry.annotate(span, {"nona.outcome": ended.value, "nona.error.code": record.error_code})
                 close(None, ended, context)
-                raise
+                rest = stop_part(exc)
+                if rest is exc:
+                    raise
+                span.set_status(Status(StatusCode.ERROR))  # what goes on looks like a stop to the span
+                # uvicorn logs what escapes with its traceback, and a failing member's message can quote the
+                # request (#121): only the stop goes on, without the group it came from.
+                raise rest from None
             result = outcome(response.status_code, record.error_code, record.upstream_failed)
             telemetry.annotate(
                 span,
