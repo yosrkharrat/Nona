@@ -193,3 +193,17 @@ def test_trailing_slash_looks_absent_from_outside() -> None:
     with _client(client=("10.0.0.5", 1)) as client:
         response = client.post(ROUTE + "/", json={"text": TEXT}, follow_redirects=False)
     assert response.status_code == 404
+
+
+@pytest.mark.parametrize("method", ["TRACE", "PROPFIND", "FOO"])
+def test_any_method_looks_absent_from_outside(method: str) -> None:
+    with _client(client=("10.0.0.5", 1)) as client:
+        assert client.request(method, ROUTE).status_code == 404
+
+
+def test_local_405_says_post() -> None:
+    with _client() as client:
+        response = client.get(ROUTE)
+    assert response.status_code == 405
+    assert response.headers["allow"] == "POST"
+    assert response.json()["error"]["code"] == "nona_method_not_allowed"

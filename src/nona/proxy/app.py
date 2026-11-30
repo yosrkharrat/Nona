@@ -22,7 +22,7 @@ from nona.core.pipeline import Nona
 from nona.core.walker import MalformedPayloadError, UnsupportedContentError
 from nona.proxy.chat import complete
 from nona.proxy.errors import ErrorCode, NonaError, error_body
-from nona.proxy.inspect import anonymize_route
+from nona.proxy.inspect import INSPECT_PATH, anonymize_route, is_local
 from nona.proxy.settings import ProxySettings
 from nona.proxy.telemetry import (
     FAILED,
@@ -241,6 +241,8 @@ def create_app(
 
     @app.exception_handler(StarletteHTTPException)
     async def _http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+        if exc.status_code == 405 and request.url.path == INSPECT_PATH and not is_local(request):
+            exc = StarletteHTTPException(404, "Not Found")  # no answer shows an outsider the route exists
         code: ErrorCode = _HTTP_CODES.get(exc.status_code, "nona_http_error")
         _failed(request, code)
         body = error_body(code, str(exc.detail), "invalid_request_error")
@@ -266,13 +268,17 @@ def create_app(
         return Response(reply.content, status_code=reply.status_code, media_type=media_type, headers=headers)
 
     if settings.inspection_api:
-        # Every method, so a caller that isn't local gets 404 whatever it sends, never a 405 that shows the
-        # route exists.
-        @app.api_route(
-            "/v1/nona/anonymize", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
-        )
+
         async def inspect_anonymize(request: Request) -> Response:
             return await anonymize_route(request, settings, profiles, slots)
+
+        # The usual methods reach `anonymize_route`, which answers 404 to a caller that isn't local; any other
+        # method gets Starlette's 405, turned into the same 404 for them in `_http_error`.
+        app.add_api_route(
+            INSPECT_PATH,
+            inspect_anonymize,
+            methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        )
 
     if settings.metrics:
 

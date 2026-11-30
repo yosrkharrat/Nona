@@ -210,8 +210,9 @@ use the defaults below when none is given. A file in the working directory is ne
 and `nona scan` print the path of the file loaded (or `defaults`) on stderr, and `nona serve` logs it at startup.
 
 Validation is strict (`nona.config`): an unknown key, a key repeated in one mapping, or a value of the wrong
-kind (`ner: off`, which YAML reads as `false`; `port: "8787"`) is a config error that names the key and never
-quotes a value. In v0.1 some keys accept only what Nona does today, and anything else is a config error:
+kind (`ner: off`, which YAML reads as `false`; `port: "8787"`) is a config error. It names the section and the
+config's own keys, and shows any other key as `?` (a list written without its dashes turns its terms into keys):
+it never quotes a value. In v0.1 some keys accept only what Nona does today, and anything else is a config error:
 `languages` (all four), `ner_model` (the pinned model), `custom_recognizers` (empty), `on_detector_error`
 (`reject`) and `log_bodies` (`false`). `sessions` is checked but has no effect until stateful mode (v0.2).
 A policy profile is merged over the defaults, so a profile that lists only `PERSON` still redacts `CARD`;

@@ -25,7 +25,7 @@ from nona.core.observe import Stage
 from nona.core.pipeline import Nona
 from nona.core.pseudonymize import Anonymized
 from nona.proxy.chat import anonymize, entity_counts, json_object, profile
-from nona.proxy.errors import NonaError
+from nona.proxy.errors import NonaError, error_body
 from nona.proxy.settings import ProxySettings
 from nona.proxy.telemetry import RequestRecord
 
@@ -38,6 +38,7 @@ class AnonymizeRequest(BaseModel):
     language_hint: Literal["fr", "en", "ar", "aeb"] | None = None  # accepted; every language is detected
 
 
+INSPECT_PATH = "/v1/nona/anonymize"
 _LOCAL = (ipaddress.ip_address("127.0.0.1"), ipaddress.ip_address("::1"))
 _FORWARDED = ("forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip")
 
@@ -52,7 +53,8 @@ def is_loopback(host: str | None) -> bool:
     return (mapped or address) in _LOCAL
 
 
-def _local(request: Request) -> bool:
+def is_local(request: Request) -> bool:
+    """The caller is on this machine and the request wasn't forwarded (module docstring)."""
     peer = request.client.host if request.client else None
     return is_loopback(peer) and not any(h in request.headers for h in _FORWARDED)
 
@@ -99,11 +101,13 @@ async def anonymize_route(
     profiles: Mapping[str, Nona],
     slots: threading.BoundedSemaphore,
 ) -> Response:
-    if not _local(request):
+    if not is_local(request):
         raise NonaError(404, "nona_not_found", "Not Found", "invalid_request_error")
-    if request.method != "POST":
-        raise NonaError(405, "nona_method_not_allowed", "Method Not Allowed", "invalid_request_error")
     record: RequestRecord = request.state.record
+    if request.method != "POST":
+        record.error_code = "nona_method_not_allowed"
+        body = error_body("nona_method_not_allowed", "Method Not Allowed", "invalid_request_error")
+        return JSONResponse(body, status_code=405, headers={"Allow": "POST"})
     body = await json_object(request, settings.max_body_bytes)
     try:
         asked = AnonymizeRequest.model_validate(body)
