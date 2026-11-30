@@ -108,13 +108,16 @@ def test_no_gold_value_in_telemetry(upstream: respx.MockRouter, caplog: pytest.L
     caplog.set_level(logging.DEBUG)
 
     requests = 0
-    with TestClient(create_app(settings, Nona(), ner=False, telemetry=telemetry)) as client:
+    app = create_app(settings, Nona(), ner=False, telemetry=telemetry)
+    # loopback, so the inspection route answers (it returns values; its logs and spans must not)
+    with TestClient(app, client=("127.0.0.1", 50000)) as client:
         for i, c in enumerate(conversations):
             body = {"model": "m", "messages": [{"role": t.role, "content": t.text} for t in c.turns]}
             echo.errors = i % 5 == 0
             headers = {"X-Nona-Dry-Run": "true"} if i % 7 == 0 else {}
             client.post("/v1/chat/completions", json=body, headers=headers)
-            requests += 1
+            assert client.post("/v1/nona/anonymize", json={"text": c.turns[0].text}).status_code == 200
+            requests += 2
         # ASCII, so it can go in a header as is
         value = next(
             e.value for c in conversations for e in c.entities if "@" in e.value and e.value.isascii()
@@ -129,18 +132,21 @@ def test_no_gold_value_in_telemetry(upstream: respx.MockRouter, caplog: pytest.L
                 json={"model": "m", "messages": [{"role": "user", "content": value}]},
                 headers={"X-Nona-Policy": value, "X-Nona-Dry-Run": value},
             ),
+            client.post("/v1/nona/anonymize", json={"text": value, "policy": value}),
+            client.post("/v1/nona/anonymize", json={"text": value, value: value}),
         ]
         requests += len(hostile)
         scrape = client.get("/metrics").text
         requests += 1
     for nona in (Leaking(), Crashing()):
         app = create_app(settings, nona, ner=False, telemetry=telemetry)  # type: ignore[arg-type]
-        with TestClient(app) as client:
+        with TestClient(app, client=("127.0.0.1", 50000)) as client:
             status = client.post(
                 "/v1/chat/completions", json={"model": "m", "messages": [{"role": "user", "content": value}]}
             ).status_code
             assert status in (500, 503)
-            requests += 1
+            assert client.post("/v1/nona/anonymize", json={"text": value}).status_code in (500, 503)
+            requests += 2
 
     finished = spans.get_finished_spans()
     log_lines = logs.getvalue().splitlines()

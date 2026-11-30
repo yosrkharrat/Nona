@@ -12,7 +12,8 @@ import respx
 from fastapi.testclient import TestClient
 
 from nona.core.pipeline import DetectorError, Nona
-from nona.core.pseudonymize import AnonymizedConversation
+from nona.core.pseudonymize import AnonymizedConversation, Policy
+from nona.core.types import EntityType
 from nona.proxy.app import ProxySettings, create_app
 
 UPSTREAM = "https://up.test/v1"
@@ -478,11 +479,42 @@ def test_json_looking_text_keeps_its_type(upstream: respx.MockRouter) -> None:
 
 
 @pytest.mark.parametrize(("value", "status"), [("default", 200), ("strict", 400)])
-def test_policy_header_only_default_until_profiles(
-    upstream: respx.MockRouter, value: str, status: int
-) -> None:
+def test_policy_header_needs_a_known_profile(upstream: respx.MockRouter, value: str, status: int) -> None:
     route = upstream.post("/chat/completions").respond(200, json=completion("ok"))
     with client() as c:
         response = c.post("/v1/chat/completions", json=ask(c, TEXT), headers={"X-Nona-Policy": value})
     assert response.status_code == status
     assert route.called is (status == 200)
+
+
+def test_policy_header_selects_profile(upstream: respx.MockRouter) -> None:
+    route = upstream.post("/chat/completions").respond(200, json=completion("ok"))
+    strict = Nona(policies={EntityType.PERSON: Policy.REDACT, EntityType.CARD: Policy.REDACT})
+    app = create_app(
+        ProxySettings(upstream_base_url=UPSTREAM), {"default": Nona(), "strict": strict}, ner=False
+    )
+    with TestClient(app) as c:
+        assert c.post(
+            "/v1/chat/completions", json=ask(c, TEXT), headers={"X-Nona-Policy": "strict"}
+        ).is_success
+        assert "[PERSON]" in json.dumps(sent(route))
+        assert c.post("/v1/chat/completions", json=ask(c, TEXT)).is_success
+        assert "PERSON_1" in json.dumps(sent(route))
+
+
+def test_unknown_policy_rejected(upstream: respx.MockRouter) -> None:
+    route = upstream.post("/chat/completions").respond(200, json=completion("ok"))
+    app = create_app(
+        ProxySettings(upstream_base_url=UPSTREAM), {"default": Nona(), "strict": Nona()}, ner=False
+    )
+    with TestClient(app) as c:
+        response = c.post("/v1/chat/completions", json=ask(c, TEXT), headers={"X-Nona-Policy": "nope"})
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "nona_invalid_request"
+    assert "nope" not in response.text
+    assert not route.called
+
+
+def test_profiles_need_a_default() -> None:
+    with pytest.raises(ValueError, match="default"):
+        create_app(ProxySettings(), {"strict": Nona()}, ner=False)

@@ -6,7 +6,7 @@ from __future__ import annotations
 import threading
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 
 import httpx
@@ -21,6 +21,7 @@ from nona.core.pipeline import Nona
 from nona.core.walker import MalformedPayloadError, UnsupportedContentError
 from nona.proxy.chat import complete
 from nona.proxy.errors import ErrorCode, NonaError, error_body
+from nona.proxy.inspect import anonymize_route
 from nona.proxy.settings import ProxySettings
 from nona.proxy.telemetry import (
     FAILED,
@@ -62,10 +63,18 @@ def _validation_message(exc: RequestValidationError) -> str:
 
 
 def create_app(
-    settings: ProxySettings, nona: Nona, *, ner: bool, telemetry: Telemetry | None = None
+    settings: ProxySettings,
+    nona: Nona | Mapping[str, Nona],
+    *,
+    ner: bool,
+    telemetry: Telemetry | None = None,
 ) -> FastAPI:
-    """`telemetry` defaults to one built from `settings` (ADR-0005), stopped with the app. One passed in
-    (tests pass their own exporter) belongs to the caller, who stops it."""
+    """`nona` is one `Nona`, or one per policy profile (`nona.config.build`), `default` included;
+    `X-Nona-Policy` picks one. `telemetry` defaults to one built from `settings` (ADR-0005), stopped with
+    the app. One passed in (tests pass their own exporter) belongs to the caller, who stops it."""
+    profiles: dict[str, Nona] = dict(nona) if isinstance(nona, Mapping) else {"default": nona}
+    if "default" not in profiles:
+        raise ValueError("the profiles need a `default` one")
     owned = telemetry is None
     telemetry = Telemetry.from_settings(settings) if telemetry is None else telemetry
 
@@ -81,7 +90,7 @@ def create_app(
 
     app = FastAPI(title="Nona", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.settings = settings
-    app.state.nona = nona
+    app.state.profiles = profiles
     app.state.ner = ner
     app.state.telemetry = telemetry
     slots = threading.BoundedSemaphore(settings.max_detections)
@@ -198,7 +207,7 @@ def create_app(
 
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request) -> Response:
-        return await complete(request, settings, nona, request.app.state.upstream, slots, telemetry)
+        return await complete(request, settings, profiles, request.app.state.upstream, slots, telemetry)
 
     @app.get("/v1/models")
     async def models(request: Request) -> Response:
@@ -210,6 +219,12 @@ def create_app(
         media_type = reply.headers.get("content-type")
         headers = relayed_headers(reply.headers)
         return Response(reply.content, status_code=reply.status_code, media_type=media_type, headers=headers)
+
+    if settings.inspection_api:
+
+        @app.post("/v1/nona/anonymize")
+        async def inspect_anonymize(request: Request) -> Response:
+            return await anonymize_route(request, settings, profiles, slots)
 
     if settings.metrics:
 

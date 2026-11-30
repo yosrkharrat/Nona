@@ -1,0 +1,162 @@
+"""`POST /v1/nona/anonymize` (02 §2): loopback clients only, off with `inspection_api: false`."""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+from nona.core.normalize import NormalizedDoc
+from nona.core.pipeline import Nona
+from nona.core.pseudonymize import Policy
+from nona.core.types import EntityType, Span
+from nona.proxy.app import ProxySettings, create_app
+
+ROUTE = "/v1/nona/anonymize"
+TEXT = "Appelle Ahmed Ben Salem au +216 22 123 456"
+LOCAL = ("127.0.0.1", 50000)
+
+
+def _client(
+    profiles: Nona | dict[str, Nona] | None = None,
+    *,
+    client: tuple[str, int] = LOCAL,
+    settings: ProxySettings | None = None,
+) -> TestClient:
+    app = create_app(settings or ProxySettings(), Nona() if profiles is None else profiles, ner=False)
+    return TestClient(app, client=client)
+
+
+class Boom:
+    name = "boom"
+    supported_types = frozenset({EntityType.PERSON})
+
+    def detect(self, doc: NormalizedDoc) -> list[Span]:
+        raise RuntimeError("Ahmed Ben Salem")
+
+
+def test_anonymize_shape() -> None:
+    with _client() as client:
+        response = client.post(ROUTE, json={"text": TEXT})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["text"] == "Appelle PERSON_1 au PHONE_1"
+    picked = [{k: e[k] for k in ("placeholder", "type", "start", "end", "value")} for e in body["entities"]]
+    assert picked == [
+        {"placeholder": "PERSON_1", "type": "PERSON", "start": 8, "end": 23, "value": "Ahmed Ben Salem"},
+        {"placeholder": "PHONE_1", "type": "PHONE", "start": 27, "end": 42, "value": "+216 22 123 456"},
+    ]
+    for entity in body["entities"]:
+        assert 0.0 <= entity["score"] <= 1.0
+        assert isinstance(entity["detector"], str)
+        assert entity["detector"]
+        assert entity["owner"] is None
+    assert set(body["timing_ms"]) == {"normalize", "detect", "link", "rewrite"}
+    assert all(isinstance(v, int) and v >= 0 for v in body["timing_ms"].values())
+    assert len(response.headers["X-Nona-Request-Id"]) == 32
+
+
+def test_every_mention_listed() -> None:
+    with _client() as client:
+        body = client.post(ROUTE, json={"text": "Ahmed Ben Salem, merci Ahmed"}).json()
+    assert [(e["placeholder"], e["value"]) for e in body["entities"]] == [
+        ("PERSON_1", "Ahmed Ben Salem"),
+        ("PERSON_1", "Ahmed"),
+    ]
+
+
+def test_email_owner() -> None:
+    with _client() as client:
+        body = client.post(ROUTE, json={"text": "Ahmed Ben Salem: ahmed.bs@gmail.com"}).json()
+    email = next(e for e in body["entities"] if e["type"] == "EMAIL")
+    assert email["owner"] == "PERSON_1"
+
+
+def test_redacted_listed() -> None:
+    with _client() as client:
+        body = client.post(ROUTE, json={"text": "carte 4111 1111 1111 1111"}).json()
+    assert body["text"] == "carte [CARD]"
+    assert body["entities"][0]["placeholder"] == "[CARD]"
+    assert body["entities"][0]["type"] == "CARD"
+    assert body["entities"][0]["value"] == "4111 1111 1111 1111"
+    assert body["entities"][0]["owner"] is None
+
+
+def test_policy_profile() -> None:
+    strict = Nona(policies={EntityType.PERSON: Policy.REDACT, EntityType.CARD: Policy.REDACT})
+    with _client({"default": Nona(), "strict": strict}) as client:
+        assert (
+            client.post(ROUTE, json={"text": TEXT, "policy": "strict"})
+            .json()["text"]
+            .startswith("Appelle [PERSON]")
+        )
+        response = client.post(ROUTE, json={"text": TEXT, "policy": "nope"})
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "nona_invalid_request"
+    assert "nope" not in response.text
+
+
+@pytest.mark.parametrize("peer", [("10.0.0.5", 1), ("testclient", 1), ("192.168.1.2", 1)])
+def test_not_loopback_is_404(peer: tuple[str, int]) -> None:
+    with _client(client=peer) as client:
+        response = client.post(ROUTE, json={"text": TEXT})
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "nona_not_found"
+    assert "Ahmed" not in response.text
+
+
+@pytest.mark.parametrize("peer", [("::1", 1), ("::ffff:127.0.0.1", 1), ("127.0.0.2", 1)])
+def test_loopback_variants_allowed(peer: tuple[str, int]) -> None:
+    with _client(client=peer) as client:
+        assert client.post(ROUTE, json={"text": TEXT}).status_code == 200
+
+
+def test_inspection_off() -> None:
+    with _client(settings=ProxySettings(inspection_api=False)) as client:
+        response = client.post(ROUTE, json={"text": TEXT})
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "nona_not_found"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"text": 1},
+        {"text": "xq", "extra": 1},
+        {"text": "xq", "language_hint": "de"},
+        {"text": "xq", "policy": 3},
+        [1],
+    ],
+)
+def test_invalid_body(body: object) -> None:
+    with _client() as client:
+        response = client.post(ROUTE, json=body)
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "nona_invalid_request"
+    assert "xq" not in response.text
+
+
+def test_not_json() -> None:
+    with _client() as client:
+        response = client.post(ROUTE, content=b"Ahmed Ben Salem")
+    assert response.status_code == 400
+    assert "Ahmed" not in response.text
+
+
+def test_language_hint_accepted() -> None:
+    with _client() as client:
+        assert client.post(ROUTE, json={"text": TEXT, "language_hint": "aeb"}).status_code == 200
+
+
+def test_body_too_large() -> None:
+    with _client(settings=ProxySettings(max_body_bytes=100)) as client:
+        response = client.post(ROUTE, json={"text": "a" * 200})
+    assert response.status_code == 413
+
+
+def test_detector_failure_fails_closed() -> None:
+    with _client(Nona([Boom()])) as client:
+        response = client.post(ROUTE, json={"text": TEXT})
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "nona_detector_unavailable"
+    assert "Ahmed" not in response.text

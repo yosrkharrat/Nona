@@ -10,6 +10,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Sequence
+from collections.abc import Mapping as AbcMapping
 
 import anyio
 import anyio.to_thread
@@ -85,7 +86,8 @@ async def _read(request: Request, max_bytes: int) -> bytes:
     return b"".join(chunks)
 
 
-async def _body(request: Request, max_bytes: int) -> dict[str, JSON]:
+async def json_object(request: Request, max_bytes: int) -> dict[str, JSON]:
+    """The body as a JSON object that can be sent as UTF-8, else 400 (413 past `max_bytes`)."""
     raw = await _read(request, max_bytes)
     try:
         body = _loads(raw)  # NaN, Infinity, 1e999: not JSON, can't be forwarded
@@ -104,6 +106,19 @@ async def _body(request: Request, max_bytes: int) -> dict[str, JSON]:
             "the body holds text that isn't valid Unicode",
             "invalid_request_error",
         ) from None
+    return body
+
+
+def profile(profiles: AbcMapping[str, Nona], name: str) -> Nona:
+    """The `Nona` of policy profile `name` (02 §5), else 400. A client asking for a profile that doesn't
+    exist must not have its text handled under another one without knowing. The name is never echoed."""
+    if name not in profiles:
+        raise NonaError(400, "nona_invalid_request", "unknown policy profile", "invalid_request_error")
+    return profiles[name]
+
+
+async def _body(request: Request, max_bytes: int) -> dict[str, JSON]:
+    body = await json_object(request, max_bytes)
     try:
         parsed = ChatCompletionRequest.model_validate(body)
     except ValidationError as exc:
@@ -192,7 +207,7 @@ def _dry_run(request: Request) -> bool:
 async def complete(
     request: Request,
     settings: ProxySettings,
-    nona: Nona,
+    profiles: AbcMapping[str, Nona],
     upstream: Upstream,
     slots: threading.BoundedSemaphore,
     telemetry: Telemetry,
@@ -200,10 +215,7 @@ async def complete(
     record: RequestRecord = request.state.record
     body = await _body(request, settings.max_body_bytes)
     dry_run = record.dry_run = _dry_run(request)
-    if request.headers.get("x-nona-policy", "default") != "default":
-        # Profiles come with the config (#114). Until then, a client asking for another one must not have its
-        # request sent under the default policy without knowing.
-        raise NonaError(400, "nona_invalid_request", "unknown X-Nona-Policy profile", "invalid_request_error")
+    nona = profile(profiles, request.headers.get("x-nona-policy", "default"))
     started = time.perf_counter()  # after the upload: a slow client is not proxy overhead
     texts = request_texts(body, on_image=settings.on_image)
     record.messages = len(texts)

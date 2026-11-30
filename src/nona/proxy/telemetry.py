@@ -49,7 +49,7 @@ if TYPE_CHECKING:
     from nona.proxy.settings import ProxySettings
 
 OTHER = "other"
-ROUTES = frozenset({"/v1/chat/completions", "/v1/models", "/healthz", "/metrics"})
+ROUTES = frozenset({"/v1/chat/completions", "/v1/models", "/healthz", "/metrics", "/v1/nona/anonymize"})
 METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
 CUSTOM = "custom"
 RECOGNIZERS = frozenset({r.name for r in default_recognizers()} | {NER})
@@ -371,6 +371,11 @@ class RequestObserver:
     def cache(self, *, hit: bool) -> None:
         if self._open:
             self._telemetry.metrics.cache.labels("hit" if hit else "miss").inc()
+
+    def durations(self) -> dict[Stage | ProxyStage, float]:
+        """Seconds per stage so far, summed over the messages."""
+        with self._lock:
+            return dict(self._durations)
 
     def finish(self) -> None:
         with self._lock:

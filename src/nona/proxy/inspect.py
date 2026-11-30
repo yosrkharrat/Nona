@@ -1,0 +1,111 @@
+"""`POST /v1/nona/anonymize` (02 §2): what Nona would do to one text, with the values it found.
+
+It returns original values, so it answers loopback clients only, and doesn't exist at all under
+`server.inspection_api: false`; to anyone else it is an ordinary 404. A local reverse proxy in front of Nona
+should set `X-Forwarded-For` (uvicorn trusts it from 127.0.0.1), or every client it forwards looks local.
+Detection runs like a chat request's: same body limit, slots and deadline, same fail-closed errors.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import threading
+from collections.abc import Mapping
+from typing import Literal
+
+from fastapi import Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+from nona.core.observe import Stage
+from nona.core.pipeline import Nona
+from nona.core.pseudonymize import Anonymized
+from nona.proxy.chat import anonymize, entity_counts, json_object, profile
+from nona.proxy.errors import NonaError
+from nona.proxy.settings import ProxySettings
+from nona.proxy.telemetry import RequestRecord
+
+
+class AnonymizeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    text: str
+    policy: str = "default"
+    language_hint: Literal["fr", "en", "ar", "aeb"] | None = None  # accepted; every language is detected
+
+
+def is_loopback(host: str | None) -> bool:
+    """`host` is a loopback address (`127.0.0.0/8`, `::1`, or `127.x` mapped into IPv6). A name isn't."""
+    try:
+        address = ipaddress.ip_address(host or "")
+    except ValueError:
+        return False
+    mapped = address.ipv4_mapped if isinstance(address, ipaddress.IPv6Address) else None
+    return (mapped or address).is_loopback
+
+
+def entity_items(anonymized: Anonymized, text: str) -> list[dict[str, object]]:
+    """Every mention in `text`, as the inspection API lists it: a pseudonymized one with its placeholder and
+    the email's owner, a redacted one with what replaced it (`[CARD]`); in text order."""
+    items: list[dict[str, object]] = [
+        {
+            "placeholder": entity.placeholder,
+            "type": entity.type.value,
+            "start": span.start,
+            "end": span.end,
+            "value": text[span.start : span.end],
+            "score": span.score,
+            "detector": span.detector,
+            "owner": entity.owner,
+        }
+        for entity in anonymized.entities
+        for span in entity.mentions
+    ]
+    items += [
+        {
+            "placeholder": f"[{span.type.value}]",
+            "type": span.type.value,
+            "start": span.start,
+            "end": span.end,
+            "value": text[span.start : span.end],
+            "score": span.score,
+            "detector": span.detector,
+            "owner": None,
+        }
+        for span in anonymized.redacted
+    ]
+    return sorted(items, key=lambda item: (item["start"], item["end"]))  # pyright: ignore[reportArgumentType]
+
+
+_TIMED = (Stage.NORMALIZE, Stage.DETECT, Stage.LINK, Stage.REWRITE)
+
+
+async def anonymize_route(
+    request: Request,
+    settings: ProxySettings,
+    profiles: Mapping[str, Nona],
+    slots: threading.BoundedSemaphore,
+) -> Response:
+    if not is_loopback(request.client.host if request.client else None):
+        raise NonaError(404, "nona_not_found", "Not Found", "invalid_request_error")
+    record: RequestRecord = request.state.record
+    body = await json_object(request, settings.max_body_bytes)
+    try:
+        asked = AnonymizeRequest.model_validate(body)
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors()) from None
+    nona = profile(profiles, asked.policy)
+    record.messages = 1
+    timeout_s = settings.detector_timeout_ms / 1000
+    conversation = await anonymize(nona, [asked.text], timeout_s, slots, record.observer)
+    record.entities = entity_counts(conversation, [asked.text])
+    durations = record.observer.durations()
+    anonymized = conversation.messages[0]
+    return JSONResponse(
+        {
+            "text": anonymized.text,
+            "entities": entity_items(anonymized, asked.text),
+            "timing_ms": {s.value: round(durations.get(s, 0.0) * 1000) for s in _TIMED},
+        }
+    )
