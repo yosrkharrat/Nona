@@ -141,3 +141,11 @@ def test_scan_needs_the_model_by_default(
     source.write_text(SCANNED, encoding="utf-8")
     assert main(["scan", str(source)]) == 1
     assert "nona-proxy[ner]" in capsys.readouterr().err
+
+
+def test_serve_names_its_config_whatever_the_level(
+    tmp_path: Path, served: _Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config(tmp_path, DISABLED + "logging:\n  level: error\n")
+    assert main(["serve", "--config", config]) == 0
+    assert str(Path(config).resolve()) in capsys.readouterr().err

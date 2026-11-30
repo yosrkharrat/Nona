@@ -139,15 +139,22 @@ def _bare(exc: BaseException) -> bool:
 
 
 def _fresh(stop: BaseException) -> BaseException:
-    """A new stop of the same kind, with nothing from the old one but `SystemExit`'s integer code."""
+    """A new stop of the same kind, with nothing printable from the old one but `SystemExit`'s integer code.
+    The old one stays as its `__context__`, not shown (`__suppress_context__`): anyio walks that chain to
+    recognise its own cancellation ("Cancelled via cancel scope …"), and a traceback doesn't print it."""
     if isinstance(stop, BaseExceptionGroup):
         return BaseExceptionGroup("stopped", [_fresh(member) for member in stop.exceptions])
+    fresh: BaseException
     if isinstance(stop, SystemExit):
-        return SystemExit(stop.code if isinstance(stop.code, int) else None)
-    try:
-        return type(stop)()
-    except Exception:  # a stop class that needs arguments
-        return asyncio.CancelledError()
+        fresh = SystemExit(stop.code if isinstance(stop.code, int) else None)
+    else:
+        try:
+            fresh = type(stop)()
+        except Exception:  # a stop class that needs arguments
+            fresh = asyncio.CancelledError()
+    fresh.__context__ = stop
+    fresh.__suppress_context__ = True
+    return fresh
 
 
 def stop_part(exc: BaseException) -> BaseException:
@@ -367,6 +374,8 @@ class RequestRecord:
     entities: dict[str, int] = field(default_factory=lambda: {})
     dry_run: bool | None = None
     overhead_ms: int | None = None
+    # the class of a failure that came with a stop, set below the middleware (`app._CleanStops`)
+    failure: str | None = None
 
 
 class RequestObserver:

@@ -154,7 +154,7 @@ class NonaConfig(_Strict):
                 raise ValueError("a profile name is 1 to 64 letters, digits, '_' or '-'")
             unknown = sorted(t for t in profile if t not in _ENTITY_TYPES)
             if unknown:
-                raise ValueError(f"unknown entity type(s) {unknown}; known: {sorted(_ENTITY_TYPES)}")
+                raise ValueError(f"unknown entity type; known: {sorted(_ENTITY_TYPES)}")  # it may be a name
         return value
 
     @field_validator("on_detector_error")
@@ -189,6 +189,15 @@ def _where(error: yaml.YAMLError) -> str:
     return type(error).__name__
 
 
+_KEY = re.compile(r"[a-z][a-z0-9_]{0,39}")  # what a config key looks like; anything else may be data
+
+
+def _path(loc: tuple[int | str, ...]) -> str:
+    """An error's key path. A key that doesn't look like a config key is shown as `?`: a list written
+    without its dashes turns its terms (names) into keys."""
+    return ".".join(str(p) if isinstance(p, int) or _KEY.fullmatch(p) else "?" for p in loc) or "config"
+
+
 def load_config(path: Path | None) -> NonaConfig:
     """The config in `path`, or the defaults when `path` is `None`. Any problem is a `ConfigError`."""
     if path is None:
@@ -217,9 +226,7 @@ def load_config(path: Path | None) -> NonaConfig:
     try:
         return NonaConfig.model_validate(data)
     except ValidationError as exc:
-        problems = [
-            f"{'.'.join(str(p) for p in error['loc']) or 'config'}: {error['msg']}" for error in exc.errors()
-        ]
+        problems = [f"{_path(error['loc'])}: {error['msg']}" for error in exc.errors()]
         raise ConfigError(f"{path}: invalid config: " + "; ".join(problems)) from None
 
 

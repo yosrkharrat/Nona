@@ -221,6 +221,8 @@ def _serve(args: argparse.Namespace) -> int:
             "(dev leak rate 30.5% without it, 4.1% with it)",
             file=sys.stderr,
         )
+    # also on stderr as is: the JSON startup line follows `logging.level` (02 §5: the path is always logged)
+    print(f"config: {loaded.source.resolve() if loaded.source else 'defaults'}", file=sys.stderr)
     server = loaded.config.server
     run(loaded, host=server.host, port=args.port or server.port)
     return 0

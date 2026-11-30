@@ -187,3 +187,9 @@ def test_unknown_field_name_not_echoed() -> None:
         response = client.post(ROUTE, json={"text": "x", "Ahmed Ben Salem 22 123 456": 1})
     assert response.status_code == 400
     assert "Ahmed" not in response.text
+
+
+def test_trailing_slash_looks_absent_from_outside() -> None:
+    with _client(client=("10.0.0.5", 1)) as client:
+        response = client.post(ROUTE + "/", json={"text": TEXT}, follow_redirects=False)
+    assert response.status_code == 404

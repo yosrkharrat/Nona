@@ -258,3 +258,18 @@ def test_yaml_errors_never_quote_the_file(tmp_path: Path, text: str) -> None:
     with pytest.raises(ConfigError) as caught:
         _load(tmp_path, text)
     assert "Ahmed" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "detection:\n  Ahmed Ben Salem: x\n",
+        "policies:\n  default:\n    Ahmed Ben Salem: keep\n",
+        "Ahmed Ben Salem: 1\n",
+    ],
+)
+def test_keys_that_look_like_data_not_quoted(tmp_path: Path, text: str) -> None:
+    """A list written without its dashes turns its terms into keys."""
+    with pytest.raises(ConfigError) as caught:
+        _load(tmp_path, text)
+    assert "Ahmed" not in str(caught.value)

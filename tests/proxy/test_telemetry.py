@@ -24,7 +24,15 @@ from nona.core.pseudonymize import AnonymizedConversation
 from nona.core.recognizers import default_recognizers
 from nona.core.recognizers.ner import NerRecognizer
 from nona.proxy.app import ProxySettings, create_app
-from nona.proxy.telemetry import LOG_FIELDS, SPAN_ATTRIBUTES, Outcome, Source, Telemetry, source
+from nona.proxy.telemetry import (
+    LOG_FIELDS,
+    SPAN_ATTRIBUTES,
+    Outcome,
+    Source,
+    Telemetry,
+    source,
+    stop_part,
+)
 from tests.core.test_ner import FakeModel
 from tests.proxy.test_chat import TEXT, UPSTREAM, ask, completion
 
@@ -517,3 +525,59 @@ def test_what_escapes_carries_no_text(error: BaseException) -> None:
     escaped = _dispatch_raising(Observed(), error)
     assert "Ahmed" not in "".join(traceback.format_exception(escaped))
     assert not isinstance(escaped, Exception)
+
+
+def _through_the_stack(o: Observed, error: BaseException) -> BaseException:
+    """A route raising `error`, called through the whole ASGI app (Starlette's middleware runs the route in a
+    task group of its own); what escaped the app."""
+    app = o.client.app
+
+    @app.get("/boom")  # type: ignore[attr-defined]
+    async def boom() -> None:
+        raise error
+
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http",
+        "path": "/boom", "raw_path": b"/boom", "root_path": "", "query_string": b"", "headers": [],
+        "client": ("127.0.0.1", 1), "server": ("testserver", 80),
+    }  # fmt: skip
+    sent: list[object] = []
+
+    async def receive() -> dict[str, object]:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: object) -> None:
+        sent.append(message)
+
+    try:
+        asyncio.run(app(scope, receive, send))  # type: ignore[arg-type]
+    except BaseException as escaped:
+        return escaped
+    pytest.fail("nothing escaped the app")
+
+
+def test_group_from_a_route_reaches_the_server_without_text() -> None:
+    """Review of #123: a route's group skips the middleware's own `except` (Starlette's task group re-raises
+    it from outside), so it is cleaned below the middleware too."""
+    o = Observed()
+    error = BaseExceptionGroup("g", [RuntimeError("Ahmed Ben Salem 22 123 456"), asyncio.CancelledError()])
+    escaped = _through_the_stack(o, error)
+    printed = "".join(traceback.format_exception(escaped))
+    assert "Ahmed" not in printed
+    assert "22 123 456" not in printed
+    line = next(line for line in o.lines() if line.get("route") == "other")
+    assert line["outcome"] == "internal_error"
+    assert line["error_type"] == "RuntimeError"
+
+
+def test_fresh_stops_stay_anyio_cancellations() -> None:
+    """anyio recognises its own cancellation by a message on the CancelledError or one in its `__context__`
+    chain; a fresh copy must keep that, or an enclosing cancel scope won't absorb it."""
+    from anyio._backends._asyncio import is_anyio_cancellation
+
+    marked = asyncio.CancelledError("Cancelled via cancel scope 10ab")
+    rest = stop_part(BaseExceptionGroup("g", [RuntimeError("x"), marked]))
+    assert isinstance(rest, BaseExceptionGroup)
+    (member,) = rest.exceptions
+    assert isinstance(member, asyncio.CancelledError)
+    assert is_anyio_cancellation(member)
