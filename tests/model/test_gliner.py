@@ -120,8 +120,14 @@ _MEMORY = textwrap.dedent(
     ]
     for text in texts:
         nona.anonymize(text)
-    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    peak_bytes = peak if sys.platform == "darwin" else peak * 1024  # bytes on macOS, KiB on Linux
+    if sys.platform == "darwin":
+        peak_bytes = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss  # bytes on macOS
+    else:
+        # Not ru_maxrss: on Linux it keeps the parent's peak across fork and exec, so a test session that
+        # loaded the model before (the bench's) would be counted. VmHWM is this process image's own peak.
+        with open("/proc/self/status") as status:
+            line = next(row for row in status if row.startswith("VmHWM:"))
+        peak_bytes = int(line.split()[1]) * 1024  # kB
     print(json.dumps({"peak_bytes": peak_bytes, "warnings": [str(w.message) for w in caught]}))
     """
 )
