@@ -149,3 +149,27 @@ def test_serve_names_its_config_whatever_the_level(
     config = _config(tmp_path, DISABLED + "logging:\n  level: error\n")
     assert main(["serve", "--config", config]) == 0
     assert str(Path(config).resolve()) in capsys.readouterr().err
+
+
+def test_serve_checks_otlp_before_the_model(
+    tmp_path: Path, served: _Calls, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("nona.config._has_otlp", lambda: False)
+    monkeypatch.setattr("nona.models._has_gliner", lambda: False)
+    config = _config(tmp_path, "observability:\n  otlp_endpoint: http://localhost:4318\n")
+    assert main(["serve", "--config", config]) == 2
+    assert "otlp" in capsys.readouterr().err
+    assert not served.calls
+
+
+def test_scan_ignores_otlp_and_names_its_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("nona.config._has_otlp", lambda: False)
+    config = _config(tmp_path, DISABLED + "observability:\n  otlp_endpoint: http://localhost:4318\n")
+    source = tmp_path / "in.txt"
+    source.write_text(SCANNED, encoding="utf-8")
+    assert main(["scan", str(source), "--config", config]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "Appelle PERSON_1 au PHONE_1\n"
+    assert str(Path(config).resolve()) in captured.err

@@ -13,6 +13,7 @@ prints may carry request text (FR-19, deep dive G):
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import sys
 from collections.abc import Callable
@@ -20,7 +21,6 @@ from typing import Any
 
 from nona.config import Loaded
 from nona.proxy.app import create_app
-from nona.proxy.inspect import is_loopback
 from nona.proxy.telemetry import Telemetry
 
 _SHOWN = "uvicorn"  # loggers whose messages are printed: uvicorn's own carry no request content
@@ -69,6 +69,16 @@ def safe_logging(level: str) -> None:
         logging.getLogger(name).setLevel(max(numeric, logging.WARNING))
 
 
+def _loopback_bind(host: str) -> bool:
+    """Binding `host` keeps the server on this machine: any loopback address, or `localhost`."""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def run(loaded: Loaded, *, host: str, port: int, uvicorn_run: Callable[..., Any] | None = None) -> None:
     """Logs the startup (the config file, or `defaults`), warns under `detection.ner: disabled` and on a
     host that isn't loopback (NFR-4), then serves until stopped."""
@@ -83,7 +93,7 @@ def run(loaded: Loaded, *, host: str, port: int, uvicorn_run: Callable[..., Any]
     telemetry.log.info("startup", config=source, ner=loaded.ner, profiles=len(loaded.profiles))
     if not loaded.ner:
         telemetry.log.warning("ner_disabled", ner=False)
-    if not (is_loopback(host) or host == "localhost"):
+    if not _loopback_bind(host):
         telemetry.log.warning("exposed_host", host_loopback=False)
     app = create_app(settings, loaded.profiles, ner=loaded.ner, telemetry=telemetry)
     try:

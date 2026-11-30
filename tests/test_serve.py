@@ -86,7 +86,10 @@ def test_defaults_logged_without_file(capsys: pytest.CaptureFixture[str]) -> Non
     assert startup["config"] == "defaults"
 
 
-@pytest.mark.parametrize(("host", "exposed"), [("0.0.0.0", True), ("::1", False), ("localhost", False)])  # noqa: S104
+@pytest.mark.parametrize(
+    ("host", "exposed"),
+    [("0.0.0.0", True), ("::1", False), ("localhost", False), ("127.0.0.2", False)],  # noqa: S104
+)
 def test_exposed_host_warned(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], host: str, exposed: bool
 ) -> None:

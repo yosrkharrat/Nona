@@ -196,8 +196,9 @@ class _Loader(yaml.SafeLoader):
                 continue
             key = (key_node.tag, key_node.value)  # as written: `1` and `true` are equal in Python, not here
             if key in seen:
-                # the key isn't quoted: a list written as a mapping by mistake makes its terms keys
-                raise ConfigError(f"duplicate key at line {key_node.start_mark.line + 1}")
+                # named only if it is one of the config's own: a list written as a mapping makes terms keys
+                shown = f" {key_node.value}" if key_node.value in _NAMED else ""
+                raise ConfigError(f"duplicate key{shown} at line {key_node.start_mark.line + 1}")
             seen.add(key)
         return super().construct_mapping(node, deep=deep)
 
@@ -264,6 +265,15 @@ def load_config(path: Path | None) -> NonaConfig:
         raise ConfigError(f"{path}: invalid config: " + "; ".join(problems)) from None
 
 
+def check_serving(config: NonaConfig) -> None:
+    """What only `nona serve` needs, checked before the model loads: the OTLP exporter when spans are sent
+    somewhere (`nona scan` and `Nona.from_config` send none)."""
+    if config.observability.otlp_endpoint is not None and not _has_otlp():
+        raise ConfigError(
+            "observability.otlp_endpoint is set but the OTLP exporter is missing: install the `otlp` extra"
+        )
+
+
 def _has_otlp() -> bool:
     """Whether the `otlp` extra is installed, without importing it."""
     try:
@@ -294,10 +304,6 @@ def build(config: NonaConfig, source: Path | None = None) -> Loaded:
         from nona.models import load_ner_model
 
         recognizers.append(NerRecognizer(load_ner_model(), threshold=detection.ner_threshold))
-    if config.observability.otlp_endpoint is not None and not _has_otlp():
-        raise ConfigError(
-            "observability.otlp_endpoint is set but the OTLP exporter is missing: install the `otlp` extra"
-        )
     cache = DetectionCache()
     profiles: dict[str, Nona] = {}
     for name in dict.fromkeys(["default", *config.policies]):

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from nona import Nona
-from nona.config import ConfigError, NonaConfig, build, load_config
+from nona.config import ConfigError, NonaConfig, build, check_serving, load_config
 from nona.core.types import EntityType
 from nona.models import ModelError
 from nona.proxy.settings import ProxySettings
@@ -71,7 +71,7 @@ def test_ner_other_values_are_errors(tmp_path: Path, value: str) -> None:
 
 
 def test_duplicate_key_rejected(tmp_path: Path) -> None:
-    with pytest.raises(ConfigError, match=r"duplicate key at line 3"):
+    with pytest.raises(ConfigError, match=r"duplicate key ner at line 3"):
         _load(tmp_path, "detection:\n  ner: required\n  ner: disabled\n")
 
 
@@ -311,7 +311,15 @@ def test_empty_section_is_the_defaults(tmp_path: Path, section: str) -> None:
 
 
 def test_otlp_endpoint_without_the_extra(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Only serving sends spans: building (scan, from_config) doesn't need the extra."""
     monkeypatch.setattr("nona.config._has_otlp", lambda: False)
-    text = DISABLED + "observability:\n  otlp_endpoint: http://localhost:4318\n"
+    config = _load(tmp_path, DISABLED + "observability:\n  otlp_endpoint: http://localhost:4318\n")
+    build(config)
     with pytest.raises(ConfigError, match=r"otlp"):
-        build(_load(tmp_path, text))
+        check_serving(config)
+
+
+def test_duplicate_unknown_key_not_named(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as caught:
+        _load(tmp_path, "detection:\n  denylist: {Ahmed: 1, Ahmed: 2}\n")
+    assert "Ahmed" not in str(caught.value)

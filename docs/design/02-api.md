@@ -37,6 +37,9 @@ client.chat.completions.create(model="gpt-4o-mini", messages=[...], stream=True)
 | `GET` | `/healthz` | `200` when the detector is ready (readiness). The model loads before the port opens, so a server that answers has it, or runs without it by config. The body says which: `{"status": "ready", "ner": true}`, or `"ner": false` under `detection.ner: disabled`. A detector error while serving fails that request (below), not readiness |
 | `GET` | `/metrics` | Prometheus metrics, PII-free (optional) |
 
+Paths are matched exactly: a trailing slash (`/v1/chat/completions/`) is a 404, not a redirect, so no answer shows
+a caller that isn't local whether the inspection API (§2) is on.
+
 ### What gets anonymized in a request
 
 | Field | Anonymized? | Note |
@@ -203,8 +206,8 @@ waits for the demo page (FR-18).
 
 `nona serve`, `nona scan` and `Nona.from_config` read only the file given with `--config` (or as the argument), and
 use the defaults below when none is given. A file in the working directory is never picked up on its own, so a stray
-`nona.yaml` can't turn the model off or change the upstream. A named file that doesn't exist is an error. The path of
-the file loaded is logged at startup.
+`nona.yaml` can't turn the model off or change the upstream. A named file that doesn't exist is an error. `nona serve`
+and `nona scan` print the path of the file loaded (or `defaults`) on stderr, and `nona serve` logs it at startup.
 
 Validation is strict (`nona.config`): an unknown key, a key repeated in one mapping, or a value of the wrong
 kind (`ner: off`, which YAML reads as `false`; `port: "8787"`) is a config error that names the key and never

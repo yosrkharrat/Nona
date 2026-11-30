@@ -186,13 +186,18 @@ def _bench(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     return 0
 
 
-def _load(path: Path | None) -> Loaded | int:
-    """The config made ready, or the exit code after saying why not: 2 for the config, 1 for the model."""
-    from nona.config import ConfigError, build, load_config
+def _load(path: Path | None, *, serving: bool = False) -> Loaded | int:
+    """The config made ready, or the exit code after saying why not: 2 for the config, 1 for the model. The
+    file loaded is named on stderr (02 §5), whatever `logging.level` says."""
+    from nona.config import ConfigError, build, check_serving, load_config
     from nona.models import ModelError
 
     try:
-        return build(load_config(path), path)
+        config = load_config(path)
+        if serving:
+            check_serving(config)  # before the model: a config error shouldn't wait for it
+        print(f"config: {path.resolve() if path is not None else 'defaults'}", file=sys.stderr)
+        return build(config, path)
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -209,7 +214,7 @@ def _serve(args: argparse.Namespace) -> int:
 
     from nona.serve import run
 
-    loaded = _load(args.config)
+    loaded = _load(args.config, serving=True)
     if isinstance(loaded, int):
         return loaded
     if args.upstream is not None:
@@ -221,8 +226,6 @@ def _serve(args: argparse.Namespace) -> int:
             "(dev leak rate 30.5% without it, 4.1% with it)",
             file=sys.stderr,
         )
-    # also on stderr as is: the JSON startup line follows `logging.level` (02 §5: the path is always logged)
-    print(f"config: {loaded.source.resolve() if loaded.source else 'defaults'}", file=sys.stderr)
     server = loaded.config.server
     run(loaded, host=server.host, port=args.port or server.port)
     return 0
