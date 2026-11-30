@@ -187,11 +187,17 @@ class Recognizer(Protocol):
 
 ```
 nona serve   [--config nona.yaml] [--port 8787] [--upstream https://api.openai.com/v1]
-nona scan    <file|->  [--config nona.yaml] [--format text|json|html]   # anonymize a file, print a diff
+nona scan    <file|->  [--config nona.yaml] [--format text|json]        # anonymize a file; json lists the entities
 nona bench   [--systems nona,presidio,llmguard] [--split dev] [--out results/]
 nona bench   --split test --published ...               # the frozen split: only for the published run
 nona models  pull   [--dir ~/.cache/nona/models]        # explicit, pinned, hash-checked download (NFR-3)
 ```
+
+`nona serve` and `nona scan` exit with code 2 on a config error and 1 when the model can't load (the message says
+whether to install the `ner` extra or run `nona models pull`); the port opens only after the model has loaded.
+`nona serve` runs uvicorn with its access log off, and prints stdlib log records without exception messages
+(`nona.serve`). `nona scan --format json` prints the `/v1/nona/anonymize` shape without `timing_ms`; an HTML view
+waits for the demo page (FR-18).
 
 ## 5. Configuration (`nona.yaml`)
 

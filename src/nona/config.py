@@ -39,7 +39,7 @@ from nona.proxy.settings import ProxySettings
 
 LANGUAGES = ("fr", "en", "ar", "aeb")  # aeb = Tunisian Arabic (ISO 639-3)
 PROFILE_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")  # a profile name arrives in a header (`X-Nona-Policy`)
-_URL = re.compile(r"https?://[^\s/]+(?:/\S*)?")
+URL = re.compile(r"https?://[^\s/]+(?:/\S*)?")
 _ENTITY_TYPES = frozenset(t.value for t in EntityType)
 _LATER = "not supported in this version"
 
@@ -55,7 +55,7 @@ class _Strict(BaseModel):
 
 
 def _url(value: str | None) -> str | None:
-    if value is not None and not _URL.fullmatch(value):
+    if value is not None and not URL.fullmatch(value):
         raise ValueError("must be an http:// or https:// URL")
     return value
 

@@ -14,8 +14,12 @@ import shlex
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from nona import __version__
+
+if TYPE_CHECKING:
+    from nona.config import Loaded
 
 # Frozen at the end of S4 (05 §1, #75): never used for tuning, run once for the release table (06 §1, NFR-11).
 # A guard against accidents, not against someone set on it: see `is_frozen`.
@@ -49,6 +53,20 @@ def is_frozen(dataset: Path) -> bool:
     return bool(digests) and hashlib.sha256(dataset.read_bytes()).hexdigest() in digests
 
 
+def _port(value: str) -> int:
+    if not value.isdigit() or not 1 <= int(value) <= 65535:
+        raise argparse.ArgumentTypeError("a port is 1 to 65535")
+    return int(value)
+
+
+def _upstream(value: str) -> str:
+    from nona.config import URL
+
+    if not URL.fullmatch(value):
+        raise argparse.ArgumentTypeError("must be an http:// or https:// URL")
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="nona",
@@ -69,6 +87,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     bench.add_argument("--data", type=Path, default=Path("bench/data"), help="dataset directory")
     bench.add_argument("--out", type=Path, default=Path("results"), help="output directory")
+
+    serve = commands.add_parser("serve", help="run the proxy (02 §1); loads the NER model first")
+    serve.add_argument(
+        "--config", type=Path, default=None, help="nona.yaml to read (default: none, defaults)"
+    )
+    serve.add_argument("--port", type=_port, default=None, help="port (default: server.port, 8787)")
+    serve.add_argument(
+        "--upstream", type=_upstream, default=None, help="upstream base URL (upstream.base_url)"
+    )
+
+    scan = commands.add_parser("scan", help="anonymize a file (or - for stdin) and print the result")
+    scan.add_argument("file", help="UTF-8 text file, or - for stdin")
+    scan.add_argument("--config", type=Path, default=None, help="nona.yaml to read (default: none, defaults)")
+    scan.add_argument("--format", choices=("text", "json"), default="text", help="output (default: text)")
 
     models = commands.add_parser("models", help="manage the NER model (needs the `ner` extra)")
     models_commands = models.add_subparsers(dest="models_command", metavar="<action>", required=True)
@@ -154,11 +186,85 @@ def _bench(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     return 0
 
 
+def _load(path: Path | None) -> Loaded | int:
+    """The config made ready, or the exit code after saying why not: 2 for the config, 1 for the model."""
+    from nona.config import ConfigError, build, load_config
+    from nona.models import ModelError
+
+    try:
+        return build(load_config(path), path)
+    except ConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except ModelError as exc:
+        print(
+            f"error: {exc}\n(or set `detection.ner: disabled` in the config to run without it)",
+            file=sys.stderr,
+        )
+        return 1
+
+
+def _serve(args: argparse.Namespace) -> int:
+    import dataclasses
+
+    from nona.serve import run
+
+    loaded = _load(args.config)
+    if isinstance(loaded, int):
+        return loaded
+    if args.upstream is not None:
+        settings = dataclasses.replace(loaded.settings, upstream_base_url=args.upstream)
+        loaded = dataclasses.replace(loaded, settings=settings)
+    if not loaded.ner:
+        print(
+            "warning: detection.ner is disabled: names are found without the model "
+            "(dev leak rate 30.5% without it, 4.1% with it)",
+            file=sys.stderr,
+        )
+    server = loaded.config.server
+    run(loaded, host=server.host, port=args.port or server.port)
+    return 0
+
+
+def _scan(args: argparse.Namespace) -> int:
+    import json
+
+    from nona.core.pipeline import DetectorError
+    from nona.proxy.inspect import entity_items
+
+    try:
+        raw = sys.stdin.buffer.read() if args.file == "-" else Path(args.file).read_bytes()
+        text = raw.decode("utf-8")
+    except OSError as exc:
+        print(f"error: can't read {args.file}: {exc.strerror or type(exc).__name__}", file=sys.stderr)
+        return 1
+    except UnicodeDecodeError:
+        print(f"error: {args.file} is not UTF-8 text", file=sys.stderr)
+        return 1
+    loaded = _load(args.config)
+    if isinstance(loaded, int):
+        return loaded
+    try:
+        result = loaded.profiles["default"].anonymize(text)
+    except DetectorError as exc:  # names the recognizer only, never the text
+        print(f"error: {exc}; nothing was printed", file=sys.stderr)
+        return 1
+    if args.format == "json":
+        print(json.dumps({"text": result.text, "entities": entity_items(result, text)}, ensure_ascii=False))
+    else:
+        sys.stdout.write(result.text)
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "bench":
         return _bench(parser, args)
+    if args.command == "serve":
+        return _serve(args)
+    if args.command == "scan":
+        return _scan(args)
     if args.command == "models":
         return _models_pull(args)
     parser.print_help()

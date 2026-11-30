@@ -184,6 +184,7 @@ _HEX32 = re.compile(r"[0-9a-f]{32}")
 _HEX16 = re.compile(r"[0-9a-f]{16}")
 _ISO = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z")
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+_CONFIG_SOURCE = re.compile(r"defaults|/[^\x00-\x1f]{0,1023}")
 _ENTITY_TYPES = frozenset(t.value for t in EntityType)
 
 
@@ -227,7 +228,7 @@ SPAN_ATTRIBUTES: dict[str, Check] = {
     "nona.dry_run": _boolean,
 }
 LOG_FIELDS: dict[str, Check] = {
-    "event": _one_of(frozenset({"request", "internal_error"})),
+    "event": _one_of(frozenset({"request", "internal_error", "startup", "ner_disabled", "exposed_host"})),
     "level": _one_of(frozenset({"debug", "info", "warning", "error", "critical"})),
     "timestamp": _matches(_ISO),
     "request_id": _matches(_HEX32),
@@ -244,6 +245,11 @@ LOG_FIELDS: dict[str, Check] = {
     "messages": _count,
     "entities": _entity_counts,
     "dry_run": _boolean,
+    # startup (`nona serve`): the config file loaded (an absolute path the operator chose) or `defaults`
+    "config": _matches(_CONFIG_SOURCE),
+    "ner": _boolean,
+    "profiles": _count,
+    "host_loopback": _boolean,
 }
 
 
