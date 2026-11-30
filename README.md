@@ -3,7 +3,7 @@
 **A local proxy that strips personal data before it reaches an LLM, and puts it back in the answer.**
 Built for messy, mixed-language text: French, English, Arabic, Tunisian Darija, Arabizi.
 
-> 🚧 **Status: early development.** The core library is in: structured PII, multi-turn entity linking and the benchmark (S0–S3, hardened in S3.1). NER and the proxy are next.
+> 🚧 **Status: early development.** The core library, names with GLiNER and the non-streaming OpenAI-compatible proxy are in (S0–S5), and the benchmark measures what leaves the proxy. Streaming is next.
 
 ```
 You type:        "3andi rendez-vous m3a Sami Trabelsi ghodwa, a3tih 22 123 456"
@@ -32,7 +32,7 @@ progress are in the [build plan](docs/design/06-build-plan.md).
 - [x] **S2**: structured detection (email, phone, IBAN, RIB, card, IP, CIN) and `anonymize()` / `restore()`
 - [x] **S3**: multi-turn entity linking ([ADR-0004](docs/adr/0004-causal-entity-linking.md), accepted), gazetteer and context rules, linking metrics, detection cache
 - [x] **S4**: names with GLiNER ([ADR-0008](docs/adr/0008-ner-model.md)), full dataset, frozen test split ([datasheet](bench/data/DATASHEET.md)); ORGANIZATION is detected but not measured yet: the dataset has none
-- [ ] **S5**: OpenAI-compatible proxy, instrumented from the start ([ADR-0005](docs/adr/0005-observability.md))
+- [x] **S5**: OpenAI-compatible proxy (`nona serve`, `nona.yaml`), instrumented from the start ([ADR-0005](docs/adr/0005-observability.md)); the benchmark now measures on the wire
 - [ ] **S6**: streaming restoration
 - [ ] **S7**: Presidio and LLM Guard baselines, utility loss, k6 load test
 - [ ] **S8**: signed release ([ADR-0007](docs/adr/0007-release-supply-chain.md)) → **v0.1**
@@ -51,9 +51,9 @@ uv run nona --version
 ```
 
 The NER model is heavy (torch): install the `ner` extra, then pull the pinned weights once. Loading never touches
-the network ([ADR-0008](docs/adr/0008-ner-model.md)). `nona serve`, `nona scan` and `Nona.from_config` (coming in S5) will
+the network ([ADR-0008](docs/adr/0008-ner-model.md)). `nona serve`, `nona scan` and `Nona.from_config`
 refuse to start without it unless `nona.yaml` sets `detection.ner: disabled` (ADR-0003). Without it, the benchmark runs every
-system but `nona-ner`, and code can still build `Nona(...)` from the recognizers it chooses.
+system but `nona-ner` and `nona-ner-lib`, and code can still build `Nona(...)` from the recognizers it chooses.
 
 ```bash
 uv sync --extra ner
@@ -62,10 +62,13 @@ uv run nona bench --systems nona,nona-ner --split dev
 uv run pytest -m model                               # tests against the real model
 ```
 
-Benchmark (all data synthetic, see [05](docs/design/05-dataset.md)):
+Benchmark (all data synthetic, see [05](docs/design/05-dataset.md)). `nona` and `nona-ner` are measured on the wire
+(FR-21): each request goes through the proxy app, in process, to a mock upstream that captures what it receives,
+and that capture is scored. `nona-lib` and `nona-ner-lib` call the same `Nona` directly; their numbers must match.
 
 ```bash
 uv run nona bench --systems identity --split dev     # table on stdout, JSON in results/
+uv run nona bench --systems nona,nona-lib --split dev   # through the proxy vs. the same Nona called directly
 uv run python -m nona.bench.dataset check bench/data/dev.jsonl bench/data/test.jsonl
 uv run python -m nona.bench.dataset stats bench/data/dev.jsonl    # size and language balance (05 §7)
 uv run python -m nona.bench.review bench/data/dev.jsonl --source llm   # each conversation with its labels
