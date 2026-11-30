@@ -14,7 +14,7 @@ from nona.core import Nona
 
 
 class NonaSystem:
-    def __init__(self, nona: Nona | None = None, *, name: str = "nona") -> None:
+    def __init__(self, nona: Nona | None = None, *, name: str = "nona-lib") -> None:
         self._nona = nona or Nona()
         self._name = name
 

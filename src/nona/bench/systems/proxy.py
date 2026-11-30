@@ -3,9 +3,10 @@
 That captured payload is what the benchmark scores, so a proxy that dropped, reordered or leaked a message
 would show in the numbers.
 
-The proxy runs in this process (Starlette's `TestClient`) and the upstream is an `httpx.MockTransport`: no
-port is opened and nothing leaves the machine. Each `payloads` call is one stateless Chat Completions request
-(ADR-0002), with a mapping of its own, exactly what `nona serve` does with the same history.
+The proxy runs in this process (`httpx.ASGITransport`, its lifespan included) and the upstream is an
+`httpx.MockTransport`: no port is opened and nothing leaves the machine. Each `payloads` call is one stateless
+Chat Completions request (ADR-0002), with a mapping of its own, exactly what `nona serve` does with the same
+history.
 """
 
 from __future__ import annotations
@@ -15,12 +16,12 @@ import logging
 from collections.abc import Callable, Sequence
 from typing import Any, Literal
 
+import anyio
 import httpx
 from fastapi import FastAPI
-from starlette.testclient import TestClient
 
 from nona.bench.dataset import Conversation
-from nona.config import NonaConfig, build
+from nona.config import Loaded, NonaConfig
 from nona.proxy.app import create_app
 from nona.proxy.telemetry import Telemetry
 
@@ -38,6 +39,11 @@ _COMPLETION: dict[str, Any] = {
 }
 
 
+class BenchError(RuntimeError):
+    """A conversation that can't be scored. The message names the conversation and the proxy's status and
+    error code, never its text."""
+
+
 def bench_config(ner: Literal["required", "disabled"]) -> NonaConfig:
     """A default `nona.yaml`, but for `detection.ner`, the detector deadline and an upstream URL that can't
     resolve (the mock transport answers anyway; nothing would reach a real provider by mistake)."""
@@ -52,12 +58,13 @@ def bench_config(ner: Literal["required", "disabled"]) -> NonaConfig:
 class ProxySystem:
     def __init__(
         self,
-        config: NonaConfig,
+        loaded: Loaded,
         *,
         name: str,
         on_upstream: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
-        loaded = build(config)
+        """`loaded` is `nona.config.build(config)`, as `nona serve` makes it. `on_upstream` sees each body
+        the upstream receives."""
         self._name = name
         self._captured: list[dict[str, Any]] = []
         self._on_upstream = on_upstream
@@ -81,36 +88,42 @@ class ProxySystem:
             self._on_upstream(body)
         return httpx.Response(200, json=_COMPLETION)
 
+    async def _post(self, body: dict[str, Any]) -> httpx.Response:
+        async with (
+            self._app.router.lifespan_context(self._app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=self._app),
+                base_url="http://nona.bench",
+                timeout=BENCH_DETECTOR_TIMEOUT_MS / 1000 + 60,  # the proxy's own deadline answers first
+            ) as client,
+        ):
+            return await client.post("/v1/chat/completions", json=body)
+
     def payloads(self, conversation: Conversation) -> Sequence[str]:
         turns = conversation.turns
-        request = {"model": "bench", "messages": [{"role": t.role, "content": t.text} for t in turns]}
+        where = f"conversation {conversation.id}"
         self._captured.clear()
-        with TestClient(self._app) as client:
-            reply = client.post("/v1/chat/completions", json=request)
+        reply = anyio.run(
+            self._post, {"model": "bench", "messages": [{"role": t.role, "content": t.text} for t in turns]}
+        )
         if reply.status_code != 200:
             # Status and Nona's error code only: the message could, in another version, quote the request.
             try:
                 code = reply.json()["error"]["code"]
             except (ValueError, KeyError, TypeError):
                 code = None
-            raise RuntimeError(
-                f"the proxy refused conversation {conversation.id}: {reply.status_code} {code}"
-            )
+            raise BenchError(f"the proxy refused {where}: {reply.status_code} {code}")
         if len(self._captured) != 1:
-            raise RuntimeError(f"conversation {conversation.id}: {len(self._captured)} upstream requests")
+            raise BenchError(f"{where}: {len(self._captured)} upstream requests")
         messages = self._captured[0].get("messages")
         if not isinstance(messages, list) or len(messages) != len(turns):
-            raise RuntimeError(f"conversation {conversation.id}: the upstream got another number of messages")
+            raise BenchError(f"{where}: the upstream got another number of messages")
         sent: list[str] = []
         for turn, message in zip(turns, messages, strict=True):
             if not isinstance(message, dict) or message.get("role") != turn.role:
-                raise RuntimeError(
-                    f"conversation {conversation.id}: the upstream got the messages out of order"
-                )
+                raise BenchError(f"{where}: the upstream got the messages out of order")
             content = message.get("content")
             if not isinstance(content, str):
-                raise RuntimeError(
-                    f"conversation {conversation.id}: a message reached the upstream without text"
-                )
+                raise BenchError(f"{where}: a message reached the upstream without text")
             sent.append(content)
         return sent

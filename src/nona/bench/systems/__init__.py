@@ -11,14 +11,15 @@ Every configuration lives in this package, so anyone can rerun it with `nona ben
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable, Mapping, Sequence
 from typing import Literal, Protocol
 
 from nona.bench.dataset import Conversation
 from nona.bench.systems.identity import IdentitySystem
 from nona.bench.systems.nona import NonaSystem
-from nona.bench.systems.proxy import ProxySystem, bench_config
-from nona.config import build
+from nona.bench.systems.proxy import BenchError, ProxySystem, bench_config
+from nona.config import Loaded, build
 
 
 class System(Protocol):
@@ -30,24 +31,31 @@ class System(Protocol):
         ...
 
 
+@functools.cache
+def _loaded(ner: Literal["required", "disabled"]) -> Loaded:
+    """One build per mode, shared by the on-the-wire system and its library control: the NER model is
+    loaded once, and both score the very same `Nona`."""
+    return build(bench_config(ner))
+
+
 def _nona() -> System:
     """Nona as `nona serve` runs it with `detection.ner: disabled`: through the proxy, scored on what the
     upstream receives (FR-21). Runs without the `ner` extra (#109)."""
-    return ProxySystem(bench_config("disabled"), name="nona")
+    return ProxySystem(_loaded("disabled"), name="nona")
 
 
 def _nona_ner() -> System:
     """The same with `detection.ner: required`: the NER model (ADR-0008). Needs the `ner` extra and
     `nona models pull`."""
-    return ProxySystem(bench_config("required"), name="nona-ner")
+    return ProxySystem(_loaded("required"), name="nona-ner")
 
 
 def _library(ner: Literal["required", "disabled"], name: str) -> Callable[[], System]:
-    """The same `Nona`, built from the same config, called as a library: the proxy taken out. `nona` and
-    `nona-lib` must give the same numbers (#115); a difference is the proxy's."""
+    """The same `Nona` called as a library: the proxy taken out. `nona` and `nona-lib` must give the same
+    numbers (#115); a difference is the proxy's."""
 
     def make() -> System:
-        return NonaSystem(build(bench_config(ner)).profiles["default"], name=name)
+        return NonaSystem(_loaded(ner).profiles["default"], name=name)
 
     return make
 
@@ -60,4 +68,4 @@ SYSTEMS: Mapping[str, Callable[[], System]] = {
     "nona-ner-lib": _library("required", "nona-ner-lib"),
 }
 
-__all__ = ["SYSTEMS", "IdentitySystem", "NonaSystem", "ProxySystem", "System", "bench_config"]
+__all__ = ["SYSTEMS", "BenchError", "IdentitySystem", "NonaSystem", "ProxySystem", "System", "bench_config"]
