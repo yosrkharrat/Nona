@@ -146,7 +146,8 @@ def _fresh(stop: BaseException) -> BaseException:
         return BaseExceptionGroup("stopped", [_fresh(member) for member in stop.exceptions])
     fresh: BaseException
     if isinstance(stop, SystemExit):
-        fresh = SystemExit(stop.code if isinstance(stop.code, int) else None)
+        code = stop.code
+        fresh = SystemExit(code if code is None or isinstance(code, int) else 1)  # a message exits with 1
     else:
         try:
             fresh = type(stop)()

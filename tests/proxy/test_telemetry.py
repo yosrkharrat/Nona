@@ -581,3 +581,12 @@ def test_fresh_stops_stay_anyio_cancellations() -> None:
     (member,) = rest.exceptions
     assert isinstance(member, asyncio.CancelledError)
     assert is_anyio_cancellation(member)
+
+
+@pytest.mark.parametrize(("code", "kept"), [("fatal", 1), (3, 3), (None, None)])
+def test_fresh_system_exit_keeps_failing(code: object, kept: object) -> None:
+    rest = stop_part(BaseExceptionGroup("g", [RuntimeError("x"), SystemExit(code)]))
+    assert isinstance(rest, BaseExceptionGroup)
+    (member,) = rest.exceptions
+    assert isinstance(member, SystemExit)
+    assert member.code == kept

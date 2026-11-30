@@ -20,14 +20,15 @@ profile, sharing the recognizers and one detection cache. A missing extra or unp
 
 from __future__ import annotations
 
+import importlib.util
 import re
 from collections.abc import Hashable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, get_origin
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from nona.core.cache import DetectionCache
 from nona.core.pipeline import Nona
@@ -52,6 +53,26 @@ class ConfigError(ValueError):
 
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _empty_sections(cls, data: Any) -> Any:
+        """A section, list or mapping left empty (`sessions:` with its lines commented out) is YAML's null:
+        the defaults. Not a scalar: `ner:` left empty stays an error."""
+        if not isinstance(data, dict):
+            return data
+        items: dict[Any, Any] = data  # pyright: ignore[reportUnknownVariableType]
+        return {k: v for k, v in items.items() if not (v is None and k in _containers(cls))}
+
+
+def _containers(model: type[BaseModel]) -> frozenset[str]:
+    """The fields of `model` holding a section, a list or a mapping."""
+    names: set[str] = set()
+    for name, info in model.model_fields.items():
+        kind = get_origin(info.annotation) or info.annotation
+        if kind in (list, dict) or (isinstance(kind, type) and issubclass(kind, BaseModel)):
+            names.add(name)
+    return frozenset(names)
 
 
 def _url(value: str | None) -> str | None:
@@ -169,16 +190,15 @@ class _Loader(yaml.SafeLoader):
     """`yaml.SafeLoader` that refuses a key repeated in one mapping."""
 
     def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Hashable, Any]:
-        seen: set[Hashable] = set()
+        seen: set[tuple[str, str]] = set()
         for key_node, _ in node.value:
-            if key_node.tag == "tag:yaml.org,2002:merge":
+            if key_node.tag == "tag:yaml.org,2002:merge" or not isinstance(key_node, yaml.ScalarNode):
                 continue
-            key = self.construct_object(key_node, deep=True)  # pyright: ignore[reportUnknownMemberType]
-            if isinstance(key, Hashable):
-                if key in seen:
-                    # the key isn't quoted: a list written as a mapping by mistake makes its terms keys
-                    raise ConfigError(f"duplicate key at line {key_node.start_mark.line + 1}")
-                seen.add(key)
+            key = (key_node.tag, key_node.value)  # as written: `1` and `true` are equal in Python, not here
+            if key in seen:
+                # the key isn't quoted: a list written as a mapping by mistake makes its terms keys
+                raise ConfigError(f"duplicate key at line {key_node.start_mark.line + 1}")
+            seen.add(key)
         return super().construct_mapping(node, deep=deep)
 
 
@@ -189,13 +209,27 @@ def _where(error: yaml.YAMLError) -> str:
     return type(error).__name__
 
 
-_KEY = re.compile(r"[a-z][a-z0-9_]{0,39}")  # what a config key looks like; anything else may be data
+def _field_names(model: type[BaseModel]) -> set[str]:
+    names = set(model.model_fields)
+    for info in model.model_fields.values():
+        if isinstance(info.annotation, type) and issubclass(info.annotation, BaseModel):
+            names |= _field_names(info.annotation)
+    return names
+
+
+# What an error may name: the config's own keys, entity types, and an index into one of its lists. Anything
+# else may be data: a list written without its dashes turns its terms (names, numbers) into keys.
+_NAMED = frozenset(_field_names(NonaConfig) | _ENTITY_TYPES | {"default", "[key]"})
+_LISTS = frozenset({"languages", "custom_recognizers", "allowlist", "denylist"})
 
 
 def _path(loc: tuple[int | str, ...]) -> str:
-    """An error's key path. A key that doesn't look like a config key is shown as `?`: a list written
-    without its dashes turns its terms (names) into keys."""
-    return ".".join(str(p) if isinstance(p, int) or _KEY.fullmatch(p) else "?" for p in loc) or "config"
+    """An error's key path, with `?` for each part it may not name."""
+    parts = [
+        str(p) if (p in _NAMED if isinstance(p, str) else i > 0 and loc[i - 1] in _LISTS) else "?"
+        for i, p in enumerate(loc)
+    ]
+    return ".".join(parts) or "config"
 
 
 def load_config(path: Path | None) -> NonaConfig:
@@ -230,6 +264,14 @@ def load_config(path: Path | None) -> NonaConfig:
         raise ConfigError(f"{path}: invalid config: " + "; ".join(problems)) from None
 
 
+def _has_otlp() -> bool:
+    """Whether the `otlp` extra is installed, without importing it."""
+    try:
+        return importlib.util.find_spec("opentelemetry.exporter.otlp.proto.http") is not None
+    except (ImportError, ValueError):
+        return False
+
+
 @dataclass(frozen=True)
 class Loaded:
     """A config made ready: one `Nona` per policy profile (`default` always), and what the proxy needs."""
@@ -252,6 +294,10 @@ def build(config: NonaConfig, source: Path | None = None) -> Loaded:
         from nona.models import load_ner_model
 
         recognizers.append(NerRecognizer(load_ner_model(), threshold=detection.ner_threshold))
+    if config.observability.otlp_endpoint is not None and not _has_otlp():
+        raise ConfigError(
+            "observability.otlp_endpoint is set but the OTLP exporter is missing: install the `otlp` extra"
+        )
     cache = DetectionCache()
     profiles: dict[str, Nona] = {}
     for name in dict.fromkeys(["default", *config.policies]):

@@ -78,9 +78,9 @@ def test_duplicate_key_rejected(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("text", "path"),
     [
-        ("detecton:\n  ner: disabled\n", "detecton"),
-        ("detection:\n  denylst: [x]\n", r"detection\.denylst"),
-        ("server:\n  prot: 1\n", r"server\.prot"),
+        ("detecton:\n  ner: disabled\n", r"\?: Extra inputs"),
+        ("detection:\n  denylst: [x]\n", r"detection\.\?: Extra inputs"),
+        ("server:\n  prot: 1\n", r"server\.\?: Extra inputs"),
     ],
 )
 def test_unknown_key_rejected(tmp_path: Path, text: str, path: str) -> None:
@@ -273,3 +273,45 @@ def test_keys_that_look_like_data_not_quoted(tmp_path: Path, text: str) -> None:
     with pytest.raises(ConfigError) as caught:
         _load(tmp_path, text)
     assert "Ahmed" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "detection:\n  denylist:\n  22123456:\n",
+        "detection:\n  denylist:\n  jasmin:\n",
+        "upstream:\n  sami: 1\n",
+    ],
+)
+def test_only_real_keys_are_named(tmp_path: Path, text: str) -> None:
+    with pytest.raises(ConfigError) as caught:
+        _load(tmp_path, text)
+    message = str(caught.value)
+    assert "22123456" not in message
+    assert "jasmin" not in message
+    assert "sami" not in message
+
+
+def test_list_index_is_named(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match=r"detection\.allowlist\.1"):
+        _load(tmp_path, "detection:\n  allowlist: [a, 3]\n")
+
+
+def test_equal_keys_of_other_kinds_are_not_duplicates(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as caught:
+        _load(tmp_path, "policies:\n  default: {PERSON: keep}\n  1: {}\n  true: {}\n")
+    assert "duplicate" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "section", ["detection:\n", "sessions:\n", "detection:\n  allowlist:\n", "policies:\n"]
+)
+def test_empty_section_is_the_defaults(tmp_path: Path, section: str) -> None:
+    assert _load(tmp_path, section) == NonaConfig()
+
+
+def test_otlp_endpoint_without_the_extra(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr("nona.config._has_otlp", lambda: False)
+    text = DISABLED + "observability:\n  otlp_endpoint: http://localhost:4318\n"
+    with pytest.raises(ConfigError, match=r"otlp"):
+        build(_load(tmp_path, text))

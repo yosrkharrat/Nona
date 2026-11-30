@@ -65,7 +65,7 @@ each restored once; and the equivalent
 
 | Header | Values | Default |
 |---|---|---|
-| `X-Nona-Policy` | name of a policy profile from config. Until profiles land (#114), any value but `default` → `400` | `default` |
+| `X-Nona-Policy` | name of a policy profile from `policies:` in the config (§5); an unknown name → `400` `unknown policy profile`, never echoed | `default` |
 | `X-Nona-Dry-Run` | `true` → `200` with the anonymized request body, exactly what *would* be sent upstream; sends nothing. Any value but `true`/`false` → `400` | `false` |
 | `X-Nona-Session` | random id, ≥ 128 bits → enables stateful mode (v0.2, ADR-0002, ADR-0006) | absent = stateless |
 
