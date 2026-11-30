@@ -189,6 +189,17 @@ def test_same_config_shares_a_cache_across_instances() -> None:
     assert shared.hits == 1
 
 
+def test_with_own_cache_reads_nothing_the_original_stored() -> None:
+    shared = DetectionCache()
+    original = Nona(cache=shared, denylist=["Projet Atlas"])
+    text = "Rappelle Sami Trabelsi pour Projet Atlas"
+    original.anonymize(text)
+    copy = original.with_own_cache()
+    assert copy.anonymize(text).text == original.anonymize(text).text  # same configuration
+    assert shared.hits == 1  # the original's second call; the copy missed its own empty cache
+    assert copy.with_own_cache() is not copy
+
+
 def test_settings_after_detection_still_apply_to_cached_spans() -> None:
     shared = DetectionCache()
     text = "Rappelle Sami Trabelsi"

@@ -11,7 +11,6 @@ Every configuration lives in this package, so anyone can rerun it with `nona ben
 
 from __future__ import annotations
 
-import functools
 from collections.abc import Callable, Mapping, Sequence
 from typing import Literal, Protocol
 
@@ -31,41 +30,57 @@ class System(Protocol):
         ...
 
 
-@functools.cache
-def _loaded(ner: Literal["required", "disabled"]) -> Loaded:
-    """One build per mode, shared by the on-the-wire system and its library control: the NER model is
-    loaded once, and both score the very same `Nona`."""
-    return build(bench_config(ner))
+class Builds:
+    """The configs built for one `nona bench` run, one per `detection.ner` mode, so the NER model is loaded
+    once however many systems use it, and released with the run."""
+
+    def __init__(self) -> None:
+        self._loaded: dict[str, Loaded] = {}
+
+    def loaded(self, ner: Literal["required", "disabled"]) -> Loaded:
+        if ner not in self._loaded:
+            self._loaded[ner] = build(bench_config(ner))
+        return self._loaded[ner]
 
 
-def _nona() -> System:
+def _nona(builds: Builds) -> System:
     """Nona as `nona serve` runs it with `detection.ner: disabled`: through the proxy, scored on what the
     upstream receives (FR-21). Runs without the `ner` extra (#109)."""
-    return ProxySystem(_loaded("disabled"), name="nona")
+    return ProxySystem(builds.loaded("disabled"), name="nona")
 
 
-def _nona_ner() -> System:
+def _nona_ner(builds: Builds) -> System:
     """The same with `detection.ner: required`: the NER model (ADR-0008). Needs the `ner` extra and
     `nona models pull`."""
-    return ProxySystem(_loaded("required"), name="nona-ner")
+    return ProxySystem(builds.loaded("required"), name="nona-ner")
 
 
-def _library(ner: Literal["required", "disabled"], name: str) -> Callable[[], System]:
+def _library(ner: Literal["required", "disabled"], name: str) -> Callable[[Builds], System]:
     """The same `Nona` called as a library: the proxy taken out. `nona` and `nona-lib` must give the same
-    numbers (#115); a difference is the proxy's."""
+    numbers (#115); a difference is the proxy's. It gets a detection cache of its own, so it never reads
+    back what the proxy run detected."""
 
-    def make() -> System:
-        return NonaSystem(_loaded(ner).profiles["default"], name=name)
+    def make(builds: Builds) -> System:
+        return NonaSystem(builds.loaded(ner).profiles["default"].with_own_cache(), name=name)
 
     return make
 
 
-SYSTEMS: Mapping[str, Callable[[], System]] = {
-    "identity": IdentitySystem,
+SYSTEMS: Mapping[str, Callable[[Builds], System]] = {
+    "identity": lambda _: IdentitySystem(),
     "nona": _nona,
     "nona-ner": _nona_ner,
     "nona-lib": _library("disabled", "nona-lib"),
     "nona-ner-lib": _library("required", "nona-ner-lib"),
 }
 
-__all__ = ["SYSTEMS", "BenchError", "IdentitySystem", "NonaSystem", "ProxySystem", "System", "bench_config"]
+__all__ = [
+    "SYSTEMS",
+    "BenchError",
+    "Builds",
+    "IdentitySystem",
+    "NonaSystem",
+    "ProxySystem",
+    "System",
+    "bench_config",
+]

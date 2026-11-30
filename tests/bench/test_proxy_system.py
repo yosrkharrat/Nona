@@ -13,7 +13,7 @@ import pytest
 
 from nona.bench.dataset import Conversation, Turn, load_jsonl
 from nona.bench.runner import run, summary
-from nona.bench.systems import SYSTEMS, BenchError, NonaSystem, ProxySystem, bench_config
+from nona.bench.systems import SYSTEMS, BenchError, Builds, NonaSystem, ProxySystem, bench_config
 from nona.cli import main
 from nona.config import NonaConfig, build
 from nona.core import Nona
@@ -82,7 +82,7 @@ def test_a_refused_request_stops_the_bench(monkeypatch: pytest.MonkeyPatch) -> N
         return original(self, texts)
 
     monkeypatch.setattr(Nona, "anonymize_messages", slow)
-    with pytest.raises(BenchError, match="504 nona_detector_timeout") as raised:
+    with pytest.raises(BenchError, match="with 504 nona_detector_timeout") as raised:
         system.payloads(_conversation(("user", "mail sami.trabelsi@example.tn")))
     assert "sami" not in str(raised.value)
 
@@ -91,11 +91,11 @@ def test_nona_bench_reports_a_refused_conversation_without_a_traceback(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     def refuse(self: ProxySystem, conversation: Conversation) -> Sequence[str]:
-        raise BenchError(f"the proxy refused conversation {conversation.id}: 504 nona_detector_timeout")
+        raise BenchError(f"the proxy answered conversation {conversation.id} with 504 nona_detector_timeout")
 
     monkeypatch.setattr(ProxySystem, "payloads", refuse)
     assert main(["bench", "--systems", "nona", "--split", "dev", "--out", str(tmp_path)]) == 1
-    assert "error: the proxy refused conversation dev-" in capsys.readouterr().err
+    assert "error: the proxy answered conversation dev-" in capsys.readouterr().err
     assert not list(tmp_path.iterdir())
 
 
@@ -103,14 +103,20 @@ def test_the_library_control_is_not_named_like_the_wire_system() -> None:
     assert NonaSystem().name == "nona-lib"
 
 
-def test_the_wire_system_and_its_control_share_one_build() -> None:
-    """The NER model is loaded once, and both systems score the very same `Nona`."""
-    lib = SYSTEMS["nona-lib"]()
+def test_one_run_builds_each_mode_once_and_the_control_has_its_own_cache() -> None:
+    """The NER model is loaded once per run; the control scores the same configuration but never reads back
+    the proxy run's detections."""
+    builds = Builds()
+    assert builds.loaded("disabled") is builds.loaded("disabled")
+    assert Builds().loaded("disabled") is not builds.loaded("disabled")  # nothing outlives the run
+    shared = builds.loaded("disabled").profiles["default"]
+    SYSTEMS["nona"](builds).payloads(_conversation(("user", "Rappelle Sami Trabelsi")))
+    lib = SYSTEMS["nona-lib"](builds)
     assert isinstance(lib, NonaSystem)
-    from nona.bench.systems import _loaded  # pyright: ignore[reportPrivateUsage]
-
-    assert _loaded("disabled") is _loaded("disabled")
-    assert lib._nona is _loaded("disabled").profiles["default"]  # pyright: ignore[reportPrivateUsage]
+    hits = shared._cache.hits  # pyright: ignore[reportPrivateUsage]
+    lib.payloads(_conversation(("user", "Rappelle Sami Trabelsi")))
+    assert shared._cache.hits == hits  # pyright: ignore[reportPrivateUsage]
+    assert lib._nona._cache.hits == 0  # pyright: ignore[reportPrivateUsage]
 
 
 def test_an_upstream_answer_is_not_needed_to_score() -> None:
@@ -120,10 +126,10 @@ def test_an_upstream_answer_is_not_needed_to_score() -> None:
 
 
 def test_the_registry_runs_nona_through_the_proxy() -> None:
-    nona = SYSTEMS["nona"]()
+    nona = SYSTEMS["nona"](Builds())
     assert isinstance(nona, ProxySystem)
     assert nona.name == "nona"
-    lib = SYSTEMS["nona-lib"]()
+    lib = SYSTEMS["nona-lib"](Builds())
     assert isinstance(lib, NonaSystem)
     assert lib.name == "nona-lib"
 
@@ -132,14 +138,15 @@ def test_dev_numbers_on_the_wire_match_the_library_path() -> None:
     """FR-21: the proxy adds nothing and loses nothing. Same `Nona` (built from the same config), one called
     directly, one through the proxy and a captured upstream: same summary, but for the system's name."""
     wire = summary(run(ProxySystem(LOADED, name="x"), "dev", DEV))
-    lib = summary(run(NonaSystem(LOADED.profiles["default"], name="x"), "dev", DEV))
+    lib = summary(run(NonaSystem(LOADED.profiles["default"].with_own_cache(), name="x"), "dev", DEV))
     assert wire == lib
 
 
 @pytest.mark.model
 def test_dev_numbers_on_the_wire_match_the_library_path_with_ner() -> None:
-    wire_system = SYSTEMS["nona-ner"]()
-    lib_system = SYSTEMS["nona-ner-lib"]()
+    builds = Builds()
+    wire_system = SYSTEMS["nona-ner"](builds)
+    lib_system = SYSTEMS["nona-ner-lib"](builds)
     wire = summary(run(wire_system, "dev", DEV))
     lib = summary(run(lib_system, "dev", DEV))
     wire.pop("system")

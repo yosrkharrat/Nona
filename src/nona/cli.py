@@ -142,7 +142,7 @@ def _models_pull(args: argparse.Namespace) -> int:
 def _bench(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     from nona.bench.dataset import DatasetError
     from nona.bench.runner import format_table, run, write_outputs
-    from nona.bench.systems import SYSTEMS, BenchError
+    from nona.bench.systems import SYSTEMS, BenchError, Builds
 
     names = [s.strip() for s in str(args.systems).split(",") if s.strip()]
     unknown = [n for n in names if n not in SYSTEMS]
@@ -169,9 +169,10 @@ def _bench(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         )
     from nona.models import ModelError
 
+    builds = Builds()  # one model load for nona-ner and nona-ner-lib
     for i, name in enumerate(names):
         try:
-            result = run(SYSTEMS[name](), args.split, dataset)
+            result = run(SYSTEMS[name](builds), args.split, dataset)
         except (BenchError, DatasetError, ModelError, OSError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1

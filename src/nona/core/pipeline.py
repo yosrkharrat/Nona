@@ -46,6 +46,7 @@ A partly masked text is never produced, so a caller can't forward it by mistake.
 
 from __future__ import annotations
 
+import copy
 import os
 import re
 from collections.abc import Iterable, Sequence
@@ -283,6 +284,13 @@ class Nona:
         self._denylist = tuple(denylist)
         self._cache = DetectionCache() if cache is None else cache
         self._fingerprint = fingerprint(self._recognizers)
+
+    def with_own_cache(self) -> Nona:
+        """The same configuration (the same recognizer objects, so a model is not loaded twice) with an
+        empty cache of its own: a control run that must not read back another run's detections."""
+        twin = copy.copy(self)
+        twin._cache = DetectionCache()
+        return twin
 
     def detect(self, text: str) -> list[Span]:
         """Resolved spans over `text`, before any policy is applied."""

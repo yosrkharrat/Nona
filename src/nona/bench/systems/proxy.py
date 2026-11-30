@@ -40,8 +40,9 @@ _COMPLETION: dict[str, Any] = {
 
 
 class BenchError(RuntimeError):
-    """A conversation that can't be scored. The message names the conversation and the proxy's status and
-    error code, never its text."""
+    """A conversation that can't be scored: the proxy refused it (fail closed) or failed (a 500 can be the
+    harness's own mock upstream), or the upstream got something else than the conversation. The message
+    names the conversation, the status and Nona's error code, never its text."""
 
 
 def bench_config(ner: Literal["required", "disabled"]) -> NonaConfig:
@@ -91,15 +92,14 @@ class ProxySystem:
     async def _post(self, body: dict[str, Any]) -> httpx.Response:
         async with (
             self._app.router.lifespan_context(self._app),
-            httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=self._app),
-                base_url="http://nona.bench",
-                timeout=BENCH_DETECTOR_TIMEOUT_MS / 1000 + 60,  # the proxy's own deadline answers first
+            httpx.AsyncClient(  # no client timeout: ASGITransport ignores it; the detector deadline holds
+                transport=httpx.ASGITransport(app=self._app), base_url="http://nona.bench"
             ) as client,
         ):
             return await client.post("/v1/chat/completions", json=body)
 
     def payloads(self, conversation: Conversation) -> Sequence[str]:
+        """Runs its own event loop: call it from synchronous code, not from inside a running loop."""
         turns = conversation.turns
         where = f"conversation {conversation.id}"
         self._captured.clear()
@@ -112,7 +112,7 @@ class ProxySystem:
                 code = reply.json()["error"]["code"]
             except (ValueError, KeyError, TypeError):
                 code = None
-            raise BenchError(f"the proxy refused {where}: {reply.status_code} {code}")
+            raise BenchError(f"the proxy answered {where} with {reply.status_code} {code}")
         if len(self._captured) != 1:
             raise BenchError(f"{where}: {len(self._captured)} upstream requests")
         messages = self._captured[0].get("messages")
