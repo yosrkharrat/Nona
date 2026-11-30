@@ -79,6 +79,10 @@ class DetectionCache:
         self.misses = 0
         self._next_sweep = clock() + ttl / 4
 
+    def empty_like(self) -> DetectionCache:
+        """A new, empty cache with the same size, TTL and clock."""
+        return DetectionCache(self._maxsize, self._ttl, self._clock)
+
     def __len__(self) -> int:
         return len(self._entries)
 

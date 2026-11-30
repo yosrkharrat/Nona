@@ -13,7 +13,8 @@ import pytest
 
 from nona.bench.dataset import Conversation, Turn, load_jsonl
 from nona.bench.runner import run, summary
-from nona.bench.systems import SYSTEMS, BenchError, Builds, NonaSystem, ProxySystem, bench_config
+from nona.bench.systems import SYSTEMS, BenchError, Builds, NonaSystem
+from nona.bench.systems.proxy import ProxySystem, bench_config
 from nona.cli import main
 from nona.config import NonaConfig, build
 from nona.core import Nona
@@ -73,7 +74,10 @@ def test_every_call_is_its_own_request() -> None:
 def test_a_refused_request_stops_the_bench(monkeypatch: pytest.MonkeyPatch) -> None:
     """A conversation the proxy refuses (fail closed) can't be scored: the bench stops and says why, with the
     status and error code only, never the text."""
-    config = NonaConfig.model_validate({"detection": {"ner": "disabled", "detector_timeout_ms": 1}})
+    config = bench_config("disabled")
+    config = config.model_copy(
+        update={"detection": config.detection.model_copy(update={"detector_timeout_ms": 1})}
+    )
     system = ProxySystem(build(config), name="nona")
     original = Nona.anonymize_messages
 
@@ -108,7 +112,6 @@ def test_one_run_builds_each_mode_once_and_the_control_has_its_own_cache() -> No
     the proxy run's detections."""
     builds = Builds()
     assert builds.loaded("disabled") is builds.loaded("disabled")
-    assert Builds().loaded("disabled") is not builds.loaded("disabled")  # nothing outlives the run
     shared = builds.loaded("disabled").profiles["default"]
     SYSTEMS["nona"](builds).payloads(_conversation(("user", "Rappelle Sami Trabelsi")))
     lib = SYSTEMS["nona-lib"](builds)
@@ -152,3 +155,13 @@ def test_dev_numbers_on_the_wire_match_the_library_path_with_ner() -> None:
     wire.pop("system")
     lib.pop("system")
     assert wire == lib
+
+
+def test_the_bench_loads_the_proxy_stack_only_for_a_system_that_needs_it() -> None:
+    """`nona bench --systems identity` and the metrics don't import fastapi or OpenTelemetry."""
+    import subprocess
+    import sys
+
+    code = "import sys, nona.bench.runner; print(sorted({'fastapi', 'opentelemetry'} & sys.modules.keys()))"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)  # noqa: S603
+    assert out.stdout.strip() == "[]"

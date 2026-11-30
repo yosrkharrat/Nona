@@ -101,7 +101,9 @@ def create_app(
     `X-Nona-Policy` picks one. `telemetry` defaults to one built from `settings` (ADR-0005), stopped with
     the app. One passed in (tests pass their own exporter) belongs to the caller, who stops it.
     `upstream_transport` replaces the network under the upstream client: the benchmark captures what the
-    upstream would receive with an in-process one (FR-21). Code only, never from the config."""
+    upstream would receive with an in-process one (FR-21). Code only, never from the config. The app's
+    client closes it at each shutdown: pass one that can be reopened (`httpx.MockTransport`) or one per
+    lifespan."""
     profiles: dict[str, Nona] = dict(nona) if isinstance(nona, Mapping) else {"default": nona}
     if "default" not in profiles:
         raise ValueError("the profiles need a `default` one")

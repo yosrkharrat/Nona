@@ -287,9 +287,10 @@ class Nona:
 
     def with_own_cache(self) -> Nona:
         """The same configuration (the same recognizer objects, so a model is not loaded twice) with an
-        empty cache of its own: a control run that must not read back another run's detections."""
+        empty cache of its own, sized like this one: a control run that must not read back another run's
+        detections."""
         twin = copy.copy(self)
-        twin._cache = DetectionCache()
+        twin._cache = self._cache.empty_like()
         return twin
 
     def detect(self, text: str) -> list[Span]:

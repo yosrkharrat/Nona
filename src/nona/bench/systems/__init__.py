@@ -12,13 +12,16 @@ Every configuration lives in this package, so anyone can rerun it with `nona ben
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from nona.bench.dataset import Conversation
 from nona.bench.systems.identity import IdentitySystem
 from nona.bench.systems.nona import NonaSystem
-from nona.bench.systems.proxy import BenchError, ProxySystem, bench_config
-from nona.config import Loaded, build
+
+if (
+    TYPE_CHECKING
+):  # the proxy and config stack (fastapi, OpenTelemetry…) loads only for a system that needs it
+    from nona.config import Loaded
 
 
 class System(Protocol):
@@ -30,6 +33,12 @@ class System(Protocol):
         ...
 
 
+class BenchError(RuntimeError):
+    """A conversation that can't be scored: the proxy refused it (fail closed) or failed (a 500 can be the
+    harness's own mock upstream), or the upstream got something else than the conversation. The message
+    names the conversation, the status and Nona's error code, never its text."""
+
+
 class Builds:
     """The configs built for one `nona bench` run, one per `detection.ner` mode, so the NER model is loaded
     once however many systems use it, and released with the run."""
@@ -39,6 +48,9 @@ class Builds:
 
     def loaded(self, ner: Literal["required", "disabled"]) -> Loaded:
         if ner not in self._loaded:
+            from nona.bench.systems.proxy import bench_config
+            from nona.config import build
+
             self._loaded[ner] = build(bench_config(ner))
         return self._loaded[ner]
 
@@ -46,12 +58,16 @@ class Builds:
 def _nona(builds: Builds) -> System:
     """Nona as `nona serve` runs it with `detection.ner: disabled`: through the proxy, scored on what the
     upstream receives (FR-21). Runs without the `ner` extra (#109)."""
+    from nona.bench.systems.proxy import ProxySystem
+
     return ProxySystem(builds.loaded("disabled"), name="nona")
 
 
 def _nona_ner(builds: Builds) -> System:
     """The same with `detection.ner: required`: the NER model (ADR-0008). Needs the `ner` extra and
     `nona models pull`."""
+    from nona.bench.systems.proxy import ProxySystem
+
     return ProxySystem(builds.loaded("required"), name="nona-ner")
 
 
@@ -80,7 +96,5 @@ __all__ = [
     "Builds",
     "IdentitySystem",
     "NonaSystem",
-    "ProxySystem",
     "System",
-    "bench_config",
 ]

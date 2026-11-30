@@ -21,6 +21,7 @@ import httpx
 from fastapi import FastAPI
 
 from nona.bench.dataset import Conversation
+from nona.bench.systems import BenchError
 from nona.config import Loaded, NonaConfig
 from nona.proxy.app import create_app
 from nona.proxy.telemetry import Telemetry
@@ -37,12 +38,6 @@ _COMPLETION: dict[str, Any] = {
     "model": "bench",
     "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
 }
-
-
-class BenchError(RuntimeError):
-    """A conversation that can't be scored: the proxy refused it (fail closed) or failed (a 500 can be the
-    harness's own mock upstream), or the upstream got something else than the conversation. The message
-    names the conversation, the status and Nona's error code, never its text."""
 
 
 def bench_config(ner: Literal["required", "disabled"]) -> NonaConfig:

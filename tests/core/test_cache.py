@@ -198,6 +198,10 @@ def test_with_own_cache_reads_nothing_the_original_stored() -> None:
     assert copy.anonymize(text).text == original.anonymize(text).text  # same configuration
     assert shared.hits == 1  # the original's second call; the copy missed its own empty cache
     assert copy.with_own_cache() is not copy
+    off = Nona(cache=DetectionCache(maxsize=0)).with_own_cache()
+    off.anonymize(text)
+    off.anonymize(text)
+    assert off._cache.hits == 0  # pyright: ignore[reportPrivateUsage]  # a disabled cache stays disabled
 
 
 def test_settings_after_detection_still_apply_to_cached_spans() -> None:
