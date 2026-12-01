@@ -738,20 +738,6 @@ def test_stderr_redirected_later_is_followed(tmp_path: Path) -> None:
     assert json.loads((tmp_path / "after.log").read_text())["status"] == 201
 
 
-def test_lifespan_shutdown_doesnt_wait_on_the_shared_thread_pool(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Abandoned detections can hold every slot of anyio's shared thread pool: shutting telemetry down at the
-    end of the lifespan doesn't queue for one."""
-    app = create_app(ProxySettings(upstream_base_url=UPSTREAM), Nona(), ner=False)  # its own telemetry
-    with TestClient(app):
-
-        def pool_full() -> object:
-            raise AssertionError("waited on the shared thread pool")
-
-        monkeypatch.setattr(
-            "anyio._backends._asyncio.AsyncIOBackend.current_default_thread_limiter", staticmethod(pool_full)
-        )
-
-
 def test_log_file_with_a_byte_order_mark_gets_it_once(tmp_path: Path) -> None:
     """A log file whose encoding writes a byte-order mark (utf-8-sig): one at the start, not one per line."""
     with (tmp_path / "nona.log").open("w", encoding="utf-8-sig") as log_file:
@@ -811,6 +797,21 @@ def test_log_file_keeps_its_newline(tmp_path: Path) -> None:
     assert (tmp_path / "nona.log").read_bytes().endswith(b"}\r\n")
 
 
+def test_lifespan_shutdown_error_is_raised_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Shutdown itself fails (an exporter's shutdown raising): its error comes out, once."""
+    calls: list[bool] = []
+
+    def failing(_self: Telemetry) -> None:
+        calls.append(True)
+        raise RuntimeError("exporter failed")
+
+    monkeypatch.setattr(Telemetry, "shutdown", failing)
+    app = create_app(ProxySettings(upstream_base_url=UPSTREAM), Nona(), ner=False)  # its own telemetry
+    with pytest.raises(RuntimeError, match="exporter failed"), TestClient(app):
+        pass
+    assert calls == [True]
+
+
 def test_cancelled_lifespan_still_shuts_telemetry_down(monkeypatch: pytest.MonkeyPatch) -> None:
     """The lifespan torn down by cancellation (a host stopping it hard): telemetry is still shut down, so
     the spans are flushed and the log lines get their drain."""
@@ -825,56 +826,6 @@ def test_cancelled_lifespan_still_shuts_telemetry_down(monkeypatch: pytest.Monke
 
     anyio.run(run)
     assert shut == [True]
-
-
-def test_lifespan_shuts_telemetry_down_even_without_a_thread(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No worker thread can be started at the end of the lifespan (the process at its thread limit): telemetry
-    is shut down right there, and nothing is raised in place of what was going on."""
-    shut: list[bool] = []
-    monkeypatch.setattr(Telemetry, "shutdown", lambda _self: shut.append(True))
-    app = create_app(ProxySettings(upstream_base_url=UPSTREAM), Nona(), ner=False)  # its own telemetry
-
-    async def no_thread(*_args: object, **_kwargs: object) -> None:
-        raise RuntimeError("can't start new thread")
-
-    with TestClient(app):
-        monkeypatch.setattr("anyio.to_thread.run_sync", no_thread)
-    assert shut == [True]
-
-
-def test_lifespan_shutdown_error_is_raised_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Shutdown itself fails (an exporter's shutdown raising): its error comes out, and it isn't mistaken for
-    a thread that couldn't start and run again on the loop."""
-    calls: list[bool] = []
-
-    def failing(_self: Telemetry) -> None:
-        calls.append(True)
-        raise RuntimeError("exporter failed")
-
-    monkeypatch.setattr(Telemetry, "shutdown", failing)
-    app = create_app(ProxySettings(upstream_base_url=UPSTREAM), Nona(), ner=False)  # its own telemetry
-    with pytest.raises(RuntimeError, match="exporter failed"), TestClient(app):
-        pass
-    assert calls == [True]
-
-
-def test_lifespan_shuts_telemetry_down_off_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Shutting telemetry down waits for the log lines (up to 2 s with a stalled reader): never on the event
-    loop, which other apps in the process may share."""
-    seen: list[str] = []
-
-    def shutdown(_self: Telemetry) -> None:
-        try:
-            asyncio.get_running_loop()
-            seen.append("on the loop")
-        except RuntimeError:
-            seen.append("off the loop")
-
-    monkeypatch.setattr(Telemetry, "shutdown", shutdown)
-    app = create_app(ProxySettings(upstream_base_url=UPSTREAM), Nona(), ner=False)  # its own telemetry
-    with TestClient(app):
-        pass
-    assert seen == ["off the loop"]
 
 
 def test_answer_goes_out_when_the_log_write_fails(upstream: respx.MockRouter) -> None:

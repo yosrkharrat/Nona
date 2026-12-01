@@ -9,8 +9,6 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
 
-import anyio
-import anyio.to_thread
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -91,27 +89,6 @@ class _CleanStops:
             raise rest from None
 
 
-async def _shut_down(telemetry: Telemetry) -> None:
-    """`telemetry.shutdown` waits for the log lines (up to 2 s with a stalled reader): in a thread of its
-    own, off the loop and not in the shared thread pool, whose slots abandoned detections may all hold. If no
-    thread can be started, here, rather than not at all. Its own error comes out as raised."""
-
-    def in_thread() -> BaseException | None:
-        try:
-            telemetry.shutdown()
-        except Exception as exc:  # handed back: a RuntimeError here isn't a thread that couldn't start
-            return exc
-        return None
-
-    try:
-        error = await anyio.to_thread.run_sync(in_thread, limiter=anyio.CapacityLimiter(1))
-    except RuntimeError:  # no thread can be started
-        telemetry.shutdown()
-        return
-    if error is not None:
-        raise error
-
-
 def create_app(
     settings: ProxySettings,
     nona: Nona | Mapping[str, Nona],
@@ -145,8 +122,9 @@ def create_app(
             if owned:
                 # It waits for the log lines: off the loop, and not in the shared thread pool, whose slots
                 # abandoned detections may all hold.
-                with anyio.CancelScope(shield=True):  # even when the lifespan is torn down by cancellation
-                    await _shut_down(telemetry)
+                # Synchronous, so no cancellation can skip it. On the loop it waits at most 2 s for the log
+                # lines, only with a stalled stderr reader, as the span exporter's own shutdown always did.
+                telemetry.shutdown()
 
     # No slash redirects: a 307 from `/v1/nona/anonymize/` would show a caller who isn't local that the
     # inspection route exists.
