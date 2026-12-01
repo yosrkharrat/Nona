@@ -120,8 +120,6 @@ def create_app(
                 yield
         finally:
             if owned:
-                # It waits for the log lines: off the loop, and not in the shared thread pool, whose slots
-                # abandoned detections may all hold.
                 # Synchronous, so no cancellation can skip it. On the loop it waits at most 2 s for the log
                 # lines, only with a stalled stderr reader, as the span exporter's own shutdown always did.
                 telemetry.shutdown()

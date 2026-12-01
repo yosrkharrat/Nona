@@ -59,12 +59,13 @@ NFR-3 says Nona sends nothing anywhere except to the configured upstream.
    shutdown, a broken pipe, a full disk) or when there is no stderr at all. stderr is written straight to its
    descriptor (a later redirection of fd 2, such as a log reopened after rotation, is followed), so on POSIX a
    writer stuck on a stalled reader can't hang or abort the process at exit; a non-blocking stderr that's full is
-   waited on, not dropped. Any other stream (a log file passed in) is written through itself; a caller that
-   closes it flushes first, or the lines still queued are dropped. A write that goes out in part before failing
-   (a full disk) leaves a fragment the next line is glued to. At shutdown, and again at exit, what's queued gets
-   up to 2 s to go out; with the reader still stalled, those lines are lost. Building the line still happens in
-   the request, so a bug there raises, except while a request is being stopped, where nothing may replace the
-   stop (#122). uvicorn's own messages (startup, and server errors, which Nona's handlers leave rare) still go to
+   waited on, not dropped. A partial line already written to stderr by someone else (no newline yet) may end up
+   after a Nona line. Any other stream (a log file passed in) is written through itself; a caller that closes it
+   flushes first, or the lines still queued are dropped. A write that goes out in part before failing (a full
+   disk) leaves a fragment the next line is glued to. At shutdown, and again at exit, what's queued gets up to 2
+   s to go out; with the reader still stalled, those lines are lost. Building the line still happens in the
+   request, so a bug there raises, except while a request is being stopped, where nothing may replace the stop
+   (#122). uvicorn's own messages (startup, and server errors, which Nona's handlers leave rare) still go to
    stderr directly, through the stdlib handler: they may come out ahead of Nona's queued lines, and a long one
    may interleave with a Nona line.
 4. **PII-free by construction:**

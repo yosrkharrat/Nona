@@ -14,9 +14,10 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import suppress
 from pathlib import Path
+from typing import TextIO
 
 import anyio
 import pytest
@@ -416,28 +417,17 @@ def test_shutdown_writes_what_is_queued_and_logging_goes_on() -> None:
     assert _dropped(telemetry) == 0.0
 
 
-class _Slow(io.StringIO):
-    """Every write takes 1.5 s: a reader that keeps up, slowly."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.entered = threading.Event()
-
-    def write(self, s: str) -> int:
-        self.entered.set()
-        time.sleep(1.5)
-        return super().write(s)
-
-
-def test_flush_gives_up_within_its_timeout() -> None:
-    """`flush` returns within `timeout`: here the line before its marker only goes out at 3 s, past the 2 s
-    it was given."""
-    stream = _Slow()
+def test_flush_gives_up_after_its_timeout() -> None:
+    """With the writer stuck on a line, `flush` returns False when its timeout is up; True once through."""
+    stream = _Gate()
     telemetry = Telemetry(log_stream=stream)
-    telemetry.log.info("request", status=200)
-    assert stream.entered.wait(5)  # the writer took it: done at 1.5 s
-    telemetry.log.info("request", status=201)  # done at 3 s
-    assert not telemetry.flush(timeout=2.0)
+    try:
+        telemetry.log.info("request", status=200)
+        assert stream.entered.wait(5)
+        telemetry.log.info("request", status=201)
+        assert not telemetry.flush(timeout=0.5)
+    finally:
+        stream.release.set()
     assert telemetry.flush()
 
 
@@ -760,11 +750,20 @@ def test_text_already_in_the_stream_comes_first(tmp_path: Path) -> None:
     assert (header, json.loads(line)["status"]) == ("# nona", 200)
 
 
-def test_block_buffered_stream_keeps_its_order() -> None:
-    """A stream that doesn't own its descriptor but buffers by blocks (stdout into a pipe): what the program
-    printed before still comes out first, so it's written through itself, not its descriptor."""
+def _block_buffered(fd: int) -> TextIO:
+    return open(fd, "w", closefd=False)  # stands for a piped sys.stdout
+
+
+def _text_buffered(fd: int) -> TextIO:
+    return io.TextIOWrapper(io.FileIO(fd, "w", closefd=False))  # buffers text, over a bare FileIO
+
+
+@pytest.mark.parametrize("make", [_block_buffered, _text_buffered])
+def test_buffered_stream_keeps_its_order(make: Callable[[int], TextIO]) -> None:
+    """A stream that doesn't own its descriptor but buffers (stdout into a pipe, or text held by the text
+    layer itself): what the program printed before still comes out first, so it's written through itself."""
     read_end, write_end = os.pipe()
-    stream = open(write_end, "w", closefd=False)  # noqa: SIM115 - stands for a piped sys.stdout
+    stream = make(write_end)
     try:
         stream.write("printed\n")  # still in its buffer
         telemetry = Telemetry(log_stream=stream)

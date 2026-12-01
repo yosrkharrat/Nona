@@ -484,7 +484,8 @@ def _stderr_descriptor(stream: TextIO) -> int | None:
     newline and compression."""
     if type(stream) is not io.TextIOWrapper or os.linesep != "\n":
         return None
-    if not (stream.line_buffering or type(stream.buffer) is io.FileIO):  # bytes may wait in it: they go first
+    # Line-buffered, or write-through over a bare FileIO: nothing but a partial line waits in it.
+    if not (stream.line_buffering or (stream.write_through and type(stream.buffer) is io.FileIO)):
         return None
     raw = getattr(stream.buffer, "raw", stream.buffer)  # unbuffered (`python -u`): the FileIO itself
     if type(raw) is not io.FileIO or raw.closefd:
