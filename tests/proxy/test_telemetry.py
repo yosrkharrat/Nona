@@ -496,6 +496,34 @@ def test_plain_stop_reraised_unchanged(error: BaseException) -> None:
     assert _dispatch_raising(Observed(), error) is error
 
 
+@pytest.mark.parametrize("error", [asyncio.CancelledError(), Stop()])
+def test_log_failing_at_shutdown_keeps_the_stop(error: BaseException) -> None:
+    """#122: stdout already closed when the server stops. Writing the log line fails, but the stop is still
+    what escapes, and the request stays a quiet cancel."""
+    o = Observed()
+    o.logs.close()  # writing the log line now raises `ValueError: I/O operation on closed file`
+    assert _dispatch_raising(o, error) is error
+    root = next(s for s in o.finished() if s.name == "nona.request")
+    assert root.status.status_code is StatusCode.UNSET
+    counted = o.telemetry.metrics.registry.get_sample_value(
+        "nona_requests_total", {"route": "/healthz", "outcome": "cancelled"}
+    )  # not through `/metrics`: that request would log to the closed stream too
+    assert counted == 1.0
+
+
+def test_annotate_failing_on_a_stop_keeps_the_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#122: whatever telemetry raises while a request is stopped, the stop is what escapes."""
+    o = Observed()
+
+    def broken(*_args: object) -> None:
+        raise RuntimeError("telemetry broke")
+
+    monkeypatch.setattr(o.telemetry, "annotate", broken)
+    stop = asyncio.CancelledError()
+    assert _dispatch_raising(o, stop) is stop
+    assert [line["outcome"] for line in o.lines()] == ["cancelled"]  # still counted and logged
+
+
 def _cancelled_while_handling(message: str) -> asyncio.CancelledError:
     """A cancellation raised inside an `except` block: its `__context__` is the error being handled."""
     try:
