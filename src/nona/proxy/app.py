@@ -7,7 +7,7 @@ import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 import httpx
 from fastapi import FastAPI, Request
@@ -220,8 +220,14 @@ def create_app(
                     error_type = record.failure or failure_name(exc)
                     record.error_code = "nona_internal_error"
                     span.set_status(Status(StatusCode.ERROR))  # what goes on may be only the stop
-                telemetry.annotate(span, {"nona.outcome": ended.value, "nona.error.code": record.error_code})
-                close(None, ended, context)
+                # The stop is what goes on, even if telemetry fails on the way (#122): at shutdown, writing
+                # the log line can raise once stderr has closed, and that error would replace the stop.
+                with suppress(Exception):
+                    telemetry.annotate(
+                        span, {"nona.outcome": ended.value, "nona.error.code": record.error_code}
+                    )
+                with suppress(Exception):
+                    close(None, ended, context)
                 rest = stop_part(exc)
                 if rest is exc:
                     raise

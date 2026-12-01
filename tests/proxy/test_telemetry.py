@@ -496,6 +496,58 @@ def test_plain_stop_reraised_unchanged(error: BaseException) -> None:
     assert _dispatch_raising(Observed(), error) is error
 
 
+@pytest.mark.parametrize("error", [asyncio.CancelledError(), Stop()])
+def test_log_failing_at_shutdown_keeps_the_stop(error: BaseException) -> None:
+    """#122: stderr already closed when the server stops. Writing the log line fails, but the stop is still
+    what escapes, and the request stays a quiet cancel."""
+    o = Observed()
+    o.logs.close()  # writing the log line now raises `ValueError: I/O operation on closed file`
+    assert _dispatch_raising(o, error) is error
+    root = next(s for s in o.finished() if s.name == "nona.request")
+    assert root.status.status_code is StatusCode.UNSET
+    counted = o.telemetry.metrics.registry.get_sample_value(
+        "nona_requests_total", {"route": "/healthz", "outcome": "cancelled"}
+    )  # not through `/metrics`: that request would log to the closed stream too
+    assert counted == 1.0
+
+
+def test_annotate_failing_on_a_stop_keeps_the_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#122: whatever telemetry raises while a request is stopped, the stop is what escapes."""
+    o = Observed()
+
+    def broken(*_args: object) -> None:
+        raise RuntimeError("telemetry broke")
+
+    monkeypatch.setattr(o.telemetry, "annotate", broken)
+    stop = asyncio.CancelledError()
+    assert _dispatch_raising(o, stop) is stop
+    assert [line["outcome"] for line in o.lines()] == ["cancelled"]  # still counted and logged
+
+
+def test_telemetry_failing_on_a_failed_group_reraises_only_the_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#122 on the #121 path: a group with a real failure, and telemetry failing too. Only the stop goes on,
+    with neither failure in what uvicorn would print."""
+    o = Observed()
+
+    def broken(*_args: object) -> None:
+        raise RuntimeError("telemetry broke")
+
+    monkeypatch.setattr(o.telemetry, "annotate", broken)
+    o.logs.close()
+    failure = RuntimeError("Ahmed Ben Salem")
+    escaped = _dispatch_raising(o, BaseExceptionGroup("task group", [failure, asyncio.CancelledError()]))
+    assert isinstance(escaped, BaseExceptionGroup)
+    assert not escaped.split(Exception)[0]  # no failing member left
+    printed = "".join(traceback.format_exception(escaped))
+    assert "telemetry broke" not in printed
+    assert "I/O operation" not in printed
+    assert "Ahmed" not in printed
+    counted = o.telemetry.metrics.registry.get_sample_value(
+        "nona_requests_total", {"route": "/healthz", "outcome": "internal_error"}
+    )
+    assert counted == 1.0
+
+
 def _cancelled_while_handling(message: str) -> asyncio.CancelledError:
     """A cancellation raised inside an `except` block: its `__context__` is the error being handled."""
     try:
