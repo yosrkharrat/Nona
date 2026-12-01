@@ -321,7 +321,7 @@ def test_no_stderr_drops_every_line(monkeypatch: pytest.MonkeyPatch) -> None:
 class _FailsOnce(io.StringIO):
     """Fails the second write, before any of it goes out (a broken pipe, EAGAIN, a full disk)."""
 
-    def __init__(self, error: Exception) -> None:
+    def __init__(self, error: BaseException) -> None:
         super().__init__()
         self.writes = 0
         self.error = error
@@ -333,8 +333,8 @@ class _FailsOnce(io.StringIO):
         return super().write(s)
 
 
-@pytest.mark.parametrize("error", [BrokenPipeError(), RuntimeError("a bug in the stream")])
-def test_writer_keeps_going_after_a_failed_write(error: Exception) -> None:
+@pytest.mark.parametrize("error", [BrokenPipeError(), RuntimeError("a bug in the stream"), SystemExit(1)])
+def test_writer_keeps_going_after_a_failed_write(error: BaseException) -> None:
     """#126/#128: a failed write drops that line only; the writer goes on with the next, and message and
     newline go out in one write (`print` writes them apart), so a failure can't glue two lines together."""
     stream = _FailsOnce(error)
@@ -824,6 +824,21 @@ def test_cancelled_lifespan_still_shuts_telemetry_down(monkeypatch: pytest.Monke
                 scope.cancel()
 
     anyio.run(run)
+    assert shut == [True]
+
+
+def test_lifespan_shuts_telemetry_down_even_without_a_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No worker thread can be started at the end of the lifespan (the process at its thread limit): telemetry
+    is shut down right there, and nothing is raised in place of what was going on."""
+    shut: list[bool] = []
+    monkeypatch.setattr(Telemetry, "shutdown", lambda _self: shut.append(True))
+    app = create_app(ProxySettings(upstream_base_url=UPSTREAM), Nona(), ner=False)  # its own telemetry
+
+    async def no_thread(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("can't start new thread")
+
+    with TestClient(app):
+        monkeypatch.setattr("anyio.to_thread.run_sync", no_thread)
     assert shut == [True]
 
 

@@ -573,7 +573,7 @@ class _Writer:
             sink, line, dropped = item
             try:
                 sink.write(f"{line}\n")
-            except Exception:  # whatever it is: see the docstring
+            except BaseException:  # whatever a stream raises, even SystemExit: see the docstring
                 dropped.inc()
             with self._lock:
                 self._pending -= 1
