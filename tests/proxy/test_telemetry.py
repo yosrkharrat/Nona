@@ -522,6 +522,67 @@ def test_closed_log_file_still_gets_its_lines_and_nothing_else_does(tmp_path: Pa
     assert _dropped(telemetry) == 0.0
 
 
+_NON_BLOCKING_STDERR = """
+import os
+import nona.proxy.telemetry as telemetry_module
+
+telemetry_module._LOG_DRAIN_S = 20
+os.set_blocking(2, False)  # as some supervisors leave it
+telemetry = telemetry_module.Telemetry()  # on sys.stderr
+for _ in range(3000):  # far more than the pipe holds before the parent starts reading
+    telemetry.log.info("request", status=200)
+telemetry.shutdown()
+"""
+
+
+@pytest.mark.parametrize("unbuffered", [False, True])  # True: `python -u`, PYTHONUNBUFFERED (Docker images)
+def test_full_non_blocking_stderr_loses_nothing(unbuffered: bool) -> None:
+    """stderr non-blocking and full until its reader catches up: every line arrives, buffered or not."""
+    env = (
+        {**os.environ, "PYTHONUNBUFFERED": "1"}
+        if unbuffered
+        else {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
+    )
+    command = [sys.executable, "-c", _NON_BLOCKING_STDERR]
+    with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env) as process:  # noqa: S603
+        time.sleep(1)  # the reader is late: the pipe fills
+        assert process.stderr is not None
+        out = process.stderr.read()
+        assert process.wait(timeout=30) == 0
+    assert len(out.splitlines()) == 3000
+
+
+_FORKED = """
+import io, os, sys, threading
+import nona.proxy.telemetry as telemetry_module
+
+class Stuck(io.StringIO):  # the parent's writer gets stuck on its first line
+    def write(self, s):
+        threading.Event().wait()
+
+parent = telemetry_module.Telemetry(log_stream=Stuck())
+parent.log.info("request", status=200)  # the writer is stuck on it
+parent.log.info("request", status=201)  # queued behind it
+pid = os.fork()
+if pid == 0:  # the child: its own writer, nothing of the parent's queue
+    child = telemetry_module.Telemetry(log_stream=sys.stdout)
+    child.log.info("request", status=202)
+    child.flush(5)
+    sys.stdout.flush()
+    os._exit(0)
+os.waitpid(pid, 0)
+os._exit(0)
+"""
+
+
+def test_forked_child_gets_a_writer_of_its_own() -> None:
+    """A process forked after logging (a pre-fork server): the child doesn't inherit the parent's queue or
+    lock, so its lines go out."""
+    command = [sys.executable, "-W", "ignore", "-c", _FORKED]
+    done = subprocess.run(command, capture_output=True, text=True, timeout=60)  # noqa: S603
+    assert [json.loads(line)["status"] for line in done.stdout.splitlines()] == [202]
+
+
 _STALLED_AT_EXIT = """
 import nona.proxy.telemetry as telemetry_module
 

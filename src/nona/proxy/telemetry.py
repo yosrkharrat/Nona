@@ -501,7 +501,8 @@ class _Sink:
                 return
             stream.flush()  # what's already in its buffer goes first
             fd = stream.fileno()
-            owned = getattr(stream.buffer.raw, "closefd", True)  # pyright: ignore[reportAttributeAccessIssue]
+            raw = getattr(stream.buffer, "raw", stream.buffer)  # unbuffered (`python -u`): the FileIO itself
+            owned = getattr(raw, "closefd", True)
             self.fd = os.dup(fd) if owned else fd
             self.owned = owned
         except (
@@ -533,8 +534,8 @@ class _Sink:
 
 
 class _Writer:
-    """The process's log writer: a queue and the thread that empties it, started on the first line. Not
-    reset across `os.fork` (`nona serve` doesn't fork): a child would inherit the queue and the lock."""
+    """The process's log writer: a queue and the thread that empties it, started on the first line. A
+    forked child gets a new one (`_after_fork`): the parent's queue and lock aren't its own."""
 
     def __init__(self) -> None:
         self._lines: queue.SimpleQueue[tuple[_Sink, str, Counter] | threading.Event] = queue.SimpleQueue()
@@ -588,6 +589,14 @@ class _Writer:
 
 
 _WRITER = _Writer()
+
+
+def _after_fork() -> None:
+    global _WRITER  # the child's writer replaces the parent's
+    _WRITER = _Writer()
+
+
+os.register_at_fork(after_in_child=_after_fork)
 
 
 @atexit.register
