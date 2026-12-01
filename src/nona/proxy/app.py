@@ -221,7 +221,7 @@ def create_app(
                     record.error_code = "nona_internal_error"
                     span.set_status(Status(StatusCode.ERROR))  # what goes on may be only the stop
                 # The stop is what goes on, even if telemetry fails on the way (#122): at shutdown, writing
-                # the log line can raise once stdout has closed, and that error would replace the stop.
+                # the log line can raise once stderr has closed, and that error would replace the stop.
                 with suppress(Exception):
                     telemetry.annotate(
                         span, {"nona.outcome": ended.value, "nona.error.code": record.error_code}
