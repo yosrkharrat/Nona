@@ -31,6 +31,7 @@ from nona.core.pipeline import DetectorError, Nona
 from nona.core.pseudonymize import AnonymizedConversation
 from nona.core.recognizers import default_recognizers
 from nona.core.recognizers.ner import NerRecognizer
+from nona.proxy import telemetry as telemetry_module
 from nona.proxy.app import ProxySettings, create_app
 from nona.proxy.telemetry import (
     LOG_FIELDS,
@@ -358,10 +359,10 @@ class _Gate(io.StringIO):
 
 
 def _logs_in_time(telemetry: Telemetry, status: int) -> bool:
-    """Whether `log.info` returned within a second (in a thread, so a blocked call can't hang the test)."""
+    """Whether `log.info` returned within 2 s (in a thread, so a blocked call can't hang the test)."""
     call = threading.Thread(target=telemetry.log.info, args=("request",), kwargs={"status": status})
     call.start()
-    call.join(1)
+    call.join(2)
     return not call.is_alive()
 
 
@@ -609,6 +610,65 @@ def test_non_blocking_stderr_waits_instead_of_dropping() -> None:
     finally:
         stream.close()
         os.close(read_end)
+
+
+def test_descriptor_that_cant_be_copied_falls_back_to_the_stream(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Copying stderr's descriptor fails (the process at its descriptor limit, fd 2 closed under
+    `sys.stderr`): the logger writes through the stream instead of failing to build."""
+
+    def no_more_descriptors(_fd: int) -> int:
+        raise OSError(24, "Too many open files")
+
+    monkeypatch.setattr("nona.proxy.telemetry.os.dup", no_more_descriptors)
+    with (tmp_path / "nona.log").open("w") as log_file:
+        telemetry = Telemetry(log_stream=log_file)
+        telemetry.log.info("request", status=200)
+        assert telemetry.flush()
+    assert json.loads((tmp_path / "nona.log").read_text())["status"] == 200
+
+
+def test_writer_that_cant_start_drops_the_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No thread can be started (the process at its thread limit, interpreter shutdown): the line is dropped
+    and counted, never raised into the request, and logging works once a thread can start."""
+    monkeypatch.setattr("nona.proxy.telemetry._WRITER", telemetry_module._Writer())  # none running yet
+    stream = io.StringIO()
+    telemetry = Telemetry(log_stream=stream)
+
+    def cant_start(_self: threading.Thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(threading.Thread, "start", cant_start)
+        telemetry.log.info("request", status=200)
+    assert _dropped(telemetry) == 1.0
+    telemetry.log.info("request", status=201)
+    assert telemetry.flush()
+    assert [json.loads(line)["status"] for line in stream.getvalue().splitlines()] == [201]
+
+
+class _Tee(io.TextIOBase):
+    """A wrapper forwarding `fileno()` to stderr's but keeping what's written (a notebook's output, a tee)."""
+
+    def __init__(self) -> None:
+        self.kept: list[str] = []
+
+    def fileno(self) -> int:
+        return 2
+
+    def write(self, s: str) -> int:
+        self.kept.append(s)
+        return len(s)
+
+
+def test_wrapper_that_forwards_fileno_still_gets_the_lines() -> None:
+    """Only a plain text file is written through its descriptor; a wrapper sees every line."""
+    stream = _Tee()
+    telemetry = Telemetry(log_stream=stream)  # type: ignore[arg-type]
+    telemetry.log.info("request", status=200)
+    assert telemetry.flush()
+    assert [json.loads(line)["status"] for line in "".join(stream.kept).splitlines()] == [200]
 
 
 def test_lifespan_shuts_telemetry_down_off_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:

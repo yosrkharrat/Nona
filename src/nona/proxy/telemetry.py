@@ -17,11 +17,11 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import io
 import logging
 import os
 import queue
 import re
-import select
 import sys
 import threading
 import time
@@ -480,19 +480,21 @@ class _Sink:
     """Where one logger's lines go. With a real file (stderr), a private copy of its descriptor (`os.dup`),
     written with `os.write`: closing the stream can't free the number for another file or socket to take
     under the writer, and a writer stuck on a stalled reader holds no lock of Python's, which at exit would
-    abort the process ("could not acquire lock for <stderr>... possibly due to daemon threads"). Otherwise (a
-    test's StringIO, a wrapper around stderr), the stream itself; a wrapper around stderr isn't safe from that
-    abort. Queued lines hold their sink, so its copy stays open until they're written."""
+    abort the process ("could not acquire lock for <stderr>... possibly due to daemon threads"). Only for a
+    plain text file: anything else (a test's StringIO, a wrapper around stderr such as a notebook's output or
+    a tee, a descriptor that can't be copied) is written through the stream, and a wrapper around stderr isn't
+    safe from that abort. Queued lines hold their sink, so its copy stays open until they're written."""
 
     def __init__(self, stream: TextIO) -> None:
         self.stream = stream
         self.fd: int | None = None
-        try:
-            fd = stream.fileno()
-        except (OSError, ValueError, AttributeError):  # io.UnsupportedOperation is both of the first two
+        if type(stream) is not io.TextIOWrapper:  # a wrapper (a notebook's output, a tee) must see every line
             return
-        self.encoding = getattr(stream, "encoding", None) or "utf-8"
-        self.fd = os.dup(fd)
+        try:
+            self.fd = os.dup(stream.fileno())
+        except (OSError, ValueError):  # at the descriptor limit, fd 2 closed under it: through the stream
+            return
+        self.encoding = stream.encoding
         # On garbage collection only: at exit, the drain may still write through it.
         weakref.finalize(self, os.close, self.fd).atexit = False
 
@@ -508,7 +510,7 @@ class _Sink:
             try:
                 data = data[os.write(self.fd, data) :]
             except BlockingIOError:  # a non-blocking stderr, full: this thread can wait for room
-                select.select([], [self.fd], [], 1.0)
+                time.sleep(0.01)
 
 
 class _Writer:
@@ -525,10 +527,15 @@ class _Writer:
             if self._pending >= _LOG_QUEUE_LINES:
                 dropped.inc()
                 return
-            self._pending += 1
             if self._thread is None or not self._thread.is_alive():
-                self._thread = threading.Thread(target=self._run, name="nona-log-writer", daemon=True)
-                self._thread.start()
+                thread = threading.Thread(target=self._run, name="nona-log-writer", daemon=True)
+                try:
+                    thread.start()
+                except RuntimeError:  # at the thread limit, or the interpreter shutting down
+                    dropped.inc()
+                    return
+                self._thread = thread
+            self._pending += 1
         self._lines.put((sink, line, dropped))
 
     def flush(self, timeout: float) -> bool:
