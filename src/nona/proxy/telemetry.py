@@ -16,7 +16,11 @@ in a registry of their own, read through `GET /metrics`.
 from __future__ import annotations
 
 import asyncio
+import atexit
+import io
 import logging
+import os
+import queue
 import re
 import sys
 import threading
@@ -333,7 +337,7 @@ class Metrics:
         )  # fmt: skip
         self.log_dropped = Counter(
             "nona_log_lines_dropped",
-            "Log lines dropped because the log stream failed.",
+            "Log lines dropped: too many waiting, the write failed, or no log stream.",
             registry=self.registry,
         )
 
@@ -464,46 +468,160 @@ def _tracer_provider(settings: ProxySettings) -> trace.TracerProvider:
     return provider
 
 
-_LOG_LOCK = threading.Lock()  # one for every log line: they all go to stderr, so two apps' lines can't mix
+# Log lines go out through ONE writer thread for the whole process (#128): a request only hands its line
+# over, so a reader of stderr that stalls never blocks it, and every app's lines keep the order they were
+# logged in.
+_LOG_QUEUE_LINES = 10_000  # lines not yet written (the one being written included); past that, dropped
+_LOG_DRAIN_S = 2.0  # at shutdown, and again at exit, how long what's queued may take to go out
 
 
-def _gone(stream: TextIO) -> bool:
-    """A `ValueError` from a closed stream means it's gone; from an open one, it's a bug. A stream that can't
-    say (a detached TextIOWrapper raises `ValueError` again) is gone; one without `closed` is open."""
+def _stderr_descriptor(stream: TextIO) -> int | None:
+    """The descriptor to write `stream` through, if it's stderr-like, on POSIX: a plain text stream over a
+    real file that doesn't own its descriptor (`closefd=False`) and holds no more than a partial line
+    (line-buffered or write-through), as `sys.stderr` always is, with ASCII written as is (no byte-order
+    mark). Anything else (a log file, a gzip file, a socket, a block-buffered stdout, a wrapper such as a
+    notebook's output or a tee, a StringIO) is written through itself, keeping its own buffer, encoder,
+    newline and compression."""
+    if type(stream) is not io.TextIOWrapper or os.linesep != "\n":
+        return None
+    # Line-buffered, or write-through over a bare FileIO: nothing but a partial line waits in it.
+    if not (stream.line_buffering or (stream.write_through and type(stream.buffer) is io.FileIO)):
+        return None
+    raw = getattr(stream.buffer, "raw", stream.buffer)  # unbuffered (`python -u`): the FileIO itself
+    if type(raw) is not io.FileIO or raw.closefd:
+        return None
     try:
-        return bool(getattr(stream, "closed", False))
-    except ValueError:
-        return True
+        if "x".encode(stream.encoding) != b"x":  # a byte-order mark (utf-16, utf-8-sig)
+            return None
+        return stream.fileno()
+    except (OSError, ValueError, LookupError):
+        return None
+
+
+class _Sink:
+    """Where one logger's lines go. stderr is written with `os.write` on its live descriptor: a writer stuck
+    on a stalled reader then holds no lock of Python's, which at exit would abort the process ("could not
+    acquire lock for <stderr>... possibly due to daemon threads"); a full non-blocking stderr is waited on; a
+    later redirection of fd 2 (a log reopened after rotation) is followed. Any other stream is written through
+    itself; a wrapper around stderr, or stderr on Windows, isn't safe from that abort. A write that goes out
+    in part before failing (a full disk) leaves a fragment the next line is glued to."""
+
+    def __init__(self, stream: TextIO) -> None:
+        self.stream = stream
+        self.fd = _stderr_descriptor(stream)
+
+    def write(self, line: str) -> None:
+        # Closed, stderr's descriptor may by now be another file's, or a socket's (the stream path raises).
+        if getattr(self.stream, "closed", False):
+            raise ValueError("I/O operation on closed file")
+        if self.fd is None:
+            self.stream.write(line)
+            self.stream.flush()
+            return
+        data = memoryview(line.encode(self.stream.encoding, "backslashreplace"))
+        while data:
+            try:
+                data = data[os.write(self.fd, data) :]
+            except BlockingIOError:  # a non-blocking stderr, full: this thread can wait for room
+                time.sleep(0.01)
+
+
+class _Writer:
+    """The process's log writer: a queue and the thread that empties it, started on the first line. A
+    forked child gets a new one (`_after_fork`): the parent's queue and lock aren't its own."""
+
+    def __init__(self) -> None:
+        self._lines: queue.SimpleQueue[tuple[_Sink, str, Counter] | threading.Event] = queue.SimpleQueue()
+        self._lock = threading.Lock()
+        self._pending = 0
+        self._thread: threading.Thread | None = None
+
+    def put(self, sink: _Sink, line: str, dropped: Counter) -> None:
+        with self._lock:
+            if self._pending >= _LOG_QUEUE_LINES:
+                dropped.inc()
+                return
+            if self._thread is None or not self._thread.is_alive():
+                # Recorded before it starts: nothing raised in between (Ctrl+C) can leave a second writer.
+                previous, self._thread = (
+                    self._thread,
+                    threading.Thread(target=self._run, name="nona-log-writer", daemon=True),
+                )
+                try:
+                    self._thread.start()
+                except RuntimeError:  # at the thread limit, or the interpreter shutting down
+                    self._thread = previous
+                    dropped.inc()
+                    return
+            # Under the lock, lines and `flush` markers keep their order; counted once queued.
+            self._lines.put((sink, line, dropped))
+            self._pending += 1
+
+    def flush(self, timeout: float) -> bool:
+        """Waits until every line handed over so far went out (or was dropped); False after `timeout`."""
+        with self._lock:
+            if self._thread is None or not self._thread.is_alive():
+                return True
+            done = threading.Event()
+            self._lines.put(done)
+        return done.wait(timeout)
+
+    def _run(self) -> None:
+        """One line at a time, in order. A line that fails to go out is dropped and counted, whatever the
+        error: nothing may stop the thread, or every later line would pile up unwritten."""
+        while True:
+            item = self._lines.get()
+            if isinstance(item, threading.Event):  # `flush`: everything before it went out
+                item.set()
+                continue
+            sink, line, dropped = item
+            try:
+                sink.write(f"{line}\n")
+            except BaseException:  # whatever a stream raises, even SystemExit: see the docstring
+                dropped.inc()
+            with self._lock:
+                self._pending -= 1
+            del item, sink  # nothing held while waiting: a sink whose logger is gone can close its copy
+
+
+_WRITER = _Writer()
+
+
+def _after_fork() -> None:
+    global _WRITER  # the child's writer replaces the parent's
+    _WRITER = _Writer()
+
+
+if hasattr(os, "register_at_fork"):  # POSIX only
+    os.register_at_fork(after_in_child=_after_fork)
+
+
+@atexit.register
+def _drain_at_exit() -> None:
+    """A process ending without `Telemetry.shutdown` (the bench, a script), or with loggers already gone,
+    still writes what's queued; a stalled reader gets `_LOG_DRAIN_S`, then those lines are lost."""
+    _WRITER.flush(_LOG_DRAIN_S)
 
 
 class _LineLogger:
-    """structlog's logger: one JSON line per call, message and newline in one write (`print` writes them
-    apart, and a failure between the two would glue the next line onto this one). Best effort (#126): if
-    the stream fails (`OSError`: a broken pipe, a closed descriptor, a full disk; `ValueError` from a closed
-    stream: stderr closed at shutdown) or there is none (started with stderr closed: `sys.stderr` is None),
-    the line is dropped and counted. A failed flush may still let the line out later, so the count can
-    overstate; a write that goes out in part before failing leaves a fragment the next line is glued to.
-    Any other error is a bug and raises."""
+    """structlog's logger: hands each rendered JSON line to the process's writer (#128). Best effort (#126): a
+    line is dropped and counted when too many are waiting, when writing it fails (a broken pipe, a closed
+    stream, a full disk...), or when there is no stream (started with stderr closed: `sys.stderr` is None).
+    Each line goes out in one write, or one `os.write` loop. Building the line (the processors) runs in the
+    caller: a bug there raises."""
 
     def __init__(self, stream: TextIO | None, dropped: Counter) -> None:
-        self._stream = stream
         self._dropped = dropped
+        self._sink = _Sink(stream) if stream is not None else None
 
     def msg(self, message: str) -> None:
-        stream = self._stream
-        if stream is None:
+        if self._sink is None:
             self._dropped.inc()
             return
-        with _LOG_LOCK:
-            try:
-                stream.write(message + "\n")
-                stream.flush()
-            except ValueError:
-                if not _gone(stream):
-                    raise
-                self._dropped.inc()
-            except OSError:
-                self._dropped.inc()
+        _WRITER.put(self._sink, message, self._dropped)
+
+    def flush(self, timeout: float) -> bool:
+        return _WRITER.flush(timeout)
 
     # Every name a bound logger may call, whatever the level.
     log = debug = info = warn = warning = msg
@@ -523,8 +641,11 @@ class Telemetry:
         self._provider = tracer_provider if tracer_provider is not None else trace.NoOpTracerProvider()
         self.tracer = self._provider.get_tracer("nona")
         self.metrics = Metrics()
+        self._lines = _LineLogger(
+            log_stream if log_stream is not None else sys.stderr, self.metrics.log_dropped
+        )
         self.log: structlog.typing.FilteringBoundLogger = structlog.wrap_logger(
-            _LineLogger(log_stream if log_stream is not None else sys.stderr, self.metrics.log_dropped),
+            self._lines,
             wrapper_class=structlog.make_filtering_bound_logger(log_level),
             processors=[
                 structlog.processors.add_log_level,
@@ -539,8 +660,16 @@ class Telemetry:
         level = logging.getLevelNamesMapping()[settings.log_level.upper()]
         return cls(tracer_provider=_tracer_provider(settings), log_level=level)
 
+    def flush(self, timeout: float = 5.0) -> bool:
+        """Waits until every log line so far went out (or was dropped); False if that took over `timeout`."""
+        return self._lines.flush(timeout)
+
     def shutdown(self) -> None:
-        """Flush and stop the span exporter, if any."""
+        """Writes out the queued log lines (a stalled reader gets `_LOG_DRAIN_S`, then they're left), then
+        flushes and stops the span exporter, if any. Logging goes on after it: an app shuts its telemetry down
+        at the end of each lifespan, and a lifespan may start again. Spans don't: a tracer provider shut down
+        exports nothing more."""
+        self._lines.flush(_LOG_DRAIN_S)
         shutdown = getattr(self._provider, "shutdown", None)
         if callable(shutdown):
             shutdown()

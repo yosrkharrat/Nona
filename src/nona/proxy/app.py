@@ -120,6 +120,8 @@ def create_app(
                 yield
         finally:
             if owned:
+                # Synchronous, so no cancellation can skip it. On the loop it waits at most 2 s for the log
+                # lines, only with a stalled stderr reader, as the span exporter's own shutdown always did.
                 telemetry.shutdown()
 
     # No slash redirects: a 307 from `/v1/nona/anonymize/` would show a caller who isn't local that the

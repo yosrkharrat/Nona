@@ -51,11 +51,26 @@ NFR-3 says Nona sends nothing anywhere except to the configured upstream.
    - `nona_stream_ttft_overhead_seconds` (histogram, S6), `nona_detection_cache_requests_total{result}`,
      `nona_log_lines_dropped_total` (see 3)
 3. **Logs: structlog JSON** with the deny-by-default field allowlist from deep dive G. Each line carries `trace_id` so logs and traces line up.
-   Writing a line is best effort: if the stream fails or is missing (stderr closed at shutdown or at start, a
-   broken pipe, a full disk), the line is dropped and counted in `nona_log_lines_dropped_total` (roughly: a line
-   whose flush failed may still go out later). A failing or missing log stream never fails or changes the
-   request that writes it; any other error from the log pipeline is a bug and raises, except while a request is
-   being stopped, where nothing may replace the stop (#122).
+   Writing a line is best effort. A request only hands its rendered line to one writer thread for the whole
+   process (#128), so a reader of stderr that stalls never blocks requests, and every app's lines keep the order
+   they were logged in. The apps in a process share that writer: a stream that stalls holds back the others'
+   lines too (in practice they all write to stderr). A line is dropped and counted in
+   `nona_log_lines_dropped_total` when 10 000 lines are already waiting, when writing it fails (stderr closed at
+   shutdown, a broken pipe, a full disk) or when there is no stderr at all (roughly: on a stream with a buffer of
+   its own, a line whose flush failed may still go out later). stderr is written straight to its descriptor (a
+   later redirection of fd 2, such as a log reopened after rotation, is followed), so on POSIX a writer stuck on
+   a stalled reader can't hang or abort the process at exit; a non-blocking stderr that's full is waited on, not
+   dropped. A partial line already written to stderr by someone else (no newline yet) may end up after a Nona
+   line. Any other stream (a log file handed to `Telemetry` in code, stderr wrapped or on Windows) is written
+   through itself, from the writer thread, so nothing else should write to it; a caller that closes it flushes
+   first, or the lines still queued are dropped. A write that goes out in part before failing (a full disk)
+   leaves a fragment the next line is glued to. A process forked after logging gets a writer of its own, but
+   forking while the writer holds a stream's lock can hang the child; `nona serve` doesn't fork. At shutdown, and
+   again at exit, what's queued gets up to 2 s to go out; with the reader still stalled, those lines are lost.
+   Building the line still happens in the request, so a bug there raises, except while a request is being
+   stopped, where nothing may replace the stop (#122). uvicorn's own messages (startup, and server errors, which
+   Nona's handlers leave rare) still go to stderr directly, through the stdlib handler: they may come out ahead
+   of Nona's queued lines, and a long one may interleave with a Nona line.
 4. **PII-free by construction:**
    - Every span attribute, metric label and log field comes from a typed allowlist (enums and numbers). The telemetry API does not accept free-form strings.
    - Never recorded: text, entity values, hashes of text, URLs with query strings, headers, the upstream API key, or a raw session id.

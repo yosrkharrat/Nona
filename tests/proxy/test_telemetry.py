@@ -4,14 +4,22 @@ response. The FR-19 leak test is in `test_fr19.py`."""
 from __future__ import annotations
 
 import asyncio
+import gzip
 import io
 import json
 import logging
+import os
+import subprocess
 import sys
 import threading
+import time
 import traceback
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import suppress
+from pathlib import Path
+from typing import TextIO
 
+import anyio
 import pytest
 import respx
 from fastapi import Request, Response
@@ -26,6 +34,7 @@ from nona.core.pipeline import DetectorError, Nona
 from nona.core.pseudonymize import AnonymizedConversation
 from nona.core.recognizers import default_recognizers
 from nona.core.recognizers.ner import NerRecognizer
+from nona.proxy import telemetry as telemetry_module
 from nona.proxy.app import ProxySettings, create_app
 from nona.proxy.telemetry import (
     LOG_FIELDS,
@@ -59,6 +68,7 @@ class Observed:
         return self.spans.get_finished_spans()
 
     def lines(self) -> list[dict[str, object]]:
+        assert self.telemetry.flush()
         return [json.loads(line) for line in self.logs.getvalue().splitlines()]
 
     def scrape(self) -> str:
@@ -157,6 +167,7 @@ def test_failed_span_has_no_message(upstream: respx.MockRouter) -> None:
     (line,) = o.lines()
     assert line["event"] == "internal_error"
     assert line["error_type"] == "RuntimeError"
+    assert o.telemetry.flush()
     assert "Ahmed" not in o.logs.getvalue()
 
 
@@ -234,6 +245,7 @@ def test_log_allowlist_drops_unknown_fields_and_values() -> None:
     telemetry = Telemetry(log_stream=logs)
     telemetry.log.info("request", route="/v1/Ahmed", body="Ahmed", status=200, entities={"Ahmed": 1})
     telemetry.log.info("Ahmed Ben Salem")
+    assert telemetry.flush()
     first, second = (json.loads(line) for line in logs.getvalue().splitlines())
     assert first == {
         "event": "request",
@@ -245,6 +257,10 @@ def test_log_allowlist_drops_unknown_fields_and_values() -> None:
     assert "event" not in second
     assert second["dropped_fields"] == 1
     assert "Ahmed" not in logs.getvalue()
+
+
+def _dropped(telemetry: Telemetry) -> float | None:
+    return telemetry.metrics.registry.get_sample_value("nona_log_lines_dropped_total")
 
 
 class _FailingStream(io.StringIO):
@@ -268,10 +284,11 @@ def _closed() -> io.StringIO:
         _closed(),  # stderr closed at shutdown
         _FailingStream(BrokenPipeError()),  # stderr piped into a process that exited
         _FailingStream(OSError(9, "Bad file descriptor")),  # the descriptor itself closed
+        _FailingStream(UnicodeEncodeError("ascii", "é", 0, 1, "no")),  # whatever else writing raises
     ],
 )
 def test_log_write_failing_drops_the_line(stream: io.StringIO) -> None:
-    """#126: a gone log stream is no reason to fail what logs, at any level; each dropped line counts."""
+    """#126: a failing log stream is no reason to fail what logs, at any level; each dropped line counts."""
     telemetry = Telemetry(log_stream=stream, log_level=logging.DEBUG)
     log = telemetry.log
     calls = [
@@ -288,15 +305,8 @@ def test_log_write_failing_drops_the_line(stream: io.StringIO) -> None:
     for call in calls:
         call("request", status=200)
     log.log(logging.INFO, "request", status=200)
-    dropped = telemetry.metrics.registry.get_sample_value("nona_log_lines_dropped_total")
-    assert dropped == len(calls) + 1
-
-
-def test_value_error_from_an_open_stream_raises() -> None:
-    """A `ValueError` from an open stream (an encoding it can't take, a bug) is not a gone stream."""
-    telemetry = Telemetry(log_stream=_FailingStream(UnicodeEncodeError("ascii", "é", 0, 1, "no")))
-    with pytest.raises(UnicodeEncodeError):
-        telemetry.log.info("request", status=200)
+    assert telemetry.flush()
+    assert _dropped(telemetry) == len(calls) + 1
 
 
 def test_no_stderr_drops_every_line(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -305,52 +315,40 @@ def test_no_stderr_drops_every_line(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "stderr", None)
     telemetry = Telemetry()
     telemetry.log.info("startup", status=200)
-    assert telemetry.metrics.registry.get_sample_value("nona_log_lines_dropped_total") == 1.0
+    assert telemetry.flush()
+    assert _dropped(telemetry) == 1.0
 
 
 class _FailsOnce(io.StringIO):
     """Fails the second write, before any of it goes out (a broken pipe, EAGAIN, a full disk)."""
 
-    def __init__(self) -> None:
+    def __init__(self, error: BaseException) -> None:
         super().__init__()
         self.writes = 0
+        self.error = error
 
     def write(self, s: str) -> int:
         self.writes += 1
         if self.writes == 2:
-            raise BrokenPipeError
+            raise self.error
         return super().write(s)
 
 
-def test_failed_write_leaves_no_half_line() -> None:
-    """#126: message and newline go out in one write (`print` writes them apart): a failure can't fall
-    between the two and glue the next line onto this one."""
-    stream = _FailsOnce()
+@pytest.mark.parametrize("error", [BrokenPipeError(), RuntimeError("a bug in the stream"), SystemExit(1)])
+def test_writer_keeps_going_after_a_failed_write(error: BaseException) -> None:
+    """#126/#128: a failed write drops that line only; the writer goes on with the next, and message and
+    newline go out in one write (`print` writes them apart), so a failure can't glue two lines together."""
+    stream = _FailsOnce(error)
     telemetry = Telemetry(log_stream=stream)
     for status in (200, 201, 202):
         telemetry.log.info("request", status=status)
+    assert telemetry.flush()
     assert [json.loads(line)["status"] for line in stream.getvalue().splitlines()] == [200, 202]
-
-
-class _Bare:
-    """A file-like object with only `write` and `flush`, no `closed`."""
-
-    def write(self, s: str) -> int:
-        raise ValueError("a bug in the stream")
-
-    def flush(self) -> None:
-        pass
-
-
-def test_value_error_from_a_stream_without_closed_raises() -> None:
-    """A stream that doesn't say it's closed is open: its `ValueError` is a bug, not a gone stream."""
-    telemetry = Telemetry(log_stream=_Bare())  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="a bug in the stream"):
-        telemetry.log.info("request", status=200)
+    assert _dropped(telemetry) == 1.0
 
 
 class _Gate(io.StringIO):
-    """The first write waits until released."""
+    """The first write waits until released: a reader that stopped reading."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -363,22 +361,473 @@ class _Gate(io.StringIO):
         return super().write(s)
 
 
-def test_loggers_on_one_stream_take_turns() -> None:
-    """Two apps in one process logging to the same stderr: one line waits for the other, so they can't mix."""
+def _logs_in_time(telemetry: Telemetry, status: int) -> bool:
+    """Whether `log.info` returned within 2 s (in a thread, so a blocked call can't hang the test)."""
+    call = threading.Thread(target=telemetry.log.info, args=("request",), kwargs={"status": status})
+    call.start()
+    call.join(2)
+    return not call.is_alive()
+
+
+def test_stalled_reader_doesnt_block_the_caller() -> None:
+    """#128: the reader of stderr stopped reading. Logging hands the line over and returns; it goes out once
+    the reader is back."""
+    stream = _Gate()
+    telemetry = Telemetry(log_stream=stream)
+    try:
+        assert _logs_in_time(telemetry, 200)
+        assert stream.entered.wait(5)  # the writer is stuck on the first line
+        assert _logs_in_time(telemetry, 201)
+    finally:
+        stream.release.set()
+    assert telemetry.flush()
+    assert [json.loads(line)["status"] for line in stream.getvalue().splitlines()] == [200, 201]
+
+
+def test_full_queue_drops_and_counts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#128: with the reader stalled, lines wait, up to a bound on lines not yet written (the one being
+    written included); past it, they're dropped and counted."""
+    monkeypatch.setattr("nona.proxy.telemetry._LOG_QUEUE_LINES", 2)
+    stream = _Gate()
+    telemetry = Telemetry(log_stream=stream)
+    assert telemetry.flush()  # nothing left from earlier tests
+    try:
+        telemetry.log.info("request", status=200)
+        assert stream.entered.wait(5)  # the writer is stuck on 200
+        for status in (201, 202, 203, 204):
+            assert _logs_in_time(telemetry, status)
+    finally:
+        stream.release.set()
+    assert telemetry.flush()
+    assert [json.loads(line)["status"] for line in stream.getvalue().splitlines()] == [200, 201]
+    assert _dropped(telemetry) == 3.0
+
+
+def test_shutdown_writes_what_is_queued_and_logging_goes_on() -> None:
+    """An app shuts its telemetry down at the end of each lifespan, and a lifespan may start again."""
+    stream = io.StringIO()
+    telemetry = Telemetry(log_stream=stream)
+    for status in (200, 201):
+        telemetry.log.info("request", status=status)
+    telemetry.shutdown()
+    assert [json.loads(line)["status"] for line in stream.getvalue().splitlines()] == [200, 201]
+    telemetry.log.info("request", status=202)  # the next lifespan
+    assert telemetry.flush()
+    assert [json.loads(line)["status"] for line in stream.getvalue().splitlines()] == [200, 201, 202]
+    assert _dropped(telemetry) == 0.0
+
+
+def test_flush_gives_up_after_its_timeout() -> None:
+    """With the writer stuck on a line, `flush` returns False when its timeout is up; True once through."""
+    stream = _Gate()
+    telemetry = Telemetry(log_stream=stream)
+    try:
+        telemetry.log.info("request", status=200)
+        assert stream.entered.wait(5)
+        telemetry.log.info("request", status=201)
+        assert not telemetry.flush(timeout=0.5)
+    finally:
+        stream.release.set()
+    assert telemetry.flush()
+
+
+_SLOW_LINES = """
+import sys, time
+from nona.proxy.telemetry import Telemetry
+
+class Slow:  # a reader that takes its time: the lines are still queued when the script ends
+    def write(self, s):
+        time.sleep(0.05)
+        return sys.stderr.write(s)
+
+    def flush(self):
+        sys.stderr.flush()
+
+telemetry = Telemetry(log_stream=Slow())
+for status in (200, 201, 202, 203, 204):
+    telemetry.log.info("request", status=status)
+"""
+
+
+def test_queued_lines_go_out_at_exit() -> None:
+    """#128: a process that ends without `shutdown` (the bench, a script) still writes what's queued."""
+    command = [sys.executable, "-c", _SLOW_LINES]
+    done = subprocess.run(command, capture_output=True, text=True, timeout=60)  # noqa: S603
+    assert done.returncode == 0, done.stderr
+    assert [json.loads(line)["status"] for line in done.stderr.splitlines()] == [200, 201, 202, 203, 204]
+
+
+_COLLECTED = (
+    _SLOW_LINES
+    + """
+del telemetry  # garbage-collected with its lines still queued
+import gc
+gc.collect()
+"""
+)
+
+
+def test_collected_loggers_lines_go_out_at_exit() -> None:
+    """#128: lines queued by a logger that's already gone still go out at exit."""
+    command = [sys.executable, "-c", _COLLECTED]
+    done = subprocess.run(command, capture_output=True, text=True, timeout=60)  # noqa: S603
+    assert done.returncode == 0, done.stderr
+    assert [json.loads(line)["status"] for line in done.stderr.splitlines()] == [200, 201, 202, 203, 204]
+
+
+_HEALTHY_EXIT = """
+import nona.proxy.telemetry as telemetry_module
+
+telemetry_module._LOG_DRAIN_S = 120  # a drain that waits for nothing would show
+telemetry = telemetry_module.Telemetry()
+telemetry.log.info("request", status=200)
+"""
+
+
+def test_exit_doesnt_wait_on_a_healthy_stream() -> None:
+    """The exit drain only waits for lines still going out; with stderr read, the process ends at once."""
+    command = [sys.executable, "-c", _HEALTHY_EXIT]
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, timeout=60)  # noqa: S603
+    except subprocess.TimeoutExpired:
+        pytest.fail("the exit drain waited out its timeout with nothing left to write")
+    assert [json.loads(line)["status"] for line in done.stderr.splitlines()] == [200]
+
+
+def test_closed_log_file_drops_the_line_and_nothing_else_gets_it(tmp_path: Path) -> None:
+    """A log file closed under the logger: its descriptor number may already be another file's, or a
+    socket's. Its later lines are dropped and counted, never written there."""
+    first = (tmp_path / "first.log").open("w")
+    telemetry = Telemetry(log_stream=first)
+    telemetry.log.info("request", status=200)
+    assert telemetry.flush()  # a caller closing its own log file flushes first
+    first.close()
+    with (tmp_path / "second.log").open("w"):  # takes the lowest free descriptor: likely the one just freed
+        telemetry.log.info("request", status=201)
+        assert telemetry.flush()
+    assert (tmp_path / "second.log").read_text() == ""
+    assert json.loads((tmp_path / "first.log").read_text())["status"] == 200
+    assert _dropped(telemetry) == 1.0
+
+
+_NON_BLOCKING_STDERR = """
+import os
+import nona.proxy.telemetry as telemetry_module
+
+telemetry_module._LOG_DRAIN_S = 20
+os.set_blocking(2, False)  # as some supervisors leave it
+telemetry = telemetry_module.Telemetry()  # on sys.stderr
+for _ in range(3000):  # far more than the pipe holds before the parent starts reading
+    telemetry.log.info("request", status=200)
+print("queued", flush=True)  # imports done, lines handed over: the parent may start reading
+telemetry.shutdown()
+"""
+
+
+@pytest.mark.parametrize("unbuffered", [False, True])  # True: `python -u`, PYTHONUNBUFFERED (Docker images)
+def test_full_non_blocking_stderr_loses_nothing(unbuffered: bool) -> None:
+    """stderr non-blocking and full until its reader catches up: every line arrives, buffered or not."""
+    env = (
+        {**os.environ, "PYTHONUNBUFFERED": "1"}
+        if unbuffered
+        else {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
+    )
+    command = [sys.executable, "-c", _NON_BLOCKING_STDERR]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as process:  # noqa: S603
+        assert process.stdout is not None
+        assert process.stdout.readline() == b"queued\n"
+        time.sleep(0.5)  # the reader is late: the pipe fills
+        assert process.stderr is not None
+        out = process.stderr.read()
+        assert process.wait(timeout=30) == 0
+    assert len(out.splitlines()) == 3000
+
+
+_FORKED = """
+import io, os, sys, threading
+import nona.proxy.telemetry as telemetry_module
+
+class Stuck(io.StringIO):  # the parent's writer gets stuck on its first line
+    def write(self, s):
+        threading.Event().wait()
+
+parent = telemetry_module.Telemetry(log_stream=Stuck())
+parent.log.info("request", status=200)  # the writer is stuck on it
+parent.log.info("request", status=201)  # queued behind it
+pid = os.fork()
+if pid == 0:  # the child: its own writer, nothing of the parent's queue
+    child = telemetry_module.Telemetry(log_stream=sys.stdout)
+    child.log.info("request", status=202)
+    child.flush(5)
+    sys.stdout.flush()
+    os._exit(0)
+os.waitpid(pid, 0)
+os._exit(0)
+"""
+
+
+def test_forked_child_gets_a_writer_of_its_own() -> None:
+    """A process forked after logging (a pre-fork server): the child doesn't inherit the parent's queue or
+    lock, so its lines go out."""
+    command = [sys.executable, "-W", "ignore", "-c", _FORKED]
+    done = subprocess.run(command, capture_output=True, text=True, timeout=60)  # noqa: S603
+    assert [json.loads(line)["status"] for line in done.stdout.splitlines()] == [202]
+
+
+_STALLED_AT_EXIT = """
+import nona.proxy.telemetry as telemetry_module
+
+telemetry_module._LOG_DRAIN_S = 0.2
+telemetry = telemetry_module.Telemetry()  # on sys.stderr: a pipe nobody reads
+for _ in range(5000):  # far more than a pipe holds
+    telemetry.log.info("request", status=200)
+telemetry.shutdown()
+"""
+
+
+def test_stalled_reader_at_exit_exits_cleanly() -> None:
+    """#128: stderr's reader stalled when the server stops. Shutdown gives up after the drain and the process
+    exits: no hang, and no "could not acquire lock for <stderr>" abort from a writer stuck inside stderr."""
+    command = [sys.executable, "-c", _STALLED_AT_EXIT]
+    with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as process:  # noqa: S603
+        try:
+            code = process.wait(timeout=30)  # stderr unread until then: the pipe stays full
+        except subprocess.TimeoutExpired:
+            process.kill()
+            pytest.fail("the process hung with its stderr reader stalled")
+        finally:
+            assert process.stderr is not None
+            process.stderr.read()
+    assert code == 0
+
+
+def test_shutdown_doesnt_wait_forever_on_a_stalled_reader(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#128: at shutdown with the reader still stalled, what's queued gets a short while, then is left."""
+    monkeypatch.setattr("nona.proxy.telemetry._LOG_DRAIN_S", 0.1)
+    stream = _Gate()
+    telemetry = Telemetry(log_stream=stream)
+    try:
+        telemetry.log.info("request", status=200)
+        assert stream.entered.wait(5)
+        done = threading.Thread(target=telemetry.shutdown)
+        done.start()
+        done.join(2)
+        assert not done.is_alive()
+    finally:
+        stream.release.set()
+
+
+def test_two_apps_lines_keep_their_order() -> None:
+    """Two apps in one process logging to the same stderr: their lines come out whole and in the order they
+    were logged."""
     stream = _Gate()
     first, second = Telemetry(log_stream=stream), Telemetry(log_stream=stream)
-    one = threading.Thread(target=first.log.info, args=("request",), kwargs={"status": 200})
-    one.start()
-    assert stream.entered.wait(5)
-    two = threading.Thread(target=second.log.info, args=("request",), kwargs={"status": 201})
-    two.start()
-    two.join(0.2)
-    waited = two.is_alive()
-    stream.release.set()
-    one.join(5)
-    two.join(5)
-    assert waited
-    assert [json.loads(line)["status"] for line in stream.getvalue().splitlines()] == [200, 201]
+    try:
+        first.log.info("request", status=200)
+        assert stream.entered.wait(5)  # the writer is stuck on 200
+        second.log.info("request", status=201)
+        first.log.info("request", status=202)
+    finally:
+        stream.release.set()
+    assert first.flush()
+    assert second.flush()
+    assert [json.loads(line)["status"] for line in stream.getvalue().splitlines()] == [200, 201, 202]
+
+
+def test_non_blocking_stderr_waits_instead_of_dropping() -> None:
+    """A stderr left non-blocking by the parent (some supervisors do) and full: the writer waits for room
+    instead of dropping the line, or leaving part of it for the next one to glue onto."""
+    read_end, write_end = os.pipe()
+    os.set_blocking(write_end, False)
+    with suppress(BlockingIOError):
+        while True:  # fill the pipe
+            os.write(write_end, b"x" * 4096)
+    stream = open(write_end, "w", buffering=1, closefd=False)  # noqa: SIM115 - stands for sys.stderr
+    received = bytearray()
+
+    def read_three_lines() -> None:
+        while received.count(b"\n") < 3:
+            received.extend(os.read(read_end, 65536))
+
+    try:
+        telemetry = Telemetry(log_stream=stream)
+        for status in (200, 201, 202):
+            telemetry.log.info("request", status=status)
+        time.sleep(0.2)  # the writer meets a full pipe
+        reader = threading.Thread(target=read_three_lines, daemon=True)
+        reader.start()
+        reader.join(10)
+        assert not reader.is_alive(), "the lines never came"
+        lines = bytes(received).lstrip(b"x").splitlines()
+        assert [json.loads(line)["status"] for line in lines] == [200, 201, 202]
+        assert telemetry.flush()
+        assert _dropped(telemetry) == 0.0
+    finally:
+        stream.close()
+        os.close(write_end)
+        os.close(read_end)
+
+
+def test_writer_that_cant_start_drops_the_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No thread can be started (the process at its thread limit, interpreter shutdown): the line is dropped
+    and counted, never raised into the request, and logging works once a thread can start."""
+    monkeypatch.setattr("nona.proxy.telemetry._WRITER", telemetry_module._Writer())  # none running yet
+    stream = io.StringIO()
+    telemetry = Telemetry(log_stream=stream)
+
+    def cant_start(_self: threading.Thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(threading.Thread, "start", cant_start)
+        telemetry.log.info("request", status=200)
+    assert _dropped(telemetry) == 1.0
+    telemetry.log.info("request", status=201)
+    assert telemetry.flush()
+    assert [json.loads(line)["status"] for line in stream.getvalue().splitlines()] == [201]
+
+
+class _Tee(io.TextIOBase):
+    """A wrapper forwarding `fileno()` to stderr's but keeping what's written (a notebook's output, a tee)."""
+
+    def __init__(self) -> None:
+        self.kept: list[str] = []
+
+    def fileno(self) -> int:
+        return 2
+
+    def write(self, s: str) -> int:
+        self.kept.append(s)
+        return len(s)
+
+
+def test_wrapper_that_forwards_fileno_still_gets_the_lines() -> None:
+    """Only a plain text file is written through its descriptor; a wrapper sees every line."""
+    stream = _Tee()
+    telemetry = Telemetry(log_stream=stream)  # type: ignore[arg-type]
+    telemetry.log.info("request", status=200)
+    assert telemetry.flush()
+    assert [json.loads(line)["status"] for line in "".join(stream.kept).splitlines()] == [200]
+
+
+def test_stderr_redirected_later_is_followed(tmp_path: Path) -> None:
+    """stderr doesn't own its descriptor (`closefd=False`); something may later point fd 2 elsewhere
+    (a log reopened after rotation, a supervisor). The lines follow it."""
+    before, after = (tmp_path / "before.log").open("w"), (tmp_path / "after.log").open("w")
+    fd = os.dup(before.fileno())  # stands for fd 2
+    try:
+        stream = open(fd, "w", buffering=1, closefd=False)  # noqa: SIM115 - stands for sys.stderr
+        telemetry = Telemetry(log_stream=stream)
+        telemetry.log.info("request", status=200)
+        assert telemetry.flush()
+        os.dup2(after.fileno(), fd)  # the redirection
+        telemetry.log.info("request", status=201)
+        assert telemetry.flush()
+    finally:
+        os.close(fd)
+        before.close()
+        after.close()
+    assert json.loads((tmp_path / "before.log").read_text())["status"] == 200
+    assert json.loads((tmp_path / "after.log").read_text())["status"] == 201
+
+
+def test_log_file_with_a_byte_order_mark_gets_it_once(tmp_path: Path) -> None:
+    """A log file whose encoding writes a byte-order mark (utf-8-sig): one at the start, not one per line."""
+    with (tmp_path / "nona.log").open("w", encoding="utf-8-sig") as log_file:
+        telemetry = Telemetry(log_stream=log_file)
+        for status in (200, 201):
+            telemetry.log.info("request", status=status)
+        assert telemetry.flush()
+    lines = (tmp_path / "nona.log").read_text(encoding="utf-8-sig").splitlines()
+    assert [json.loads(line)["status"] for line in lines] == [200, 201]
+
+
+def test_text_already_in_the_stream_comes_first(tmp_path: Path) -> None:
+    """What the caller wrote to the log file before handing it over, still in its buffer, comes out first."""
+    with (tmp_path / "nona.log").open("w") as log_file:
+        log_file.write("# nona\n")  # buffered, not flushed
+        telemetry = Telemetry(log_stream=log_file)
+        telemetry.log.info("request", status=200)
+        assert telemetry.flush()
+    header, line = (tmp_path / "nona.log").read_text().splitlines()
+    assert (header, json.loads(line)["status"]) == ("# nona", 200)
+
+
+def _block_buffered(fd: int) -> TextIO:
+    return open(fd, "w", closefd=False)  # stands for a piped sys.stdout
+
+
+def _text_buffered(fd: int) -> TextIO:
+    return io.TextIOWrapper(io.FileIO(fd, "w", closefd=False))  # buffers text, over a bare FileIO
+
+
+@pytest.mark.parametrize("make", [_block_buffered, _text_buffered])
+def test_buffered_stream_keeps_its_order(make: Callable[[int], TextIO]) -> None:
+    """A stream that doesn't own its descriptor but buffers (stdout into a pipe, or text held by the text
+    layer itself): what the program printed before still comes out first, so it's written through itself."""
+    read_end, write_end = os.pipe()
+    stream = make(write_end)
+    try:
+        stream.write("printed\n")  # still in its buffer
+        telemetry = Telemetry(log_stream=stream)
+        telemetry.log.info("request", status=200)
+        assert telemetry.flush()
+        stream.flush()
+        first, second = os.read(read_end, 65536).decode().splitlines()
+        assert (first, json.loads(second)["status"]) == ("printed", 200)
+    finally:
+        stream.close()
+        os.close(write_end)
+        os.close(read_end)
+
+
+def test_compressed_log_file_stays_compressed(tmp_path: Path) -> None:
+    """A gzip text file reports its file's descriptor; writing there would skip the compressor."""
+    with gzip.open(tmp_path / "nona.log.gz", "wt") as log_file:
+        telemetry = Telemetry(log_stream=log_file)
+        telemetry.log.info("request", status=200)
+        assert telemetry.flush()
+    with gzip.open(tmp_path / "nona.log.gz", "rt") as log_file:
+        assert json.loads(log_file.read())["status"] == 200
+
+
+def test_log_file_keeps_its_newline(tmp_path: Path) -> None:
+    with (tmp_path / "nona.log").open("w", newline="\r\n") as log_file:
+        telemetry = Telemetry(log_stream=log_file)
+        telemetry.log.info("request", status=200)
+        assert telemetry.flush()
+    assert (tmp_path / "nona.log").read_bytes().endswith(b"}\r\n")
+
+
+def test_lifespan_shutdown_error_is_raised_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Shutdown itself fails (an exporter's shutdown raising): its error comes out, once."""
+    calls: list[bool] = []
+
+    def failing(_self: Telemetry) -> None:
+        calls.append(True)
+        raise RuntimeError("exporter failed")
+
+    monkeypatch.setattr(Telemetry, "shutdown", failing)
+    app = create_app(ProxySettings(upstream_base_url=UPSTREAM), Nona(), ner=False)  # its own telemetry
+    with pytest.raises(RuntimeError, match="exporter failed"), TestClient(app):
+        pass
+    assert calls == [True]
+
+
+def test_cancelled_lifespan_still_shuts_telemetry_down(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The lifespan torn down by cancellation (a host stopping it hard): telemetry is still shut down, so
+    the spans are flushed and the log lines get their drain."""
+    shut: list[bool] = []
+    monkeypatch.setattr(Telemetry, "shutdown", lambda _self: shut.append(True))
+    app = create_app(ProxySettings(upstream_base_url=UPSTREAM), Nona(), ner=False)  # its own telemetry
+
+    async def run() -> None:
+        with anyio.CancelScope() as scope:
+            async with app.router.lifespan_context(app):
+                scope.cancel()
+
+    anyio.run(run)
+    assert shut == [True]
 
 
 def test_answer_goes_out_when_the_log_write_fails(upstream: respx.MockRouter) -> None:
@@ -679,7 +1128,8 @@ def test_closed_log_stream_on_a_stop_keeps_the_stop(error: BaseException) -> Non
     o = Observed()
     o.logs.close()
     assert _dispatch_raising(o, error) is error
-    assert o.telemetry.metrics.registry.get_sample_value("nona_log_lines_dropped_total") == 1.0
+    assert o.telemetry.flush()
+    assert _dropped(o.telemetry) == 1.0
 
 
 @pytest.mark.parametrize("error", [asyncio.CancelledError(), Stop()])
