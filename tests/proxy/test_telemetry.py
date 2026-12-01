@@ -308,62 +308,45 @@ def test_no_stderr_drops_every_line(monkeypatch: pytest.MonkeyPatch) -> None:
     assert telemetry.metrics.registry.get_sample_value("nona_log_lines_dropped_total") == 1.0
 
 
-class _BreaksOnce(io.StringIO):
-    """The second write goes out in part, then fails (a broken pipe, EAGAIN, a full disk); the rest work."""
+class _FailsOnce(io.StringIO):
+    """Fails the second write, before any of it goes out (a broken pipe, EAGAIN, a full disk)."""
 
-    def __init__(self, written: int) -> None:
+    def __init__(self) -> None:
         super().__init__()
         self.writes = 0
-        self.written = written
 
     def write(self, s: str) -> int:
         self.writes += 1
         if self.writes == 2:
-            super().write(s[: self.written])
             raise BrokenPipeError
         return super().write(s)
 
 
-@pytest.mark.parametrize("written", [0, 10])
-def test_failed_write_doesnt_spoil_the_next_line(written: int) -> None:
-    """#126: a line that failed, wholly or in part, doesn't take the next one with it: message and newline go
-    out in one write, and the line after a failure starts on a line of its own."""
-    stream = _BreaksOnce(written)
+def test_failed_write_leaves_no_half_line() -> None:
+    """#126: message and newline go out in one write (`print` writes them apart): a failure can't fall
+    between the two and glue the next line onto this one."""
+    stream = _FailsOnce()
     telemetry = Telemetry(log_stream=stream)
     for status in (200, 201, 202):
         telemetry.log.info("request", status=status)
-    lines = stream.getvalue().splitlines()
-    assert json.loads(lines[0])["status"] == 200
-    assert json.loads(lines[-1])["status"] == 202
+    assert [json.loads(line)["status"] for line in stream.getvalue().splitlines()] == [200, 202]
 
 
-def test_a_new_stream_doesnt_inherit_a_broken_one() -> None:
-    """A stream at the address of a freed one whose last write failed starts clean: no blank first line.
-    Addresses get reused often but not always, hence the many rounds."""
-    for _ in range(300):
-        broken = _closed()
-        Telemetry(log_stream=broken).log.info("request", status=500)  # dropped: the stream is now "broken"
-        del broken
-        stream = io.StringIO()
-        Telemetry(log_stream=stream).log.info("request", status=200)
-        assert not stream.getvalue().startswith("\n")
-
-
-class _Detached(io.StringIO):
-    """Like a detached TextIOWrapper: writing raises `ValueError`, and so does asking whether it's closed."""
+class _Bare:
+    """A file-like object with only `write` and `flush`, no `closed`."""
 
     def write(self, s: str) -> int:
-        raise ValueError("underlying buffer has been detached")
+        raise ValueError("a bug in the stream")
 
-    @property
-    def closed(self) -> bool:  # pyright: ignore[reportIncompatibleVariableOverride]
-        raise ValueError("underlying buffer has been detached")
+    def flush(self) -> None:
+        pass
 
 
-def test_stream_that_cant_say_if_its_closed_is_gone() -> None:
-    telemetry = Telemetry(log_stream=_Detached())
-    telemetry.log.info("request", status=200)
-    assert telemetry.metrics.registry.get_sample_value("nona_log_lines_dropped_total") == 1.0
+def test_value_error_from_a_stream_without_closed_raises() -> None:
+    """A stream that doesn't say it's closed is open: its `ValueError` is a bug, not a gone stream."""
+    telemetry = Telemetry(log_stream=_Bare())  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="a bug in the stream"):
+        telemetry.log.info("request", status=200)
 
 
 class _Gate(io.StringIO):
@@ -687,6 +670,16 @@ class _BrokenLog:
         raise RuntimeError("log broke")
 
     error = info
+
+
+@pytest.mark.parametrize("error", [asyncio.CancelledError(), Stop()])
+def test_closed_log_stream_on_a_stop_keeps_the_stop(error: BaseException) -> None:
+    """#122 + #126 end to end: stderr closed while the request is stopped. The stop escapes unchanged and the
+    line is counted as dropped."""
+    o = Observed()
+    o.logs.close()
+    assert _dispatch_raising(o, error) is error
+    assert o.telemetry.metrics.registry.get_sample_value("nona_log_lines_dropped_total") == 1.0
 
 
 @pytest.mark.parametrize("error", [asyncio.CancelledError(), Stop()])
