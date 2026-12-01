@@ -124,7 +124,8 @@ def create_app(
             if owned:
                 # It waits for the log lines: off the loop, and not in the shared thread pool, whose slots
                 # abandoned detections may all hold.
-                await anyio.to_thread.run_sync(telemetry.shutdown, limiter=anyio.CapacityLimiter(1))
+                with anyio.CancelScope(shield=True):  # even when the lifespan is torn down by cancellation
+                    await anyio.to_thread.run_sync(telemetry.shutdown, limiter=anyio.CapacityLimiter(1))
 
     # No slash redirects: a 307 from `/v1/nona/anonymize/` would show a caller who isn't local that the
     # inspection route exists.

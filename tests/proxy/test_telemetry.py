@@ -17,6 +17,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import suppress
 from pathlib import Path
 
+import anyio
 import pytest
 import respx
 from fastapi import Request, Response
@@ -504,19 +505,21 @@ def test_exit_doesnt_wait_on_a_healthy_stream() -> None:
     assert [json.loads(line)["status"] for line in done.stderr.splitlines()] == [200]
 
 
-def test_closed_file_drops_the_line_instead_of_writing_elsewhere(tmp_path: Path) -> None:
-    """A log file closed under the logger: its descriptor number may already be another file's, or a
-    socket's. The line is dropped and counted, never written there."""
+def test_closed_log_file_still_gets_its_lines_and_nothing_else_does(tmp_path: Path) -> None:
+    """A log file closed under the logger, maybe before the writer reached a line logged just before (a
+    `with` block): its descriptor number may already be another file's, or a socket's. The lines go to the
+    log file, through the logger's own copy of its descriptor, never to that other file."""
     first = (tmp_path / "first.log").open("w")
     telemetry = Telemetry(log_stream=first)
     telemetry.log.info("request", status=200)
-    assert telemetry.flush()
     first.close()
     with (tmp_path / "second.log").open("w"):  # takes the lowest free descriptor: likely the one just freed
         telemetry.log.info("request", status=201)
         assert telemetry.flush()
     assert (tmp_path / "second.log").read_text() == ""
-    assert _dropped(telemetry) == 1.0
+    statuses = [json.loads(line)["status"] for line in (tmp_path / "first.log").read_text().splitlines()]
+    assert statuses == [200, 201]
+    assert _dropped(telemetry) == 0.0
 
 
 _STALLED_AT_EXIT = """
@@ -704,6 +707,22 @@ def test_lifespan_shutdown_doesnt_wait_on_the_shared_thread_pool(monkeypatch: py
         monkeypatch.setattr(
             "anyio._backends._asyncio.AsyncIOBackend.current_default_thread_limiter", staticmethod(pool_full)
         )
+
+
+def test_cancelled_lifespan_still_shuts_telemetry_down(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The lifespan torn down by cancellation (a host stopping it hard): telemetry is still shut down, so
+    the spans are flushed and the log lines get their drain."""
+    shut: list[bool] = []
+    monkeypatch.setattr(Telemetry, "shutdown", lambda _self: shut.append(True))
+    app = create_app(ProxySettings(upstream_base_url=UPSTREAM), Nona(), ner=False)  # its own telemetry
+
+    async def run() -> None:
+        with anyio.CancelScope() as scope:
+            async with app.router.lifespan_context(app):
+                scope.cancel()
+
+    anyio.run(run)
+    assert shut == [True]
 
 
 def test_lifespan_shuts_telemetry_down_off_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -490,12 +490,14 @@ class _Sink:
     def __init__(self, stream: TextIO) -> None:
         self.stream = stream
         self.fd: int | None = None
+        self.owned = False  # whether `fd` is our own copy, which no other file can take over
         if type(stream) is not io.TextIOWrapper:  # a wrapper (a notebook's output, a tee) must see every line
             return
         try:
             fd = stream.fileno()
             owned = getattr(stream.buffer.raw, "closefd", True)  # pyright: ignore[reportAttributeAccessIssue]
             self.fd = os.dup(fd) if owned else fd
+            self.owned = owned
         except (OSError, ValueError, AttributeError):  # at the descriptor limit, fd 2 closed...: the stream
             return
         self.encoding = stream.encoding
@@ -503,7 +505,9 @@ class _Sink:
             weakref.finalize(self, os.close, self.fd).atexit = False
 
     def write(self, line: str) -> None:
-        if getattr(self.stream, "closed", False):
+        # Our own copy still points at the file, even closed (lines logged before a `with` block ended); a
+        # descriptor that isn't ours may by now be another file's, or a socket's.
+        if not self.owned and getattr(self.stream, "closed", False):
             raise ValueError("I/O operation on closed file")
         if self.fd is None:
             self.stream.write(line)
@@ -518,7 +522,8 @@ class _Sink:
 
 
 class _Writer:
-    """The process's log writer: a queue and the thread that empties it, started on the first line."""
+    """The process's log writer: a queue and the thread that empties it, started on the first line. Not
+    reset across `os.fork` (`nona serve` doesn't fork): a child would inherit the queue and the lock."""
 
     def __init__(self) -> None:
         self._lines: queue.SimpleQueue[tuple[_Sink, str, Counter] | threading.Event] = queue.SimpleQueue()
