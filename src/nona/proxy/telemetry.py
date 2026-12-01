@@ -667,7 +667,8 @@ class Telemetry:
     def shutdown(self) -> None:
         """Writes out the queued log lines (a stalled reader gets `_LOG_DRAIN_S`, then they're left), then
         flushes and stops the span exporter, if any. Logging goes on after it: an app shuts its telemetry down
-        at the end of each lifespan, and a lifespan may start again."""
+        at the end of each lifespan, and a lifespan may start again. Spans don't: a tracer provider shut down
+        exports nothing more."""
         self._lines.flush(_LOG_DRAIN_S)
         shutdown = getattr(self._provider, "shutdown", None)
         if callable(shutdown):
