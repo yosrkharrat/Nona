@@ -7,6 +7,7 @@ import asyncio
 import io
 import json
 import logging
+import sys
 import traceback
 from collections.abc import Iterator, Sequence
 
@@ -298,8 +299,17 @@ class _FailsOnce(io.StringIO):
         return super().write(s)
 
 
+def test_no_stderr_drops_every_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#126: started with stderr closed (`nona serve 2>&-`), Python sets `sys.stderr` to None. Logging must
+    not crash the server or fail its requests."""
+    monkeypatch.setattr(sys, "stderr", None)
+    telemetry = Telemetry()
+    telemetry.log.info("startup", status=200)
+    assert telemetry.metrics.registry.get_sample_value("nona_log_lines_dropped_total") == 1.0
+
+
 def test_failed_write_leaves_no_half_line() -> None:
-    """#126: a line is written whole or not at all, so the next one isn't glued to half of it."""
+    """#126: message and newline go out in one write: a failure can't glue the next line onto half of one."""
     stream = _FailsOnce()
     telemetry = Telemetry(log_stream=stream)
     for status in (200, 201, 202):

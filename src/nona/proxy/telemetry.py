@@ -468,14 +468,19 @@ class _LineLogger:
     """structlog's logger: one JSON line per call, message and newline in one write (`print` writes them
     apart, and a failure between the two would glue the next line onto this one). Best effort (#126): if the
     stream fails (stderr closed at shutdown: `ValueError`; a broken pipe, a closed descriptor, a full disk:
-    `OSError`), the line is dropped and counted. Any other error is a bug and raises."""
+    `OSError`) or there is none (started with stderr closed: `sys.stderr` is None), the line is dropped and
+    counted. A flush that fails may still let the line out later, so the count can overstate. Any other error
+    is a bug and raises."""
 
-    def __init__(self, stream: TextIO, dropped: Counter) -> None:
+    def __init__(self, stream: TextIO | None, dropped: Counter) -> None:
         self._stream = stream
         self._dropped = dropped
         self._lock = threading.Lock()
 
     def msg(self, message: str) -> None:
+        if self._stream is None:
+            self._dropped.inc()
+            return
         with self._lock:
             try:
                 self._stream.write(message + "\n")
