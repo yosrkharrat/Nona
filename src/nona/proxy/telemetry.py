@@ -331,6 +331,11 @@ class Metrics:
             "nona_detection_cache_requests", "Detection cache lookups by result.", ["result"],
             registry=self.registry,
         )  # fmt: skip
+        self.log_dropped = Counter(
+            "nona_log_lines_dropped",
+            "Log lines dropped because the log stream failed.",
+            registry=self.registry,
+        )
 
     def request(self, route: str, result: Outcome) -> None:
         self.requests.labels(route_label(route), result.value).inc()
@@ -459,6 +464,52 @@ def _tracer_provider(settings: ProxySettings) -> trace.TracerProvider:
     return provider
 
 
+_LOG_LOCK = threading.Lock()  # one for every log line: they all go to stderr, so two apps' lines can't mix
+
+
+def _gone(stream: TextIO) -> bool:
+    """A `ValueError` from a closed stream means it's gone; from an open one, it's a bug. A stream that can't
+    say (a detached TextIOWrapper raises `ValueError` again) is gone; one without `closed` is open."""
+    try:
+        return bool(getattr(stream, "closed", False))
+    except ValueError:
+        return True
+
+
+class _LineLogger:
+    """structlog's logger: one JSON line per call, message and newline in one write (`print` writes them
+    apart, and a failure between the two would glue the next line onto this one). Best effort (#126): if
+    the stream fails (`OSError`: a broken pipe, a closed descriptor, a full disk; `ValueError` from a closed
+    stream: stderr closed at shutdown) or there is none (started with stderr closed: `sys.stderr` is None),
+    the line is dropped and counted. A failed flush may still let the line out later, so the count can
+    overstate; a write that goes out in part before failing leaves a fragment the next line is glued to.
+    Any other error is a bug and raises."""
+
+    def __init__(self, stream: TextIO | None, dropped: Counter) -> None:
+        self._stream = stream
+        self._dropped = dropped
+
+    def msg(self, message: str) -> None:
+        stream = self._stream
+        if stream is None:
+            self._dropped.inc()
+            return
+        with _LOG_LOCK:
+            try:
+                stream.write(message + "\n")
+                stream.flush()
+            except ValueError:
+                if not _gone(stream):
+                    raise
+                self._dropped.inc()
+            except OSError:
+                self._dropped.inc()
+
+    # Every name a bound logger may call, whatever the level.
+    log = debug = info = warn = warning = msg
+    fatal = failure = err = error = critical = exception = msg
+
+
 class Telemetry:
     """Spans, metrics and logs for one app. Tests pass their own tracer provider and log stream."""
 
@@ -473,7 +524,7 @@ class Telemetry:
         self.tracer = self._provider.get_tracer("nona")
         self.metrics = Metrics()
         self.log: structlog.typing.FilteringBoundLogger = structlog.wrap_logger(
-            structlog.PrintLogger(log_stream if log_stream is not None else sys.stderr),
+            _LineLogger(log_stream if log_stream is not None else sys.stderr, self.metrics.log_dropped),
             wrapper_class=structlog.make_filtering_bound_logger(log_level),
             processors=[
                 structlog.processors.add_log_level,

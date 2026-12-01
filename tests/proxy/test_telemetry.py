@@ -6,6 +6,9 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import logging
+import sys
+import threading
 import traceback
 from collections.abc import Iterator, Sequence
 
@@ -242,6 +245,169 @@ def test_log_allowlist_drops_unknown_fields_and_values() -> None:
     assert "event" not in second
     assert second["dropped_fields"] == 1
     assert "Ahmed" not in logs.getvalue()
+
+
+class _FailingStream(io.StringIO):
+    def __init__(self, error: Exception) -> None:
+        super().__init__()
+        self.error = error
+
+    def write(self, s: str) -> int:
+        raise self.error
+
+
+def _closed() -> io.StringIO:
+    stream = io.StringIO()
+    stream.close()  # writing raises `ValueError: I/O operation on closed file`
+    return stream
+
+
+@pytest.mark.parametrize(
+    "stream",
+    [
+        _closed(),  # stderr closed at shutdown
+        _FailingStream(BrokenPipeError()),  # stderr piped into a process that exited
+        _FailingStream(OSError(9, "Bad file descriptor")),  # the descriptor itself closed
+    ],
+)
+def test_log_write_failing_drops_the_line(stream: io.StringIO) -> None:
+    """#126: a gone log stream is no reason to fail what logs, at any level; each dropped line counts."""
+    telemetry = Telemetry(log_stream=stream, log_level=logging.DEBUG)
+    log = telemetry.log
+    calls = [
+        log.debug,
+        log.info,
+        log.warning,
+        log.warn,
+        log.error,
+        log.critical,
+        log.exception,
+        log.fatal,
+        log.msg,
+    ]
+    for call in calls:
+        call("request", status=200)
+    log.log(logging.INFO, "request", status=200)
+    dropped = telemetry.metrics.registry.get_sample_value("nona_log_lines_dropped_total")
+    assert dropped == len(calls) + 1
+
+
+def test_value_error_from_an_open_stream_raises() -> None:
+    """A `ValueError` from an open stream (an encoding it can't take, a bug) is not a gone stream."""
+    telemetry = Telemetry(log_stream=_FailingStream(UnicodeEncodeError("ascii", "é", 0, 1, "no")))
+    with pytest.raises(UnicodeEncodeError):
+        telemetry.log.info("request", status=200)
+
+
+def test_no_stderr_drops_every_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#126: started with stderr closed (`nona serve 2>&-`), Python sets `sys.stderr` to None. Logging must
+    not crash the server or fail its requests."""
+    monkeypatch.setattr(sys, "stderr", None)
+    telemetry = Telemetry()
+    telemetry.log.info("startup", status=200)
+    assert telemetry.metrics.registry.get_sample_value("nona_log_lines_dropped_total") == 1.0
+
+
+class _FailsOnce(io.StringIO):
+    """Fails the second write, before any of it goes out (a broken pipe, EAGAIN, a full disk)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.writes = 0
+
+    def write(self, s: str) -> int:
+        self.writes += 1
+        if self.writes == 2:
+            raise BrokenPipeError
+        return super().write(s)
+
+
+def test_failed_write_leaves_no_half_line() -> None:
+    """#126: message and newline go out in one write (`print` writes them apart): a failure can't fall
+    between the two and glue the next line onto this one."""
+    stream = _FailsOnce()
+    telemetry = Telemetry(log_stream=stream)
+    for status in (200, 201, 202):
+        telemetry.log.info("request", status=status)
+    assert [json.loads(line)["status"] for line in stream.getvalue().splitlines()] == [200, 202]
+
+
+class _Bare:
+    """A file-like object with only `write` and `flush`, no `closed`."""
+
+    def write(self, s: str) -> int:
+        raise ValueError("a bug in the stream")
+
+    def flush(self) -> None:
+        pass
+
+
+def test_value_error_from_a_stream_without_closed_raises() -> None:
+    """A stream that doesn't say it's closed is open: its `ValueError` is a bug, not a gone stream."""
+    telemetry = Telemetry(log_stream=_Bare())  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="a bug in the stream"):
+        telemetry.log.info("request", status=200)
+
+
+class _Gate(io.StringIO):
+    """The first write waits until released."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.entered, self.release = threading.Event(), threading.Event()
+
+    def write(self, s: str) -> int:
+        if not self.entered.is_set():
+            self.entered.set()
+            self.release.wait(5)
+        return super().write(s)
+
+
+def test_loggers_on_one_stream_take_turns() -> None:
+    """Two apps in one process logging to the same stderr: one line waits for the other, so they can't mix."""
+    stream = _Gate()
+    first, second = Telemetry(log_stream=stream), Telemetry(log_stream=stream)
+    one = threading.Thread(target=first.log.info, args=("request",), kwargs={"status": 200})
+    one.start()
+    assert stream.entered.wait(5)
+    two = threading.Thread(target=second.log.info, args=("request",), kwargs={"status": 201})
+    two.start()
+    two.join(0.2)
+    waited = two.is_alive()
+    stream.release.set()
+    one.join(5)
+    two.join(5)
+    assert waited
+    assert [json.loads(line)["status"] for line in stream.getvalue().splitlines()] == [200, 201]
+
+
+def test_answer_goes_out_when_the_log_write_fails(upstream: respx.MockRouter) -> None:
+    """#126: a request that finishes while stderr is closed still gets its answer, not a bare 500."""
+    chat_ok(upstream)
+    o = Observed()
+    o.logs.close()
+    reply = o.client.post("/v1/chat/completions", json=ask(o.client, TEXT))
+    assert reply.status_code == 200
+    assert "X-Nona-Request-Id" in reply.headers
+    assert "PERSON_1" not in reply.json()["choices"][0]["message"]["content"]  # restored
+
+
+def test_clean_500_goes_out_when_the_log_write_fails(
+    upstream: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#126: the clean 500 (with its request id) still goes out when its `internal_error` line can't."""
+    upstream.post("/chat/completions").respond(400, json={"error": {"message": "PERSON_1 is wrong"}})
+
+    def broken(*_args: object) -> object:
+        raise RuntimeError
+
+    monkeypatch.setattr("nona.proxy.chat._restore_json", broken)
+    o = Observed()
+    o.logs.close()
+    reply = o.client.post("/v1/chat/completions", json=ask(o.client, TEXT))
+    assert reply.status_code == 500
+    assert "X-Nona-Request-Id" in reply.headers
+    assert reply.json()["error"]["code"] == "nona_internal_error"
 
 
 def test_no_endpoint_means_no_op_tracer() -> None:
@@ -496,18 +662,38 @@ def test_plain_stop_reraised_unchanged(error: BaseException) -> None:
     assert _dispatch_raising(Observed(), error) is error
 
 
+class _BrokenLog:
+    """A log whose every call raises: a bug in the log pipeline, not a gone stream (that one the logger
+    drops itself, #126)."""
+
+    def info(self, *_args: object, **_fields: object) -> None:
+        raise RuntimeError("log broke")
+
+    error = info
+
+
 @pytest.mark.parametrize("error", [asyncio.CancelledError(), Stop()])
-def test_log_failing_at_shutdown_keeps_the_stop(error: BaseException) -> None:
-    """#122: stderr already closed when the server stops. Writing the log line fails, but the stop is still
-    what escapes, and the request stays a quiet cancel."""
+def test_closed_log_stream_on_a_stop_keeps_the_stop(error: BaseException) -> None:
+    """#122 + #126 end to end: stderr closed while the request is stopped. The stop escapes unchanged and the
+    line is counted as dropped."""
     o = Observed()
-    o.logs.close()  # writing the log line now raises `ValueError: I/O operation on closed file`
+    o.logs.close()
+    assert _dispatch_raising(o, error) is error
+    assert o.telemetry.metrics.registry.get_sample_value("nona_log_lines_dropped_total") == 1.0
+
+
+@pytest.mark.parametrize("error", [asyncio.CancelledError(), Stop()])
+def test_log_failing_on_a_stop_keeps_the_stop(error: BaseException, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#122: writing the log line fails while the request is stopped, but the stop is still what escapes,
+    and the request stays a quiet cancel."""
+    o = Observed()
+    monkeypatch.setattr(o.telemetry, "log", _BrokenLog())
     assert _dispatch_raising(o, error) is error
     root = next(s for s in o.finished() if s.name == "nona.request")
     assert root.status.status_code is StatusCode.UNSET
     counted = o.telemetry.metrics.registry.get_sample_value(
         "nona_requests_total", {"route": "/healthz", "outcome": "cancelled"}
-    )  # not through `/metrics`: that request would log to the closed stream too
+    )
     assert counted == 1.0
 
 
@@ -533,14 +719,14 @@ def test_telemetry_failing_on_a_failed_group_reraises_only_the_stop(monkeypatch:
         raise RuntimeError("telemetry broke")
 
     monkeypatch.setattr(o.telemetry, "annotate", broken)
-    o.logs.close()
+    monkeypatch.setattr(o.telemetry, "log", _BrokenLog())
     failure = RuntimeError("Ahmed Ben Salem")
     escaped = _dispatch_raising(o, BaseExceptionGroup("task group", [failure, asyncio.CancelledError()]))
     assert isinstance(escaped, BaseExceptionGroup)
     assert not escaped.split(Exception)[0]  # no failing member left
     printed = "".join(traceback.format_exception(escaped))
     assert "telemetry broke" not in printed
-    assert "I/O operation" not in printed
+    assert "log broke" not in printed
     assert "Ahmed" not in printed
     counted = o.telemetry.metrics.registry.get_sample_value(
         "nona_requests_total", {"route": "/healthz", "outcome": "internal_error"}
