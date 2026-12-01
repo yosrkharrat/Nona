@@ -709,6 +709,28 @@ def test_lifespan_shutdown_doesnt_wait_on_the_shared_thread_pool(monkeypatch: py
         )
 
 
+def test_log_file_with_a_byte_order_mark_gets_it_once(tmp_path: Path) -> None:
+    """A log file whose encoding writes a byte-order mark (utf-8-sig): one at the start, not one per line."""
+    with (tmp_path / "nona.log").open("w", encoding="utf-8-sig") as log_file:
+        telemetry = Telemetry(log_stream=log_file)
+        for status in (200, 201):
+            telemetry.log.info("request", status=status)
+        assert telemetry.flush()
+    lines = (tmp_path / "nona.log").read_text(encoding="utf-8-sig").splitlines()
+    assert [json.loads(line)["status"] for line in lines] == [200, 201]
+
+
+def test_text_already_in_the_stream_comes_first(tmp_path: Path) -> None:
+    """What the caller wrote to the log file before handing it over, still in its buffer, comes out first."""
+    with (tmp_path / "nona.log").open("w") as log_file:
+        log_file.write("# nona\n")  # buffered, not flushed
+        telemetry = Telemetry(log_stream=log_file)
+        telemetry.log.info("request", status=200)
+        assert telemetry.flush()
+    header, line = (tmp_path / "nona.log").read_text().splitlines()
+    assert (header, json.loads(line)["status"]) == ("# nona", 200)
+
+
 def test_cancelled_lifespan_still_shuts_telemetry_down(monkeypatch: pytest.MonkeyPatch) -> None:
     """The lifespan torn down by cancellation (a host stopping it hard): telemetry is still shut down, so
     the spans are flushed and the log lines get their drain."""

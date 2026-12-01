@@ -484,8 +484,9 @@ class _Sink:
     followed, and closing the stream can't free the number. A file that owns its descriptor is written through
     a private copy (`os.dup`), so closing it can't free the number for another file or socket to take under
     the writer. Anything else (a test's StringIO, a wrapper around stderr such as a notebook's output or a
-    tee, a descriptor that can't be copied) is written through the stream, and a wrapper around stderr isn't
-    safe from that abort. Queued lines hold their sink, so its copy stays open until they're written."""
+    tee, an encoding with a byte-order mark, a descriptor that can't be copied) is written through the stream,
+    and a wrapper around stderr isn't safe from that abort. Queued lines hold their sink, so its copy stays
+    open until they're written."""
 
     def __init__(self, stream: TextIO) -> None:
         self.stream = stream
@@ -494,11 +495,21 @@ class _Sink:
         if type(stream) is not io.TextIOWrapper:  # a wrapper (a notebook's output, a tee) must see every line
             return
         try:
+            if (
+                "x".encode(stream.encoding) != b"x"
+            ):  # a byte-order mark (utf-16, utf-8-sig): its encoder's job
+                return
+            stream.flush()  # what's already in its buffer goes first
             fd = stream.fileno()
             owned = getattr(stream.buffer.raw, "closefd", True)  # pyright: ignore[reportAttributeAccessIssue]
             self.fd = os.dup(fd) if owned else fd
             self.owned = owned
-        except (OSError, ValueError, AttributeError):  # at the descriptor limit, fd 2 closed...: the stream
+        except (
+            OSError,
+            ValueError,
+            LookupError,
+            AttributeError,
+        ):  # descriptor limit, fd 2 closed...: the stream
             return
         self.encoding = stream.encoding
         if owned:  # on garbage collection only: at exit, the drain may still write through it
