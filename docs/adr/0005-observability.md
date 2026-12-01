@@ -50,6 +50,8 @@ NFR-3 says Nona sends nothing anywhere except to the configured upstream.
    - `nona_stage_duration_seconds{stage}` (summed over a request's messages) and `nona_overhead_seconds` (histograms)
    - `nona_stream_ttft_overhead_seconds` (histogram, S6), `nona_detection_cache_requests_total{result}`
 3. **Logs: structlog JSON** with the deny-by-default field allowlist from deep dive G. Each line carries `trace_id` so logs and traces line up.
+   Writing a line is best effort: if the stream is gone (stderr closed at shutdown, a broken pipe), the line is
+   dropped. A log line never fails or changes the request that writes it.
 4. **PII-free by construction:**
    - Every span attribute, metric label and log field comes from a typed allowlist (enums and numbers). The telemetry API does not accept free-form strings.
    - Never recorded: text, entity values, hashes of text, URLs with query strings, headers, the upstream API key, or a raw session id.

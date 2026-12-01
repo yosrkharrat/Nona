@@ -244,6 +244,59 @@ def test_log_allowlist_drops_unknown_fields_and_values() -> None:
     assert "Ahmed" not in logs.getvalue()
 
 
+class _FailingStream(io.StringIO):
+    def __init__(self, error: Exception) -> None:
+        super().__init__()
+        self.error = error
+
+    def write(self, s: str) -> int:
+        raise self.error
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ValueError("I/O operation on closed file"),  # stderr closed at shutdown
+        BrokenPipeError(),  # stderr piped into a process that exited
+        OSError(9, "Bad file descriptor"),  # the descriptor itself closed
+    ],
+)
+def test_log_write_failing_drops_the_line(error: Exception) -> None:
+    """#126: the log stream gone is no reason to fail what logs. Both levels the middleware writes at."""
+    telemetry = Telemetry(log_stream=_FailingStream(error))
+    telemetry.log.info("request", status=200)
+    telemetry.log.error("internal_error", status=500)
+
+
+def test_answer_goes_out_when_the_log_write_fails(upstream: respx.MockRouter) -> None:
+    """#126: a request that finishes while stderr is closed still gets its answer, not a bare 500."""
+    chat_ok(upstream)
+    o = Observed()
+    o.logs.close()
+    reply = o.client.post("/v1/chat/completions", json=ask(o.client, TEXT))
+    assert reply.status_code == 200
+    assert "X-Nona-Request-Id" in reply.headers
+    assert "PERSON_1" not in reply.json()["choices"][0]["message"]["content"]  # restored
+
+
+def test_clean_500_goes_out_when_the_log_write_fails(
+    upstream: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#126: the clean 500 (with its request id) still goes out when its `internal_error` line can't."""
+    upstream.post("/chat/completions").respond(400, json={"error": {"message": "PERSON_1 is wrong"}})
+
+    def broken(*_args: object) -> object:
+        raise RuntimeError
+
+    monkeypatch.setattr("nona.proxy.chat._restore_json", broken)
+    o = Observed()
+    o.logs.close()
+    reply = o.client.post("/v1/chat/completions", json=ask(o.client, TEXT))
+    assert reply.status_code == 500
+    assert "X-Nona-Request-Id" in reply.headers
+    assert reply.json()["error"]["code"] == "nona_internal_error"
+
+
 def test_no_endpoint_means_no_op_tracer() -> None:
     telemetry = Telemetry.from_settings(ProxySettings())
     with telemetry.span("nona.request") as span:
