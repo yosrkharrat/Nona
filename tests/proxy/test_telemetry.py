@@ -7,12 +7,14 @@ import asyncio
 import io
 import json
 import logging
+import os
 import subprocess
 import sys
 import threading
 import time
 import traceback
 from collections.abc import Iterator, Sequence
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -379,20 +381,22 @@ def test_stalled_reader_doesnt_block_the_caller() -> None:
 
 
 def test_full_queue_drops_and_counts(monkeypatch: pytest.MonkeyPatch) -> None:
-    """#128: with the reader stalled, lines wait in a bounded queue; past it, they're dropped and counted."""
+    """#128: with the reader stalled, lines wait, up to a bound on lines not yet written (the one being
+    written included); past it, they're dropped and counted."""
     monkeypatch.setattr("nona.proxy.telemetry._LOG_QUEUE_LINES", 2)
     stream = _Gate()
     telemetry = Telemetry(log_stream=stream)
+    assert telemetry.flush()  # nothing left from earlier tests
     try:
         telemetry.log.info("request", status=200)
-        assert stream.entered.wait(5)  # the writer holds 200; the queue is empty
+        assert stream.entered.wait(5)  # the writer is stuck on 200
         for status in (201, 202, 203, 204):
             assert _logs_in_time(telemetry, status)
     finally:
         stream.release.set()
     assert telemetry.flush()
-    assert [json.loads(line)["status"] for line in stream.getvalue().splitlines()] == [200, 201, 202]
-    assert _dropped(telemetry) == 2.0
+    assert [json.loads(line)["status"] for line in stream.getvalue().splitlines()] == [200, 201]
+    assert _dropped(telemetry) == 3.0
 
 
 def test_shutdown_writes_what_is_queued_and_logging_goes_on() -> None:
@@ -410,7 +414,7 @@ def test_shutdown_writes_what_is_queued_and_logging_goes_on() -> None:
 
 
 class _Slow(io.StringIO):
-    """Every write takes 0.7 s: a reader that keeps up, slowly."""
+    """Every write takes 1.5 s: a reader that keeps up, slowly."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -418,22 +422,22 @@ class _Slow(io.StringIO):
 
     def write(self, s: str) -> int:
         self.entered.set()
-        time.sleep(0.7)
+        time.sleep(1.5)
         return super().write(s)
 
 
-def test_flush_gives_up_within_its_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`flush` returns within `timeout`: here its marker gets into the queue at 0.7 s, and the line before it
-    only goes out at 1.4 s, past the 1 s it was given."""
-    monkeypatch.setattr("nona.proxy.telemetry._LOG_QUEUE_LINES", 1)
+def test_flush_gives_up_within_its_timeout() -> None:
+    """`flush` returns within `timeout`: here the line before its marker only goes out at 3 s, past the 2 s
+    it was given."""
     stream = _Slow()
     telemetry = Telemetry(log_stream=stream)
     telemetry.log.info("request", status=200)
-    assert stream.entered.wait(5)  # the writer took it: done at 0.7 s
-    telemetry.log.info("request", status=201)  # fills the queue until 0.7 s; done at 1.4 s
+    assert stream.entered.wait(5)  # the writer took it: done at 1.5 s
+    telemetry.log.info("request", status=201)  # done at 3 s
     started = time.monotonic()
-    assert not telemetry.flush(timeout=1.0)
-    assert time.monotonic() - started < 1.3
+    assert not telemetry.flush(timeout=2.0)
+    assert time.monotonic() - started < 2.8
+    assert telemetry.flush()
 
 
 _SLOW_LINES = """
@@ -457,6 +461,24 @@ for status in (200, 201, 202, 203, 204):
 def test_queued_lines_go_out_at_exit() -> None:
     """#128: a process that ends without `shutdown` (the bench, a script) still writes what's queued."""
     command = [sys.executable, "-c", _SLOW_LINES]
+    done = subprocess.run(command, capture_output=True, text=True, timeout=60)  # noqa: S603
+    assert done.returncode == 0, done.stderr
+    assert [json.loads(line)["status"] for line in done.stderr.splitlines()] == [200, 201, 202, 203, 204]
+
+
+_COLLECTED = (
+    _SLOW_LINES
+    + """
+del telemetry  # garbage-collected with its lines still queued
+import gc
+gc.collect()
+"""
+)
+
+
+def test_collected_loggers_lines_go_out_at_exit() -> None:
+    """#128: lines queued by a logger that's already gone still go out at exit."""
+    command = [sys.executable, "-c", _COLLECTED]
     done = subprocess.run(command, capture_output=True, text=True, timeout=60)  # noqa: S603
     assert done.returncode == 0, done.stderr
     assert [json.loads(line)["status"] for line in done.stderr.splitlines()] == [200, 201, 202, 203, 204]
@@ -539,20 +561,73 @@ def test_shutdown_doesnt_wait_forever_on_a_stalled_reader(monkeypatch: pytest.Mo
         stream.release.set()
 
 
-def test_loggers_on_one_stream_take_turns() -> None:
-    """Two apps in one process logging to the same stderr: one line waits for the other, so they can't mix."""
+def test_two_apps_lines_keep_their_order() -> None:
+    """Two apps in one process logging to the same stderr: their lines come out whole and in the order they
+    were logged."""
     stream = _Gate()
     first, second = Telemetry(log_stream=stream), Telemetry(log_stream=stream)
     try:
         first.log.info("request", status=200)
-        assert stream.entered.wait(5)  # first's writer is inside `write`
+        assert stream.entered.wait(5)  # the writer is stuck on 200
         second.log.info("request", status=201)
-        assert not second.flush(timeout=0.2)  # second's writer waits for first's line
+        first.log.info("request", status=202)
     finally:
         stream.release.set()
     assert first.flush()
     assert second.flush()
-    assert [json.loads(line)["status"] for line in stream.getvalue().splitlines()] == [200, 201]
+    assert [json.loads(line)["status"] for line in stream.getvalue().splitlines()] == [200, 201, 202]
+
+
+def test_non_blocking_stderr_waits_instead_of_dropping() -> None:
+    """A stderr left non-blocking by the parent (some supervisors do) and full: the writer waits for room
+    instead of dropping the line, or leaving part of it for the next one to glue onto."""
+    read_end, write_end = os.pipe()
+    os.set_blocking(write_end, False)
+    with suppress(BlockingIOError):
+        while True:  # fill the pipe
+            os.write(write_end, b"x" * 4096)
+    stream = os.fdopen(write_end, "w")
+    received = bytearray()
+
+    def read_three_lines() -> None:
+        while received.count(b"\n") < 3:
+            received.extend(os.read(read_end, 65536))
+
+    try:
+        telemetry = Telemetry(log_stream=stream)
+        for status in (200, 201, 202):
+            telemetry.log.info("request", status=status)
+        time.sleep(0.2)  # the writer meets a full pipe
+        reader = threading.Thread(target=read_three_lines, daemon=True)
+        reader.start()
+        reader.join(10)
+        assert not reader.is_alive(), "the lines never came"
+        lines = bytes(received).lstrip(b"x").splitlines()
+        assert [json.loads(line)["status"] for line in lines] == [200, 201, 202]
+        assert telemetry.flush()
+        assert _dropped(telemetry) == 0.0
+    finally:
+        stream.close()
+        os.close(read_end)
+
+
+def test_lifespan_shuts_telemetry_down_off_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Shutting telemetry down waits for the log lines (up to 2 s with a stalled reader): never on the event
+    loop, which other apps in the process may share."""
+    seen: list[str] = []
+
+    def shutdown(_self: Telemetry) -> None:
+        try:
+            asyncio.get_running_loop()
+            seen.append("on the loop")
+        except RuntimeError:
+            seen.append("off the loop")
+
+    monkeypatch.setattr(Telemetry, "shutdown", shutdown)
+    app = create_app(ProxySettings(upstream_base_url=UPSTREAM), Nona(), ner=False)  # its own telemetry
+    with TestClient(app):
+        pass
+    assert seen == ["off the loop"]
 
 
 def test_answer_goes_out_when_the_log_write_fails(upstream: respx.MockRouter) -> None:

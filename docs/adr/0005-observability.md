@@ -51,16 +51,17 @@ NFR-3 says Nona sends nothing anywhere except to the configured upstream.
    - `nona_stream_ttft_overhead_seconds` (histogram, S6), `nona_detection_cache_requests_total{result}`,
      `nona_log_lines_dropped_total` (see 3)
 3. **Logs: structlog JSON** with the deny-by-default field allowlist from deep dive G. Each line carries `trace_id` so logs and traces line up.
-   Writing a line is best effort. A request only hands its rendered line to a writer thread, through a queue of
-   at most 10 000 lines, so a reader of stderr that stalls never blocks requests (#128). A line is dropped and
-   counted in `nona_log_lines_dropped_total` when that queue is full, when writing it fails (stderr closed at
-   shutdown, a broken pipe, a full disk) or when there is no stderr at all (roughly: on a stream with a buffer of
-   its own, a line whose flush failed may still go out later). At shutdown, and again at exit, what's queued gets
-   up to 2 s to go out; with the reader still stalled, those lines are lost. Building the line still happens in
-   the request, so a bug there raises, except while a request is being stopped, where nothing may replace the
-   stop (#122). uvicorn's own messages (startup, and server errors, which Nona's handlers leave rare) still go to
-   stderr directly, through the stdlib handler: they may come out ahead of Nona's queued lines, and a long one
-   may interleave with a Nona line.
+   Writing a line is best effort. A request only hands its rendered line to one writer thread for the whole
+   process (#128), so a reader of stderr that stalls never blocks requests, and every app's lines keep the order
+   they were logged in. A line is dropped and counted in `nona_log_lines_dropped_total` when 10 000 lines are
+   already waiting, when writing it fails (stderr closed at shutdown, a broken pipe, a full disk) or when there
+   is no stderr at all. stderr is written through a private copy of its descriptor, so a writer stuck on a
+   stalled reader can't hang or abort the process at exit; a non-blocking stderr that's full is waited on, not
+   dropped. At shutdown, and again at exit, what's queued gets up to 2 s to go out; with the reader still
+   stalled, those lines are lost. Building the line still happens in the request, so a bug there raises, except
+   while a request is being stopped, where nothing may replace the stop (#122). uvicorn's own messages (startup,
+   and server errors, which Nona's handlers leave rare) still go to stderr directly, through the stdlib handler:
+   they may come out ahead of Nona's queued lines, and a long one may interleave with a Nona line.
 4. **PII-free by construction:**
    - Every span attribute, metric label and log field comes from a typed allowlist (enums and numbers). The telemetry API does not accept free-form strings.
    - Never recorded: text, entity values, hashes of text, URLs with query strings, headers, the upstream API key, or a raw session id.
