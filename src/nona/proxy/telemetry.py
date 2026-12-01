@@ -476,11 +476,15 @@ _LOG_DRAIN_S = 2.0  # at shutdown, and again at exit, how long what's queued may
 
 
 def _stderr_descriptor(stream: TextIO) -> int | None:
-    """The descriptor to write `stream` through, if it's stderr-like: a plain text stream over a real file
-    that doesn't own its descriptor (`closefd=False`, as `sys.stderr`), with ASCII written as is (no
-    byte-order mark) and no newline translation. Anything else (a log file, a gzip file, a socket, a wrapper
-    such as a notebook's output or a tee, a StringIO) keeps its own encoder, newline and compression."""
+    """The descriptor to write `stream` through, if it's stderr-like, on POSIX: a plain text stream over a
+    real file that doesn't own its descriptor (`closefd=False`) and holds no more than a partial line
+    (line-buffered or write-through), as `sys.stderr` always is, with ASCII written as is (no byte-order
+    mark). Anything else (a log file, a gzip file, a socket, a block-buffered stdout, a wrapper such as a
+    notebook's output or a tee, a StringIO) is written through itself, keeping its own buffer, encoder,
+    newline and compression."""
     if type(stream) is not io.TextIOWrapper or os.linesep != "\n":
+        return None
+    if not (stream.line_buffering or stream.write_through):  # buffered by blocks: what's in it goes first
         return None
     raw = getattr(stream.buffer, "raw", stream.buffer)  # unbuffered (`python -u`): the FileIO itself
     if type(raw) is not io.FileIO or raw.closefd:
@@ -498,7 +502,8 @@ class _Sink:
     on a stalled reader then holds no lock of Python's, which at exit would abort the process ("could not
     acquire lock for <stderr>... possibly due to daemon threads"); a full non-blocking stderr is waited on; a
     later redirection of fd 2 (a log reopened after rotation) is followed. Any other stream is written through
-    itself; a wrapper around stderr isn't safe from that abort."""
+    itself; a wrapper around stderr, or stderr on Windows, isn't safe from that abort. A write that goes out
+    in part before failing (a full disk) leaves a fragment the next line is glued to."""
 
     def __init__(self, stream: TextIO) -> None:
         self.stream = stream

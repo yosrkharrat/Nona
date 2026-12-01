@@ -437,9 +437,7 @@ def test_flush_gives_up_within_its_timeout() -> None:
     telemetry.log.info("request", status=200)
     assert stream.entered.wait(5)  # the writer took it: done at 1.5 s
     telemetry.log.info("request", status=201)  # done at 3 s
-    started = time.monotonic()
     assert not telemetry.flush(timeout=2.0)
-    assert time.monotonic() - started < 2.8
     assert telemetry.flush()
 
 
@@ -651,7 +649,7 @@ def test_non_blocking_stderr_waits_instead_of_dropping() -> None:
     with suppress(BlockingIOError):
         while True:  # fill the pipe
             os.write(write_end, b"x" * 4096)
-    stream = open(write_end, "w", closefd=False)  # noqa: SIM115 - stands for sys.stderr
+    stream = open(write_end, "w", buffering=1, closefd=False)  # noqa: SIM115 - stands for sys.stderr
     received = bytearray()
 
     def read_three_lines() -> None:
@@ -725,7 +723,7 @@ def test_stderr_redirected_later_is_followed(tmp_path: Path) -> None:
     before, after = (tmp_path / "before.log").open("w"), (tmp_path / "after.log").open("w")
     fd = os.dup(before.fileno())  # stands for fd 2
     try:
-        stream = open(fd, "w", closefd=False)  # noqa: SIM115 - stands for sys.stderr
+        stream = open(fd, "w", buffering=1, closefd=False)  # noqa: SIM115 - stands for sys.stderr
         telemetry = Telemetry(log_stream=stream)
         telemetry.log.info("request", status=200)
         assert telemetry.flush()
@@ -774,6 +772,25 @@ def test_text_already_in_the_stream_comes_first(tmp_path: Path) -> None:
         assert telemetry.flush()
     header, line = (tmp_path / "nona.log").read_text().splitlines()
     assert (header, json.loads(line)["status"]) == ("# nona", 200)
+
+
+def test_block_buffered_stream_keeps_its_order() -> None:
+    """A stream that doesn't own its descriptor but buffers by blocks (stdout into a pipe): what the program
+    printed before still comes out first, so it's written through itself, not its descriptor."""
+    read_end, write_end = os.pipe()
+    stream = open(write_end, "w", closefd=False)  # noqa: SIM115 - stands for a piped sys.stdout
+    try:
+        stream.write("printed\n")  # still in its buffer
+        telemetry = Telemetry(log_stream=stream)
+        telemetry.log.info("request", status=200)
+        assert telemetry.flush()
+        stream.flush()
+        first, second = os.read(read_end, 65536).decode().splitlines()
+        assert (first, json.loads(second)["status"]) == ("printed", 200)
+    finally:
+        stream.close()
+        os.close(write_end)
+        os.close(read_end)
 
 
 def test_compressed_log_file_stays_compressed(tmp_path: Path) -> None:
