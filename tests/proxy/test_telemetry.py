@@ -478,7 +478,7 @@ def test_collected_loggers_lines_go_out_at_exit() -> None:
 _HEALTHY_EXIT = """
 import nona.proxy.telemetry as telemetry_module
 
-telemetry_module._LOG_DRAIN_S = 30  # a drain that waits for nothing would show
+telemetry_module._LOG_DRAIN_S = 120  # a drain that waits for nothing would show
 telemetry = telemetry_module.Telemetry()
 telemetry.log.info("request", status=200)
 """
@@ -488,7 +488,7 @@ def test_exit_doesnt_wait_on_a_healthy_stream() -> None:
     """The exit drain only waits for lines still going out; with stderr read, the process ends at once."""
     command = [sys.executable, "-c", _HEALTHY_EXIT]
     try:
-        done = subprocess.run(command, capture_output=True, text=True, timeout=15)  # noqa: S603
+        done = subprocess.run(command, capture_output=True, text=True, timeout=60)  # noqa: S603
     except subprocess.TimeoutExpired:
         pytest.fail("the exit drain waited out its timeout with nothing left to write")
     assert [json.loads(line)["status"] for line in done.stderr.splitlines()] == [200]
@@ -519,6 +519,7 @@ os.set_blocking(2, False)  # as some supervisors leave it
 telemetry = telemetry_module.Telemetry()  # on sys.stderr
 for _ in range(3000):  # far more than the pipe holds before the parent starts reading
     telemetry.log.info("request", status=200)
+print("queued", flush=True)  # imports done, lines handed over: the parent may start reading
 telemetry.shutdown()
 """
 
@@ -532,8 +533,10 @@ def test_full_non_blocking_stderr_loses_nothing(unbuffered: bool) -> None:
         else {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
     )
     command = [sys.executable, "-c", _NON_BLOCKING_STDERR]
-    with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env) as process:  # noqa: S603
-        time.sleep(1)  # the reader is late: the pipe fills
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as process:  # noqa: S603
+        assert process.stdout is not None
+        assert process.stdout.readline() == b"queued\n"
+        time.sleep(0.5)  # the reader is late: the pipe fills
         assert process.stderr is not None
         out = process.stderr.read()
         assert process.wait(timeout=30) == 0

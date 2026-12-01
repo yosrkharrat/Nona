@@ -542,17 +542,20 @@ class _Writer:
                 dropped.inc()
                 return
             if self._thread is None or not self._thread.is_alive():
-                thread = threading.Thread(target=self._run, name="nona-log-writer", daemon=True)
+                # Recorded before it starts: nothing raised in between (Ctrl+C) can leave a second writer.
+                previous, self._thread = (
+                    self._thread,
+                    threading.Thread(target=self._run, name="nona-log-writer", daemon=True),
+                )
                 try:
-                    thread.start()
+                    self._thread.start()
                 except RuntimeError:  # at the thread limit, or the interpreter shutting down
+                    self._thread = previous
                     dropped.inc()
                     return
-                self._thread = thread
+            # Under the lock, lines and `flush` markers keep their order; counted once queued.
+            self._lines.put((sink, line, dropped))
             self._pending += 1
-            self._lines.put(
-                (sink, line, dropped)
-            )  # under the lock: lines and `flush` markers keep their order
 
     def flush(self, timeout: float) -> bool:
         """Waits until every line handed over so far went out (or was dropped); False after `timeout`."""

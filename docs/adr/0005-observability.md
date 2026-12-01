@@ -60,7 +60,8 @@ NFR-3 says Nona sends nothing anywhere except to the configured upstream.
    descriptor (a later redirection of fd 2, such as a log reopened after rotation, is followed), so on POSIX a
    writer stuck on a stalled reader can't hang or abort the process at exit; a non-blocking stderr that's full is
    waited on, not dropped. A partial line already written to stderr by someone else (no newline yet) may end up
-   after a Nona line. Any other stream (a log file passed in) is written through itself; a caller that closes it
+   after a Nona line. Any other stream (a log file handed to `Telemetry` in code, stderr wrapped or on Windows)
+   is written through itself, from the writer thread, so nothing else should write to it; a caller that closes it
    flushes first, or the lines still queued are dropped. A write that goes out in part before failing (a full
    disk) leaves a fragment the next line is glued to. At shutdown, and again at exit, what's queued gets up to 2
    s to go out; with the reader still stalled, those lines are lost. Building the line still happens in the
