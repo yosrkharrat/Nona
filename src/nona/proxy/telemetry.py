@@ -337,7 +337,7 @@ class Metrics:
         )  # fmt: skip
         self.log_dropped = Counter(
             "nona_log_lines_dropped",
-            "Log lines dropped because the log stream failed.",
+            "Log lines dropped: too many waiting, the write failed, or no log stream.",
             registry=self.registry,
         )
 
@@ -484,7 +484,7 @@ def _stderr_descriptor(stream: TextIO) -> int | None:
     newline and compression."""
     if type(stream) is not io.TextIOWrapper or os.linesep != "\n":
         return None
-    if not (stream.line_buffering or stream.write_through):  # buffered by blocks: what's in it goes first
+    if not (stream.line_buffering or type(stream.buffer) is io.FileIO):  # bytes may wait in it: they go first
         return None
     raw = getattr(stream.buffer, "raw", stream.buffer)  # unbuffered (`python -u`): the FileIO itself
     if type(raw) is not io.FileIO or raw.closefd:
@@ -588,7 +588,8 @@ def _after_fork() -> None:
     _WRITER = _Writer()
 
 
-os.register_at_fork(after_in_child=_after_fork)
+if hasattr(os, "register_at_fork"):  # POSIX only
+    os.register_at_fork(after_in_child=_after_fork)
 
 
 @atexit.register

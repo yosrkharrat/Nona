@@ -842,6 +842,22 @@ def test_lifespan_shuts_telemetry_down_even_without_a_thread(monkeypatch: pytest
     assert shut == [True]
 
 
+def test_lifespan_shutdown_error_is_raised_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Shutdown itself fails (an exporter's shutdown raising): its error comes out, and it isn't mistaken for
+    a thread that couldn't start and run again on the loop."""
+    calls: list[bool] = []
+
+    def failing(_self: Telemetry) -> None:
+        calls.append(True)
+        raise RuntimeError("exporter failed")
+
+    monkeypatch.setattr(Telemetry, "shutdown", failing)
+    app = create_app(ProxySettings(upstream_base_url=UPSTREAM), Nona(), ner=False)  # its own telemetry
+    with pytest.raises(RuntimeError, match="exporter failed"), TestClient(app):
+        pass
+    assert calls == [True]
+
+
 def test_lifespan_shuts_telemetry_down_off_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     """Shutting telemetry down waits for the log lines (up to 2 s with a stalled reader): never on the event
     loop, which other apps in the process may share."""

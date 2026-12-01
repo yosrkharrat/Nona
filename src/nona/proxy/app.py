@@ -91,6 +91,27 @@ class _CleanStops:
             raise rest from None
 
 
+async def _shut_down(telemetry: Telemetry) -> None:
+    """`telemetry.shutdown` waits for the log lines (up to 2 s with a stalled reader): in a thread of its
+    own, off the loop and not in the shared thread pool, whose slots abandoned detections may all hold. If no
+    thread can be started, here, rather than not at all. Its own error comes out as raised."""
+
+    def in_thread() -> BaseException | None:
+        try:
+            telemetry.shutdown()
+        except Exception as exc:  # handed back: a RuntimeError here isn't a thread that couldn't start
+            return exc
+        return None
+
+    try:
+        error = await anyio.to_thread.run_sync(in_thread, limiter=anyio.CapacityLimiter(1))
+    except RuntimeError:  # no thread can be started
+        telemetry.shutdown()
+        return
+    if error is not None:
+        raise error
+
+
 def create_app(
     settings: ProxySettings,
     nona: Nona | Mapping[str, Nona],
@@ -125,10 +146,7 @@ def create_app(
                 # It waits for the log lines: off the loop, and not in the shared thread pool, whose slots
                 # abandoned detections may all hold.
                 with anyio.CancelScope(shield=True):  # even when the lifespan is torn down by cancellation
-                    try:
-                        await anyio.to_thread.run_sync(telemetry.shutdown, limiter=anyio.CapacityLimiter(1))
-                    except RuntimeError:  # no thread can be started: here, rather than not at all
-                        telemetry.shutdown()
+                    await _shut_down(telemetry)
 
     # No slash redirects: a 307 from `/v1/nona/anonymize/` would show a caller who isn't local that the
     # inspection route exists.
