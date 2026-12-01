@@ -13,6 +13,7 @@ import threading
 import time
 import traceback
 from collections.abc import Iterator, Sequence
+from pathlib import Path
 
 import pytest
 import respx
@@ -459,6 +460,40 @@ def test_queued_lines_go_out_at_exit() -> None:
     done = subprocess.run(command, capture_output=True, text=True, timeout=60)  # noqa: S603
     assert done.returncode == 0, done.stderr
     assert [json.loads(line)["status"] for line in done.stderr.splitlines()] == [200, 201, 202, 203, 204]
+
+
+_HEALTHY_EXIT = """
+import nona.proxy.telemetry as telemetry_module
+
+telemetry_module._LOG_DRAIN_S = 30  # a drain that waits for nothing would show
+telemetry = telemetry_module.Telemetry()
+telemetry.log.info("request", status=200)
+"""
+
+
+def test_exit_doesnt_wait_on_a_healthy_stream() -> None:
+    """The exit drain only waits for lines still going out; with stderr read, the process ends at once."""
+    command = [sys.executable, "-c", _HEALTHY_EXIT]
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, timeout=15)  # noqa: S603
+    except subprocess.TimeoutExpired:
+        pytest.fail("the exit drain waited out its timeout with nothing left to write")
+    assert [json.loads(line)["status"] for line in done.stderr.splitlines()] == [200]
+
+
+def test_closed_file_drops_the_line_instead_of_writing_elsewhere(tmp_path: Path) -> None:
+    """A log file closed under the logger: its descriptor number may already be another file's, or a
+    socket's. The line is dropped and counted, never written there."""
+    first = (tmp_path / "first.log").open("w")
+    telemetry = Telemetry(log_stream=first)
+    telemetry.log.info("request", status=200)
+    assert telemetry.flush()
+    first.close()
+    with (tmp_path / "second.log").open("w"):  # takes the lowest free descriptor: likely the one just freed
+        telemetry.log.info("request", status=201)
+        assert telemetry.flush()
+    assert (tmp_path / "second.log").read_text() == ""
+    assert _dropped(telemetry) == 1.0
 
 
 _STALLED_AT_EXIT = """

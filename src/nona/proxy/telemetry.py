@@ -491,6 +491,8 @@ def _line_writer(stream: TextIO) -> Callable[[str], None]:
     encoding = getattr(stream, "encoding", None) or "utf-8"
 
     def to_descriptor(line: str) -> None:
+        if getattr(stream, "closed", False):  # its descriptor may already be another file's, or a socket's
+            raise ValueError("I/O operation on closed file")
         data = memoryview(line.encode(encoding, "backslashreplace"))
         while data:
             data = data[os.write(fd, data) :]
@@ -516,7 +518,8 @@ def _write_lines(write: Callable[[str], None], lines: queue.Queue[object], dropp
 
 
 def _stop_quietly(lines: queue.Queue[object]) -> None:
-    """When the logger is garbage-collected: let its writer thread end, without waiting on it."""
+    """When the logger is garbage-collected: let its writer thread end, without waiting on it. With the queue
+    full (a reader stalled), the stop is lost and the thread stays, idle, once the reader is back."""
     with suppress(queue.Full):
         lines.put_nowait(_STOP)
 
@@ -553,7 +556,9 @@ class _LineLogger:
                 daemon=True,
             )
             self._writer.start()
-            weakref.finalize(self, _stop_quietly, self._lines)
+            # On garbage collection only: at exit, `_drain_at_exit` writes what's queued, and a stop put first
+            # (finalizers run before older exit hooks) would leave it waiting on a writer already gone.
+            weakref.finalize(self, _stop_quietly, self._lines).atexit = False
             _LIVE.add(self)
 
     def msg(self, message: str) -> None:
