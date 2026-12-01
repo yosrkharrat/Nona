@@ -51,11 +51,14 @@ NFR-3 says Nona sends nothing anywhere except to the configured upstream.
    - `nona_stream_ttft_overhead_seconds` (histogram, S6), `nona_detection_cache_requests_total{result}`,
      `nona_log_lines_dropped_total` (see 3)
 3. **Logs: structlog JSON** with the deny-by-default field allowlist from deep dive G. Each line carries `trace_id` so logs and traces line up.
-   Writing a line is best effort: if the stream fails or is missing (stderr closed at shutdown or at start, a
-   broken pipe, a full disk), the line is dropped and counted in `nona_log_lines_dropped_total` (roughly: a line
-   whose flush failed may still go out later). A failing or missing log stream never fails or changes the
-   request that writes it; any other error from the log pipeline is a bug and raises, except while a request is
-   being stopped, where nothing may replace the stop (#122).
+   Writing a line is best effort. A request only hands its rendered line to a writer thread, through a queue of
+   at most 10 000 lines, so a reader of stderr that stalls never blocks requests (#128). A line is dropped and
+   counted in `nona_log_lines_dropped_total` when that queue is full, when writing it fails (stderr closed at
+   shutdown, a broken pipe, a full disk) or when there is no stderr at all (roughly: a line whose flush failed
+   may still go out later). At shutdown, what's queued gets 2 s to go out. Building the line still happens in
+   the request, so a bug there raises, except while a request is being stopped, where nothing may replace the
+   stop (#122). uvicorn's own messages (startup, and server errors, which Nona's handlers leave rare) still go
+   to stderr directly, through the stdlib handler.
 4. **PII-free by construction:**
    - Every span attribute, metric label and log field comes from a typed allowlist (enums and numbers). The telemetry API does not accept free-form strings.
    - Never recorded: text, entity values, hashes of text, URLs with query strings, headers, the upstream API key, or a raw session id.

@@ -59,6 +59,7 @@ class Observed:
         return self.spans.get_finished_spans()
 
     def lines(self) -> list[dict[str, object]]:
+        assert self.telemetry.flush()
         return [json.loads(line) for line in self.logs.getvalue().splitlines()]
 
     def scrape(self) -> str:
@@ -157,6 +158,7 @@ def test_failed_span_has_no_message(upstream: respx.MockRouter) -> None:
     (line,) = o.lines()
     assert line["event"] == "internal_error"
     assert line["error_type"] == "RuntimeError"
+    assert o.telemetry.flush()
     assert "Ahmed" not in o.logs.getvalue()
 
 
@@ -234,6 +236,7 @@ def test_log_allowlist_drops_unknown_fields_and_values() -> None:
     telemetry = Telemetry(log_stream=logs)
     telemetry.log.info("request", route="/v1/Ahmed", body="Ahmed", status=200, entities={"Ahmed": 1})
     telemetry.log.info("Ahmed Ben Salem")
+    assert telemetry.flush()
     first, second = (json.loads(line) for line in logs.getvalue().splitlines())
     assert first == {
         "event": "request",
@@ -245,6 +248,10 @@ def test_log_allowlist_drops_unknown_fields_and_values() -> None:
     assert "event" not in second
     assert second["dropped_fields"] == 1
     assert "Ahmed" not in logs.getvalue()
+
+
+def _dropped(telemetry: Telemetry) -> float | None:
+    return telemetry.metrics.registry.get_sample_value("nona_log_lines_dropped_total")
 
 
 class _FailingStream(io.StringIO):
@@ -268,10 +275,11 @@ def _closed() -> io.StringIO:
         _closed(),  # stderr closed at shutdown
         _FailingStream(BrokenPipeError()),  # stderr piped into a process that exited
         _FailingStream(OSError(9, "Bad file descriptor")),  # the descriptor itself closed
+        _FailingStream(UnicodeEncodeError("ascii", "é", 0, 1, "no")),  # whatever else writing raises
     ],
 )
 def test_log_write_failing_drops_the_line(stream: io.StringIO) -> None:
-    """#126: a gone log stream is no reason to fail what logs, at any level; each dropped line counts."""
+    """#126: a failing log stream is no reason to fail what logs, at any level; each dropped line counts."""
     telemetry = Telemetry(log_stream=stream, log_level=logging.DEBUG)
     log = telemetry.log
     calls = [
@@ -288,15 +296,8 @@ def test_log_write_failing_drops_the_line(stream: io.StringIO) -> None:
     for call in calls:
         call("request", status=200)
     log.log(logging.INFO, "request", status=200)
-    dropped = telemetry.metrics.registry.get_sample_value("nona_log_lines_dropped_total")
-    assert dropped == len(calls) + 1
-
-
-def test_value_error_from_an_open_stream_raises() -> None:
-    """A `ValueError` from an open stream (an encoding it can't take, a bug) is not a gone stream."""
-    telemetry = Telemetry(log_stream=_FailingStream(UnicodeEncodeError("ascii", "é", 0, 1, "no")))
-    with pytest.raises(UnicodeEncodeError):
-        telemetry.log.info("request", status=200)
+    assert telemetry.flush()
+    assert _dropped(telemetry) == len(calls) + 1
 
 
 def test_no_stderr_drops_every_line(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -305,52 +306,40 @@ def test_no_stderr_drops_every_line(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "stderr", None)
     telemetry = Telemetry()
     telemetry.log.info("startup", status=200)
-    assert telemetry.metrics.registry.get_sample_value("nona_log_lines_dropped_total") == 1.0
+    assert telemetry.flush()
+    assert _dropped(telemetry) == 1.0
 
 
 class _FailsOnce(io.StringIO):
     """Fails the second write, before any of it goes out (a broken pipe, EAGAIN, a full disk)."""
 
-    def __init__(self) -> None:
+    def __init__(self, error: Exception) -> None:
         super().__init__()
         self.writes = 0
+        self.error = error
 
     def write(self, s: str) -> int:
         self.writes += 1
         if self.writes == 2:
-            raise BrokenPipeError
+            raise self.error
         return super().write(s)
 
 
-def test_failed_write_leaves_no_half_line() -> None:
-    """#126: message and newline go out in one write (`print` writes them apart): a failure can't fall
-    between the two and glue the next line onto this one."""
-    stream = _FailsOnce()
+@pytest.mark.parametrize("error", [BrokenPipeError(), RuntimeError("a bug in the stream")])
+def test_writer_keeps_going_after_a_failed_write(error: Exception) -> None:
+    """#126/#128: a failed write drops that line only; the writer goes on with the next, and message and
+    newline go out in one write (`print` writes them apart), so a failure can't glue two lines together."""
+    stream = _FailsOnce(error)
     telemetry = Telemetry(log_stream=stream)
     for status in (200, 201, 202):
         telemetry.log.info("request", status=status)
+    assert telemetry.flush()
     assert [json.loads(line)["status"] for line in stream.getvalue().splitlines()] == [200, 202]
-
-
-class _Bare:
-    """A file-like object with only `write` and `flush`, no `closed`."""
-
-    def write(self, s: str) -> int:
-        raise ValueError("a bug in the stream")
-
-    def flush(self) -> None:
-        pass
-
-
-def test_value_error_from_a_stream_without_closed_raises() -> None:
-    """A stream that doesn't say it's closed is open: its `ValueError` is a bug, not a gone stream."""
-    telemetry = Telemetry(log_stream=_Bare())  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="a bug in the stream"):
-        telemetry.log.info("request", status=200)
+    assert _dropped(telemetry) == 1.0
 
 
 class _Gate(io.StringIO):
-    """The first write waits until released."""
+    """The first write waits until released: a reader that stopped reading."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -363,21 +352,86 @@ class _Gate(io.StringIO):
         return super().write(s)
 
 
+def _logs_in_time(telemetry: Telemetry, status: int) -> bool:
+    """Whether `log.info` returned within a second (in a thread, so a blocked call can't hang the test)."""
+    call = threading.Thread(target=telemetry.log.info, args=("request",), kwargs={"status": status})
+    call.start()
+    call.join(1)
+    return not call.is_alive()
+
+
+def test_stalled_reader_doesnt_block_the_caller() -> None:
+    """#128: the reader of stderr stopped reading. Logging hands the line over and returns; it goes out once
+    the reader is back."""
+    stream = _Gate()
+    telemetry = Telemetry(log_stream=stream)
+    try:
+        assert _logs_in_time(telemetry, 200)
+        assert stream.entered.wait(5)  # the writer is stuck on the first line
+        assert _logs_in_time(telemetry, 201)
+    finally:
+        stream.release.set()
+    assert telemetry.flush()
+    assert [json.loads(line)["status"] for line in stream.getvalue().splitlines()] == [200, 201]
+
+
+def test_full_queue_drops_and_counts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#128: with the reader stalled, lines wait in a bounded queue; past it, they're dropped and counted."""
+    monkeypatch.setattr("nona.proxy.telemetry._LOG_QUEUE_LINES", 2)
+    stream = _Gate()
+    telemetry = Telemetry(log_stream=stream)
+    try:
+        telemetry.log.info("request", status=200)
+        assert stream.entered.wait(5)  # the writer holds 200; the queue is empty
+        for status in (201, 202, 203, 204):
+            assert _logs_in_time(telemetry, status)
+    finally:
+        stream.release.set()
+    assert telemetry.flush()
+    assert [json.loads(line)["status"] for line in stream.getvalue().splitlines()] == [200, 201, 202]
+    assert _dropped(telemetry) == 2.0
+
+
+def test_shutdown_writes_what_is_queued() -> None:
+    stream = io.StringIO()
+    telemetry = Telemetry(log_stream=stream)
+    for status in (200, 201):
+        telemetry.log.info("request", status=status)
+    telemetry.shutdown()
+    assert [json.loads(line)["status"] for line in stream.getvalue().splitlines()] == [200, 201]
+    telemetry.log.info("request", status=202)  # after shutdown: nobody writes it any more
+    assert _dropped(telemetry) == 1.0
+
+
+def test_shutdown_doesnt_wait_forever_on_a_stalled_reader(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#128: at shutdown with the reader still stalled, what's queued gets a short while, then is left."""
+    monkeypatch.setattr("nona.proxy.telemetry._LOG_DRAIN_S", 0.1)
+    stream = _Gate()
+    telemetry = Telemetry(log_stream=stream)
+    try:
+        telemetry.log.info("request", status=200)
+        assert stream.entered.wait(5)
+        done = threading.Thread(target=telemetry.shutdown)
+        done.start()
+        done.join(2)
+        assert not done.is_alive()
+    finally:
+        stream.release.set()
+
+
 def test_loggers_on_one_stream_take_turns() -> None:
     """Two apps in one process logging to the same stderr: one line waits for the other, so they can't mix."""
     stream = _Gate()
     first, second = Telemetry(log_stream=stream), Telemetry(log_stream=stream)
-    one = threading.Thread(target=first.log.info, args=("request",), kwargs={"status": 200})
-    one.start()
-    assert stream.entered.wait(5)
-    two = threading.Thread(target=second.log.info, args=("request",), kwargs={"status": 201})
-    two.start()
-    two.join(0.2)
-    waited = two.is_alive()
-    stream.release.set()
-    one.join(5)
-    two.join(5)
-    assert waited
+    try:
+        first.log.info("request", status=200)
+        assert stream.entered.wait(5)  # first's writer is inside `write`
+        second.log.info("request", status=201)
+        assert not second.flush(timeout=0.2)  # second's writer waits for first's line
+    finally:
+        stream.release.set()
+    assert first.flush()
+    assert second.flush()
     assert [json.loads(line)["status"] for line in stream.getvalue().splitlines()] == [200, 201]
 
 
@@ -679,7 +733,8 @@ def test_closed_log_stream_on_a_stop_keeps_the_stop(error: BaseException) -> Non
     o = Observed()
     o.logs.close()
     assert _dispatch_raising(o, error) is error
-    assert o.telemetry.metrics.registry.get_sample_value("nona_log_lines_dropped_total") == 1.0
+    assert o.telemetry.flush()
+    assert _dropped(o.telemetry) == 1.0
 
 
 @pytest.mark.parametrize("error", [asyncio.CancelledError(), Stop()])

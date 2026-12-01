@@ -17,13 +17,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import queue
 import re
 import sys
 import threading
 import time
+import weakref
 from collections import Counter as Tally
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Literal, TextIO
@@ -465,45 +467,86 @@ def _tracer_provider(settings: ProxySettings) -> trace.TracerProvider:
 
 
 _LOG_LOCK = threading.Lock()  # one for every log line: they all go to stderr, so two apps' lines can't mix
+_LOG_QUEUE_LINES = 10_000  # lines waiting for a stalled reader; past that, dropped and counted
+_LOG_DRAIN_S = 2.0  # at shutdown, how long what's queued may take to go out
+_STOP = object()
 
 
-def _gone(stream: TextIO) -> bool:
-    """A `ValueError` from a closed stream means it's gone; from an open one, it's a bug. A stream that can't
-    say (a detached TextIOWrapper raises `ValueError` again) is gone; one without `closed` is open."""
-    try:
-        return bool(getattr(stream, "closed", False))
-    except ValueError:
-        return True
+def _write_lines(stream: TextIO, lines: queue.Queue[object], dropped: Counter) -> None:
+    """The writer thread: one line at a time, in order. A line that fails to go out is dropped and counted,
+    whatever the error: nothing may stop the thread, or every later line would pile up unwritten."""
+    while True:
+        line = lines.get()
+        if line is _STOP:
+            return
+        if isinstance(line, threading.Event):  # `flush`: everything before it went out
+            line.set()
+            continue
+        with _LOG_LOCK:
+            try:
+                stream.write(f"{line}\n")
+                stream.flush()
+            except Exception:  # whatever it is: see the docstring
+                dropped.inc()
+
+
+def _stop_quietly(lines: queue.Queue[object]) -> None:
+    """When the logger is garbage-collected: let its writer thread end, without waiting on it."""
+    with suppress(queue.Full):
+        lines.put_nowait(_STOP)
 
 
 class _LineLogger:
-    """structlog's logger: one JSON line per call, message and newline in one write (`print` writes them
-    apart, and a failure between the two would glue the next line onto this one). Best effort (#126): if
-    the stream fails (`OSError`: a broken pipe, a closed descriptor, a full disk; `ValueError` from a closed
-    stream: stderr closed at shutdown) or there is none (started with stderr closed: `sys.stderr` is None),
-    the line is dropped and counted. A failed flush may still let the line out later, so the count can
-    overstate; a write that goes out in part before failing leaves a fragment the next line is glued to.
-    Any other error is a bug and raises."""
+    """structlog's logger: hands each rendered JSON line to a writer thread through a bounded queue, so a
+    reader of stderr that stalls never blocks the request that logs (#128). Best effort (#126): a line is
+    dropped and counted when the queue is full, when writing it fails (a broken pipe, a closed stream, a full
+    disk...), when there is no stream (started with stderr closed: `sys.stderr` is None), or after `close`.
+    Message and newline go out in one write (`print` writes them apart, and a failure between the two would
+    glue the next line onto this one); a write that goes out in part before failing still leaves a fragment
+    the next line is glued to. A failed flush may let the line out later, so the count can overstate.
+    Building the line (the processors) runs in the caller, so a bug there still raises."""
 
     def __init__(self, stream: TextIO | None, dropped: Counter) -> None:
-        self._stream = stream
         self._dropped = dropped
+        self._lines: queue.Queue[object] = queue.Queue(maxsize=_LOG_QUEUE_LINES)
+        self._closed = stream is None
+        self._writer: threading.Thread | None = None
+        if stream is not None:
+            self._writer = threading.Thread(
+                target=_write_lines, args=(stream, self._lines, dropped), name="nona-log-writer", daemon=True
+            )
+            self._writer.start()
+            weakref.finalize(self, _stop_quietly, self._lines)
 
     def msg(self, message: str) -> None:
-        stream = self._stream
-        if stream is None:
+        if self._closed:
             self._dropped.inc()
             return
-        with _LOG_LOCK:
-            try:
-                stream.write(message + "\n")
-                stream.flush()
-            except ValueError:
-                if not _gone(stream):
-                    raise
-                self._dropped.inc()
-            except OSError:
-                self._dropped.inc()
+        try:
+            self._lines.put_nowait(message)
+        except queue.Full:
+            self._dropped.inc()
+
+    def flush(self, timeout: float) -> bool:
+        """Waits until every line handed over so far went out (or was dropped); False if it took too long."""
+        if self._writer is None or not self._writer.is_alive():
+            return True
+        done = threading.Event()
+        try:
+            self._lines.put(done, timeout=timeout)
+        except queue.Full:
+            return False
+        return done.wait(timeout)
+
+    def close(self, timeout: float) -> None:
+        """Writes out what's queued, waiting at most `timeout`; later lines are dropped and counted."""
+        self._closed = True
+        if self._writer is None:
+            return
+        deadline = time.monotonic() + timeout
+        with suppress(queue.Full):
+            self._lines.put(_STOP, timeout=timeout)
+            self._writer.join(max(0.0, deadline - time.monotonic()))
 
     # Every name a bound logger may call, whatever the level.
     log = debug = info = warn = warning = msg
@@ -523,8 +566,11 @@ class Telemetry:
         self._provider = tracer_provider if tracer_provider is not None else trace.NoOpTracerProvider()
         self.tracer = self._provider.get_tracer("nona")
         self.metrics = Metrics()
+        self._lines = _LineLogger(
+            log_stream if log_stream is not None else sys.stderr, self.metrics.log_dropped
+        )
         self.log: structlog.typing.FilteringBoundLogger = structlog.wrap_logger(
-            _LineLogger(log_stream if log_stream is not None else sys.stderr, self.metrics.log_dropped),
+            self._lines,
             wrapper_class=structlog.make_filtering_bound_logger(log_level),
             processors=[
                 structlog.processors.add_log_level,
@@ -539,8 +585,14 @@ class Telemetry:
         level = logging.getLevelNamesMapping()[settings.log_level.upper()]
         return cls(tracer_provider=_tracer_provider(settings), log_level=level)
 
+    def flush(self, timeout: float = 5.0) -> bool:
+        """Waits until every log line so far went out (or was dropped); False if that took over `timeout`."""
+        return self._lines.flush(timeout)
+
     def shutdown(self) -> None:
-        """Flush and stop the span exporter, if any."""
+        """Writes out the queued log lines (a stalled reader gets `_LOG_DRAIN_S`, then they're left), then
+        flushes and stops the span exporter, if any."""
+        self._lines.close(_LOG_DRAIN_S)
         shutdown = getattr(self._provider, "shutdown", None)
         if callable(shutdown):
             shutdown()

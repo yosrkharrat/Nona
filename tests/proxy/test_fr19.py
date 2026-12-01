@@ -149,6 +149,7 @@ def test_no_gold_value_in_telemetry(upstream: respx.MockRouter, caplog: pytest.L
             requests += 2
 
     finished = spans.get_finished_spans()
+    assert telemetry.flush()
     log_lines = logs.getvalue().splitlines()
     assert len(log_lines) == requests  # one line per request, nothing else
     assert sum(s.name == "nona.request" for s in finished) == requests
