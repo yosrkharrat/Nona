@@ -464,29 +464,50 @@ def _tracer_provider(settings: ProxySettings) -> trace.TracerProvider:
     return provider
 
 
+class _Stream:
+    """What the loggers writing to one stream share: a lock, so their lines take turns, and whether the last
+    write failed, so the next line starts on a line of its own instead of after a fragment."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.broken = False
+
+
+_STREAMS: dict[int, _Stream] = {}  # by `id(stream)`, like structlog's own per-file locks
+
+
 class _LineLogger:
     """structlog's logger: one JSON line per call, message and newline in one write (`print` writes them
-    apart, and a failure between the two would glue the next line onto this one). Best effort (#126): if the
-    stream fails (stderr closed at shutdown: `ValueError`; a broken pipe, a closed descriptor, a full disk:
-    `OSError`) or there is none (started with stderr closed: `sys.stderr` is None), the line is dropped and
-    counted. A flush that fails may still let the line out later, so the count can overstate. Any other error
-    is a bug and raises."""
+    apart, and a failure between the two would glue the next line onto this one). Best effort (#126): if
+    the stream fails (`OSError`: a broken pipe, a closed descriptor, a full disk; `ValueError` from a closed
+    stream: stderr closed at shutdown) or there is none (started with stderr closed: `sys.stderr` is None),
+    the line is dropped and counted. A failed flush may still let the line out later, so the count can
+    overstate. Any other error is a bug and raises."""
 
     def __init__(self, stream: TextIO | None, dropped: Counter) -> None:
         self._stream = stream
         self._dropped = dropped
-        self._lock = threading.Lock()
+        self._shared = _STREAMS.setdefault(id(stream), _Stream())
 
     def msg(self, message: str) -> None:
-        if self._stream is None:
+        stream, shared = self._stream, self._shared
+        if stream is None:
             self._dropped.inc()
             return
-        with self._lock:
+        with shared.lock:
             try:
-                self._stream.write(message + "\n")
-                self._stream.flush()
-            except (ValueError, OSError):
+                stream.write(("\n" if shared.broken else "") + message + "\n")
+                stream.flush()
+            except ValueError:
+                if not stream.closed:
+                    raise
+                shared.broken = True
                 self._dropped.inc()
+            except OSError:
+                shared.broken = True
+                self._dropped.inc()
+            else:
+                shared.broken = False
 
     # Every name a bound logger may call, whatever the level.
     log = debug = info = warn = warning = msg

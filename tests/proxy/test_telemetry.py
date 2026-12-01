@@ -8,6 +8,7 @@ import io
 import json
 import logging
 import sys
+import threading
 import traceback
 from collections.abc import Iterator, Sequence
 
@@ -255,17 +256,23 @@ class _FailingStream(io.StringIO):
         raise self.error
 
 
+def _closed() -> io.StringIO:
+    stream = io.StringIO()
+    stream.close()  # writing raises `ValueError: I/O operation on closed file`
+    return stream
+
+
 @pytest.mark.parametrize(
-    "error",
+    "stream",
     [
-        ValueError("I/O operation on closed file"),  # stderr closed at shutdown
-        BrokenPipeError(),  # stderr piped into a process that exited
-        OSError(9, "Bad file descriptor"),  # the descriptor itself closed
+        _closed(),  # stderr closed at shutdown
+        _FailingStream(BrokenPipeError()),  # stderr piped into a process that exited
+        _FailingStream(OSError(9, "Bad file descriptor")),  # the descriptor itself closed
     ],
 )
-def test_log_write_failing_drops_the_line(error: Exception) -> None:
+def test_log_write_failing_drops_the_line(stream: io.StringIO) -> None:
     """#126: a gone log stream is no reason to fail what logs, at any level; each dropped line counts."""
-    telemetry = Telemetry(log_stream=_FailingStream(error), log_level=logging.DEBUG)
+    telemetry = Telemetry(log_stream=stream, log_level=logging.DEBUG)
     log = telemetry.log
     calls = [
         log.debug,
@@ -285,18 +292,11 @@ def test_log_write_failing_drops_the_line(error: Exception) -> None:
     assert dropped == len(calls) + 1
 
 
-class _FailsOnce(io.StringIO):
-    """Takes every write but the second."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.writes = 0
-
-    def write(self, s: str) -> int:
-        self.writes += 1
-        if self.writes == 2:
-            raise BlockingIOError(11, "Resource temporarily unavailable")
-        return super().write(s)
+def test_value_error_from_an_open_stream_raises() -> None:
+    """A `ValueError` from an open stream (an encoding it can't take, a bug) is not a gone stream."""
+    telemetry = Telemetry(log_stream=_FailingStream(UnicodeEncodeError("ascii", "é", 0, 1, "no")))
+    with pytest.raises(UnicodeEncodeError):
+        telemetry.log.info("request", status=200)
 
 
 def test_no_stderr_drops_every_line(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -308,14 +308,65 @@ def test_no_stderr_drops_every_line(monkeypatch: pytest.MonkeyPatch) -> None:
     assert telemetry.metrics.registry.get_sample_value("nona_log_lines_dropped_total") == 1.0
 
 
-def test_failed_write_leaves_no_half_line() -> None:
-    """#126: message and newline go out in one write: a failure can't glue the next line onto half of one."""
-    stream = _FailsOnce()
+class _BreaksOnce(io.StringIO):
+    """The second write goes out in part, then fails (a broken pipe, EAGAIN, a full disk); the rest work."""
+
+    def __init__(self, written: int) -> None:
+        super().__init__()
+        self.writes = 0
+        self.written = written
+
+    def write(self, s: str) -> int:
+        self.writes += 1
+        if self.writes == 2:
+            super().write(s[: self.written])
+            raise BrokenPipeError
+        return super().write(s)
+
+
+@pytest.mark.parametrize("written", [0, 10])
+def test_failed_write_doesnt_spoil_the_next_line(written: int) -> None:
+    """#126: a line that failed, wholly or in part, doesn't take the next one with it: message and newline go
+    out in one write, and the line after a failure starts on a line of its own."""
+    stream = _BreaksOnce(written)
     telemetry = Telemetry(log_stream=stream)
     for status in (200, 201, 202):
         telemetry.log.info("request", status=status)
-    lines = [json.loads(line) for line in stream.getvalue().splitlines()]
-    assert [line["status"] for line in lines] == [200, 202]
+    lines = stream.getvalue().splitlines()
+    assert json.loads(lines[0])["status"] == 200
+    assert json.loads(lines[-1])["status"] == 202
+
+
+class _Gate(io.StringIO):
+    """The first write waits until released."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.entered, self.release = threading.Event(), threading.Event()
+
+    def write(self, s: str) -> int:
+        if not self.entered.is_set():
+            self.entered.set()
+            self.release.wait(5)
+        return super().write(s)
+
+
+def test_loggers_on_one_stream_take_turns() -> None:
+    """Two apps in one process logging to the same stderr: one line waits for the other, so they can't mix."""
+    stream = _Gate()
+    first, second = Telemetry(log_stream=stream), Telemetry(log_stream=stream)
+    one = threading.Thread(target=first.log.info, args=("request",), kwargs={"status": 200})
+    one.start()
+    assert stream.entered.wait(5)
+    two = threading.Thread(target=second.log.info, args=("request",), kwargs={"status": 201})
+    two.start()
+    two.join(0.2)
+    waited = two.is_alive()
+    stream.release.set()
+    one.join(5)
+    two.join(5)
+    assert waited
+    assert [json.loads(line)["status"] for line in stream.getvalue().splitlines()] == [200, 201]
 
 
 def test_answer_goes_out_when_the_log_write_fails(upstream: respx.MockRouter) -> None:
