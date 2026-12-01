@@ -337,6 +337,35 @@ def test_failed_write_doesnt_spoil_the_next_line(written: int) -> None:
     assert json.loads(lines[-1])["status"] == 202
 
 
+def test_a_new_stream_doesnt_inherit_a_broken_one() -> None:
+    """A stream at the address of a freed one whose last write failed starts clean: no blank first line.
+    Addresses get reused often but not always, hence the many rounds."""
+    for _ in range(300):
+        broken = _closed()
+        Telemetry(log_stream=broken).log.info("request", status=500)  # dropped: the stream is now "broken"
+        del broken
+        stream = io.StringIO()
+        Telemetry(log_stream=stream).log.info("request", status=200)
+        assert not stream.getvalue().startswith("\n")
+
+
+class _Detached(io.StringIO):
+    """Like a detached TextIOWrapper: writing raises `ValueError`, and so does asking whether it's closed."""
+
+    def write(self, s: str) -> int:
+        raise ValueError("underlying buffer has been detached")
+
+    @property
+    def closed(self) -> bool:  # pyright: ignore[reportIncompatibleVariableOverride]
+        raise ValueError("underlying buffer has been detached")
+
+
+def test_stream_that_cant_say_if_its_closed_is_gone() -> None:
+    telemetry = Telemetry(log_stream=_Detached())
+    telemetry.log.info("request", status=200)
+    assert telemetry.metrics.registry.get_sample_value("nona_log_lines_dropped_total") == 1.0
+
+
 class _Gate(io.StringIO):
     """The first write waits until released."""
 

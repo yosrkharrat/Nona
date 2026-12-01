@@ -21,6 +21,7 @@ import re
 import sys
 import threading
 import time
+import weakref
 from collections import Counter as Tally
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -473,7 +474,19 @@ class _Stream:
         self.broken = False
 
 
-_STREAMS: dict[int, _Stream] = {}  # by `id(stream)`, like structlog's own per-file locks
+# By the stream itself, held weakly: a stream freed goes with its state, so a new one at its address (`id`)
+# doesn't inherit it.
+_STREAMS: weakref.WeakKeyDictionary[TextIO, _Stream] = weakref.WeakKeyDictionary()
+_STREAMS_LOCK = threading.Lock()
+
+
+def _gone(stream: TextIO) -> bool:
+    """A `ValueError` from a closed stream means it's gone; from an open one, it's a bug. A stream that can't
+    say (a detached TextIOWrapper raises again) is gone."""
+    try:
+        return bool(stream.closed)
+    except Exception:  # whatever it raises, it can't take a line
+        return True
 
 
 class _LineLogger:
@@ -482,12 +495,17 @@ class _LineLogger:
     the stream fails (`OSError`: a broken pipe, a closed descriptor, a full disk; `ValueError` from a closed
     stream: stderr closed at shutdown) or there is none (started with stderr closed: `sys.stderr` is None),
     the line is dropped and counted. A failed flush may still let the line out later, so the count can
-    overstate. Any other error is a bug and raises."""
+    overstate. After a failure the next line starts with a newline, so a fragment can't swallow it; when
+    nothing of the failed line went out, that leaves a blank line (JSON-lines readers skip it). Any other
+    error is a bug and raises."""
 
     def __init__(self, stream: TextIO | None, dropped: Counter) -> None:
         self._stream = stream
         self._dropped = dropped
-        self._shared = _STREAMS.setdefault(id(stream), _Stream())
+        self._shared = _Stream()
+        if stream is not None:
+            with _STREAMS_LOCK:
+                self._shared = _STREAMS.setdefault(stream, self._shared)
 
     def msg(self, message: str) -> None:
         stream, shared = self._stream, self._shared
@@ -499,7 +517,7 @@ class _LineLogger:
                 stream.write(("\n" if shared.broken else "") + message + "\n")
                 stream.flush()
             except ValueError:
-                if not stream.closed:
+                if not _gone(stream):
                     raise
                 shared.broken = True
                 self._dropped.inc()
