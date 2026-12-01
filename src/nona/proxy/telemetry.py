@@ -477,12 +477,14 @@ _LOG_DRAIN_S = 2.0  # at shutdown, and again at exit, how long what's queued may
 
 
 class _Sink:
-    """Where one logger's lines go. With a real file (stderr), a private copy of its descriptor (`os.dup`),
-    written with `os.write`: closing the stream can't free the number for another file or socket to take
-    under the writer, and a writer stuck on a stalled reader holds no lock of Python's, which at exit would
-    abort the process ("could not acquire lock for <stderr>... possibly due to daemon threads"). Only for a
-    plain text file: anything else (a test's StringIO, a wrapper around stderr such as a notebook's output or
-    a tee, a descriptor that can't be copied) is written through the stream, and a wrapper around stderr isn't
+    """Where one logger's lines go. A plain text file is written with `os.write` on a descriptor, so a writer
+    stuck on a stalled reader holds no lock of Python's, which at exit would abort the process ("could not
+    acquire lock for <stderr>... possibly due to daemon threads"). stderr doesn't own its descriptor
+    (`closefd=False`): its live one is used, so a later redirection of fd 2 (a log reopened after rotation) is
+    followed, and closing the stream can't free the number. A file that owns its descriptor is written through
+    a private copy (`os.dup`), so closing it can't free the number for another file or socket to take under
+    the writer. Anything else (a test's StringIO, a wrapper around stderr such as a notebook's output or a
+    tee, a descriptor that can't be copied) is written through the stream, and a wrapper around stderr isn't
     safe from that abort. Queued lines hold their sink, so its copy stays open until they're written."""
 
     def __init__(self, stream: TextIO) -> None:
@@ -491,12 +493,14 @@ class _Sink:
         if type(stream) is not io.TextIOWrapper:  # a wrapper (a notebook's output, a tee) must see every line
             return
         try:
-            self.fd = os.dup(stream.fileno())
-        except (OSError, ValueError):  # at the descriptor limit, fd 2 closed under it: through the stream
+            fd = stream.fileno()
+            owned = getattr(stream.buffer.raw, "closefd", True)  # pyright: ignore[reportAttributeAccessIssue]
+            self.fd = os.dup(fd) if owned else fd
+        except (OSError, ValueError, AttributeError):  # at the descriptor limit, fd 2 closed...: the stream
             return
         self.encoding = stream.encoding
-        # On garbage collection only: at exit, the drain may still write through it.
-        weakref.finalize(self, os.close, self.fd).atexit = False
+        if owned:  # on garbage collection only: at exit, the drain may still write through it
+            weakref.finalize(self, os.close, self.fd).atexit = False
 
     def write(self, line: str) -> None:
         if getattr(self.stream, "closed", False):
@@ -536,15 +540,17 @@ class _Writer:
                     return
                 self._thread = thread
             self._pending += 1
-        self._lines.put((sink, line, dropped))
+            self._lines.put(
+                (sink, line, dropped)
+            )  # under the lock: lines and `flush` markers keep their order
 
     def flush(self, timeout: float) -> bool:
         """Waits until every line handed over so far went out (or was dropped); False after `timeout`."""
         with self._lock:
             if self._thread is None or not self._thread.is_alive():
                 return True
-        done = threading.Event()
-        self._lines.put(done)
+            done = threading.Event()
+            self._lines.put(done)
         return done.wait(timeout)
 
     def _run(self) -> None:

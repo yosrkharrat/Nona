@@ -9,6 +9,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
 
+import anyio
 import anyio.to_thread
 import httpx
 from fastapi import FastAPI, Request
@@ -121,7 +122,9 @@ def create_app(
                 yield
         finally:
             if owned:
-                await anyio.to_thread.run_sync(telemetry.shutdown)  # waits for log lines: off the loop
+                # It waits for the log lines: off the loop, and not in the shared thread pool, whose slots
+                # abandoned detections may all hold.
+                await anyio.to_thread.run_sync(telemetry.shutdown, limiter=anyio.CapacityLimiter(1))
 
     # No slash redirects: a 307 from `/v1/nona/anonymize/` would show a caller who isn't local that the
     # inspection route exists.

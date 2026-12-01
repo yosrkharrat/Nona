@@ -671,6 +671,41 @@ def test_wrapper_that_forwards_fileno_still_gets_the_lines() -> None:
     assert [json.loads(line)["status"] for line in "".join(stream.kept).splitlines()] == [200]
 
 
+def test_stderr_redirected_later_is_followed(tmp_path: Path) -> None:
+    """stderr doesn't own its descriptor (`closefd=False`); something may later point fd 2 elsewhere
+    (a log reopened after rotation, a supervisor). The lines follow it."""
+    before, after = (tmp_path / "before.log").open("w"), (tmp_path / "after.log").open("w")
+    fd = os.dup(before.fileno())  # stands for fd 2
+    try:
+        stream = open(fd, "w", closefd=False)  # noqa: SIM115 - stands for sys.stderr
+        telemetry = Telemetry(log_stream=stream)
+        telemetry.log.info("request", status=200)
+        assert telemetry.flush()
+        os.dup2(after.fileno(), fd)  # the redirection
+        telemetry.log.info("request", status=201)
+        assert telemetry.flush()
+    finally:
+        os.close(fd)
+        before.close()
+        after.close()
+    assert json.loads((tmp_path / "before.log").read_text())["status"] == 200
+    assert json.loads((tmp_path / "after.log").read_text())["status"] == 201
+
+
+def test_lifespan_shutdown_doesnt_wait_on_the_shared_thread_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Abandoned detections can hold every slot of anyio's shared thread pool: shutting telemetry down at the
+    end of the lifespan doesn't queue for one."""
+    app = create_app(ProxySettings(upstream_base_url=UPSTREAM), Nona(), ner=False)  # its own telemetry
+    with TestClient(app):
+
+        def pool_full() -> object:
+            raise AssertionError("waited on the shared thread pool")
+
+        monkeypatch.setattr(
+            "anyio._backends._asyncio.AsyncIOBackend.current_default_thread_limiter", staticmethod(pool_full)
+        )
+
+
 def test_lifespan_shuts_telemetry_down_off_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     """Shutting telemetry down waits for the log lines (up to 2 s with a stalled reader): never on the event
     loop, which other apps in the process may share."""
