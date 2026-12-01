@@ -54,7 +54,8 @@ NFR-3 says Nona sends nothing anywhere except to the configured upstream.
    Writing a line is best effort: if the stream fails or is missing (stderr closed at shutdown or at start, a
    broken pipe, a full disk), the line is dropped and counted in `nona_log_lines_dropped_total` (roughly: a line
    whose flush failed may still go out later). A failing or missing log stream never fails or changes the
-   request that writes it; any other error from the log pipeline is a bug and raises.
+   request that writes it; any other error from the log pipeline is a bug and raises, except while a request is
+   being stopped, where nothing may replace the stop (#122).
 4. **PII-free by construction:**
    - Every span attribute, metric label and log field comes from a typed allowlist (enums and numbers). The telemetry API does not accept free-form strings.
    - Never recorded: text, entity values, hashes of text, URLs with query strings, headers, the upstream API key, or a raw session id.
