@@ -25,7 +25,6 @@ import re
 import sys
 import threading
 import time
-import weakref
 from collections import Counter as Tally
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -476,56 +475,44 @@ _LOG_QUEUE_LINES = 10_000  # lines not yet written (the one being written includ
 _LOG_DRAIN_S = 2.0  # at shutdown, and again at exit, how long what's queued may take to go out
 
 
+def _stderr_descriptor(stream: TextIO) -> int | None:
+    """The descriptor to write `stream` through, if it's stderr-like: a plain text stream over a real file
+    that doesn't own its descriptor (`closefd=False`, as `sys.stderr`), with ASCII written as is (no
+    byte-order mark) and no newline translation. Anything else (a log file, a gzip file, a socket, a wrapper
+    such as a notebook's output or a tee, a StringIO) keeps its own encoder, newline and compression."""
+    if type(stream) is not io.TextIOWrapper or os.linesep != "\n":
+        return None
+    raw = getattr(stream.buffer, "raw", stream.buffer)  # unbuffered (`python -u`): the FileIO itself
+    if type(raw) is not io.FileIO or raw.closefd:
+        return None
+    try:
+        if "x".encode(stream.encoding) != b"x":  # a byte-order mark (utf-16, utf-8-sig)
+            return None
+        return stream.fileno()
+    except (OSError, ValueError, LookupError):
+        return None
+
+
 class _Sink:
-    """Where one logger's lines go. A plain text file is written with `os.write` on a descriptor, so a writer
-    stuck on a stalled reader holds no lock of Python's, which at exit would abort the process ("could not
-    acquire lock for <stderr>... possibly due to daemon threads"). stderr doesn't own its descriptor
-    (`closefd=False`): its live one is used, so a later redirection of fd 2 (a log reopened after rotation) is
-    followed, and closing the stream can't free the number. A file that owns its descriptor is written through
-    a private copy (`os.dup`), so closing it can't free the number for another file or socket to take under
-    the writer. Anything else (a test's StringIO, a wrapper around stderr such as a notebook's output or a
-    tee, an encoding with a byte-order mark, a descriptor that can't be copied) is written through the stream,
-    and a wrapper around stderr isn't safe from that abort. Queued lines hold their sink, so its copy stays
-    open until they're written."""
+    """Where one logger's lines go. stderr is written with `os.write` on its live descriptor: a writer stuck
+    on a stalled reader then holds no lock of Python's, which at exit would abort the process ("could not
+    acquire lock for <stderr>... possibly due to daemon threads"); a full non-blocking stderr is waited on; a
+    later redirection of fd 2 (a log reopened after rotation) is followed. Any other stream is written through
+    itself; a wrapper around stderr isn't safe from that abort."""
 
     def __init__(self, stream: TextIO) -> None:
         self.stream = stream
-        self.fd: int | None = None
-        self.owned = False  # whether `fd` is our own copy, which no other file can take over
-        if type(stream) is not io.TextIOWrapper:  # a wrapper (a notebook's output, a tee) must see every line
-            return
-        try:
-            if (
-                "x".encode(stream.encoding) != b"x"
-            ):  # a byte-order mark (utf-16, utf-8-sig): its encoder's job
-                return
-            stream.flush()  # what's already in its buffer goes first
-            fd = stream.fileno()
-            raw = getattr(stream.buffer, "raw", stream.buffer)  # unbuffered (`python -u`): the FileIO itself
-            owned = getattr(raw, "closefd", True)
-            self.fd = os.dup(fd) if owned else fd
-            self.owned = owned
-        except (
-            OSError,
-            ValueError,
-            LookupError,
-            AttributeError,
-        ):  # descriptor limit, fd 2 closed...: the stream
-            return
-        self.encoding = stream.encoding
-        if owned:  # on garbage collection only: at exit, the drain may still write through it
-            weakref.finalize(self, os.close, self.fd).atexit = False
+        self.fd = _stderr_descriptor(stream)
 
     def write(self, line: str) -> None:
-        # Our own copy still points at the file, even closed (lines logged before a `with` block ended); a
-        # descriptor that isn't ours may by now be another file's, or a socket's.
-        if not self.owned and getattr(self.stream, "closed", False):
+        # Closed, stderr's descriptor may by now be another file's, or a socket's (the stream path raises).
+        if getattr(self.stream, "closed", False):
             raise ValueError("I/O operation on closed file")
         if self.fd is None:
             self.stream.write(line)
             self.stream.flush()
             return
-        data = memoryview(line.encode(self.encoding, "backslashreplace"))
+        data = memoryview(line.encode(self.stream.encoding, "backslashreplace"))
         while data:
             try:
                 data = data[os.write(self.fd, data) :]

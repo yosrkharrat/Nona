@@ -4,6 +4,7 @@ response. The FR-19 leak test is in `test_fr19.py`."""
 from __future__ import annotations
 
 import asyncio
+import gzip
 import io
 import json
 import logging
@@ -505,21 +506,20 @@ def test_exit_doesnt_wait_on_a_healthy_stream() -> None:
     assert [json.loads(line)["status"] for line in done.stderr.splitlines()] == [200]
 
 
-def test_closed_log_file_still_gets_its_lines_and_nothing_else_does(tmp_path: Path) -> None:
-    """A log file closed under the logger, maybe before the writer reached a line logged just before (a
-    `with` block): its descriptor number may already be another file's, or a socket's. The lines go to the
-    log file, through the logger's own copy of its descriptor, never to that other file."""
+def test_closed_log_file_drops_the_line_and_nothing_else_gets_it(tmp_path: Path) -> None:
+    """A log file closed under the logger: its descriptor number may already be another file's, or a
+    socket's. Its later lines are dropped and counted, never written there."""
     first = (tmp_path / "first.log").open("w")
     telemetry = Telemetry(log_stream=first)
     telemetry.log.info("request", status=200)
+    assert telemetry.flush()  # a caller closing its own log file flushes first
     first.close()
     with (tmp_path / "second.log").open("w"):  # takes the lowest free descriptor: likely the one just freed
         telemetry.log.info("request", status=201)
         assert telemetry.flush()
     assert (tmp_path / "second.log").read_text() == ""
-    statuses = [json.loads(line)["status"] for line in (tmp_path / "first.log").read_text().splitlines()]
-    assert statuses == [200, 201]
-    assert _dropped(telemetry) == 0.0
+    assert json.loads((tmp_path / "first.log").read_text())["status"] == 200
+    assert _dropped(telemetry) == 1.0
 
 
 _NON_BLOCKING_STDERR = """
@@ -651,7 +651,7 @@ def test_non_blocking_stderr_waits_instead_of_dropping() -> None:
     with suppress(BlockingIOError):
         while True:  # fill the pipe
             os.write(write_end, b"x" * 4096)
-    stream = os.fdopen(write_end, "w")
+    stream = open(write_end, "w", closefd=False)  # noqa: SIM115 - stands for sys.stderr
     received = bytearray()
 
     def read_three_lines() -> None:
@@ -673,24 +673,8 @@ def test_non_blocking_stderr_waits_instead_of_dropping() -> None:
         assert _dropped(telemetry) == 0.0
     finally:
         stream.close()
+        os.close(write_end)
         os.close(read_end)
-
-
-def test_descriptor_that_cant_be_copied_falls_back_to_the_stream(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Copying stderr's descriptor fails (the process at its descriptor limit, fd 2 closed under
-    `sys.stderr`): the logger writes through the stream instead of failing to build."""
-
-    def no_more_descriptors(_fd: int) -> int:
-        raise OSError(24, "Too many open files")
-
-    monkeypatch.setattr("nona.proxy.telemetry.os.dup", no_more_descriptors)
-    with (tmp_path / "nona.log").open("w") as log_file:
-        telemetry = Telemetry(log_stream=log_file)
-        telemetry.log.info("request", status=200)
-        assert telemetry.flush()
-    assert json.loads((tmp_path / "nona.log").read_text())["status"] == 200
 
 
 def test_writer_that_cant_start_drops_the_line(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -790,6 +774,24 @@ def test_text_already_in_the_stream_comes_first(tmp_path: Path) -> None:
         assert telemetry.flush()
     header, line = (tmp_path / "nona.log").read_text().splitlines()
     assert (header, json.loads(line)["status"]) == ("# nona", 200)
+
+
+def test_compressed_log_file_stays_compressed(tmp_path: Path) -> None:
+    """A gzip text file reports its file's descriptor; writing there would skip the compressor."""
+    with gzip.open(tmp_path / "nona.log.gz", "wt") as log_file:
+        telemetry = Telemetry(log_stream=log_file)
+        telemetry.log.info("request", status=200)
+        assert telemetry.flush()
+    with gzip.open(tmp_path / "nona.log.gz", "rt") as log_file:
+        assert json.loads(log_file.read())["status"] == 200
+
+
+def test_log_file_keeps_its_newline(tmp_path: Path) -> None:
+    with (tmp_path / "nona.log").open("w", newline="\r\n") as log_file:
+        telemetry = Telemetry(log_stream=log_file)
+        telemetry.log.info("request", status=200)
+        assert telemetry.flush()
+    assert (tmp_path / "nona.log").read_bytes().endswith(b"}\r\n")
 
 
 def test_cancelled_lifespan_still_shuts_telemetry_down(monkeypatch: pytest.MonkeyPatch) -> None:
