@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import logging
 import traceback
 from collections.abc import Iterator, Sequence
 
@@ -262,10 +263,49 @@ class _FailingStream(io.StringIO):
     ],
 )
 def test_log_write_failing_drops_the_line(error: Exception) -> None:
-    """#126: the log stream gone is no reason to fail what logs. Both levels the middleware writes at."""
-    telemetry = Telemetry(log_stream=_FailingStream(error))
-    telemetry.log.info("request", status=200)
-    telemetry.log.error("internal_error", status=500)
+    """#126: a gone log stream is no reason to fail what logs, at any level; each dropped line counts."""
+    telemetry = Telemetry(log_stream=_FailingStream(error), log_level=logging.DEBUG)
+    log = telemetry.log
+    calls = [
+        log.debug,
+        log.info,
+        log.warning,
+        log.warn,
+        log.error,
+        log.critical,
+        log.exception,
+        log.fatal,
+        log.msg,
+    ]
+    for call in calls:
+        call("request", status=200)
+    log.log(logging.INFO, "request", status=200)
+    dropped = telemetry.metrics.registry.get_sample_value("nona_log_lines_dropped_total")
+    assert dropped == len(calls) + 1
+
+
+class _FailsOnce(io.StringIO):
+    """Takes every write but the second."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.writes = 0
+
+    def write(self, s: str) -> int:
+        self.writes += 1
+        if self.writes == 2:
+            raise BlockingIOError(11, "Resource temporarily unavailable")
+        return super().write(s)
+
+
+def test_failed_write_leaves_no_half_line() -> None:
+    """#126: a line is written whole or not at all, so the next one isn't glued to half of it."""
+    stream = _FailsOnce()
+    telemetry = Telemetry(log_stream=stream)
+    for status in (200, 201, 202):
+        telemetry.log.info("request", status=status)
+    lines = [json.loads(line) for line in stream.getvalue().splitlines()]
+    assert [line["status"] for line in lines] == [200, 202]
 
 
 def test_answer_goes_out_when_the_log_write_fails(upstream: respx.MockRouter) -> None:
@@ -549,18 +589,28 @@ def test_plain_stop_reraised_unchanged(error: BaseException) -> None:
     assert _dispatch_raising(Observed(), error) is error
 
 
+class _BrokenLog:
+    """A log whose every call raises: a bug in the log pipeline, not a gone stream (that one the logger
+    drops itself, #126)."""
+
+    def info(self, *_args: object, **_fields: object) -> None:
+        raise RuntimeError("log broke")
+
+    error = info
+
+
 @pytest.mark.parametrize("error", [asyncio.CancelledError(), Stop()])
-def test_log_failing_at_shutdown_keeps_the_stop(error: BaseException) -> None:
-    """#122: stderr already closed when the server stops. Writing the log line fails, but the stop is still
-    what escapes, and the request stays a quiet cancel."""
+def test_log_failing_on_a_stop_keeps_the_stop(error: BaseException, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#122: writing the log line fails while the request is stopped, but the stop is still what escapes,
+    and the request stays a quiet cancel."""
     o = Observed()
-    o.logs.close()  # writing the log line now raises `ValueError: I/O operation on closed file`
+    monkeypatch.setattr(o.telemetry, "log", _BrokenLog())
     assert _dispatch_raising(o, error) is error
     root = next(s for s in o.finished() if s.name == "nona.request")
     assert root.status.status_code is StatusCode.UNSET
     counted = o.telemetry.metrics.registry.get_sample_value(
         "nona_requests_total", {"route": "/healthz", "outcome": "cancelled"}
-    )  # not through `/metrics`: that request would log to the closed stream too
+    )
     assert counted == 1.0
 
 
@@ -586,14 +636,14 @@ def test_telemetry_failing_on_a_failed_group_reraises_only_the_stop(monkeypatch:
         raise RuntimeError("telemetry broke")
 
     monkeypatch.setattr(o.telemetry, "annotate", broken)
-    o.logs.close()
+    monkeypatch.setattr(o.telemetry, "log", _BrokenLog())
     failure = RuntimeError("Ahmed Ben Salem")
     escaped = _dispatch_raising(o, BaseExceptionGroup("task group", [failure, asyncio.CancelledError()]))
     assert isinstance(escaped, BaseExceptionGroup)
     assert not escaped.split(Exception)[0]  # no failing member left
     printed = "".join(traceback.format_exception(escaped))
     assert "telemetry broke" not in printed
-    assert "I/O operation" not in printed
+    assert "log broke" not in printed
     assert "Ahmed" not in printed
     counted = o.telemetry.metrics.registry.get_sample_value(
         "nona_requests_total", {"route": "/healthz", "outcome": "internal_error"}

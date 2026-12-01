@@ -48,10 +48,13 @@ NFR-3 says Nona sends nothing anywhere except to the configured upstream.
    - `nona_entities_total{type, source}`, masked mentions, with source the detector's family: `regex | checksum |
      context | phonenumbers | ner | gazetteer | propagated | look_ahead | denylist | piece | other`
    - `nona_stage_duration_seconds{stage}` (summed over a request's messages) and `nona_overhead_seconds` (histograms)
-   - `nona_stream_ttft_overhead_seconds` (histogram, S6), `nona_detection_cache_requests_total{result}`
+   - `nona_stream_ttft_overhead_seconds` (histogram, S6), `nona_detection_cache_requests_total{result}`,
+     `nona_log_lines_dropped_total` (see 3)
 3. **Logs: structlog JSON** with the deny-by-default field allowlist from deep dive G. Each line carries `trace_id` so logs and traces line up.
-   Writing a line is best effort: if the stream is gone (stderr closed at shutdown, a broken pipe), the line is
-   dropped. A log line never fails or changes the request that writes it.
+   Writing a line is best effort: if the stream fails (stderr closed at shutdown, a broken pipe, a full disk),
+   the line is dropped and counted in `nona_log_lines_dropped_total`. A failing log stream never fails or
+   changes the request that writes it. Message and newline go out in one write, so a failure can't fall
+   between them and glue the next line onto this one.
 4. **PII-free by construction:**
    - Every span attribute, metric label and log field comes from a typed allowlist (enums and numbers). The telemetry API does not accept free-form strings.
    - Never recorded: text, entity values, hashes of text, URLs with query strings, headers, the upstream API key, or a raw session id.

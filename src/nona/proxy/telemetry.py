@@ -23,7 +23,7 @@ import threading
 import time
 from collections import Counter as Tally
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Literal, TextIO
@@ -331,6 +331,11 @@ class Metrics:
             "nona_detection_cache_requests", "Detection cache lookups by result.", ["result"],
             registry=self.registry,
         )  # fmt: skip
+        self.log_dropped = Counter(
+            "nona_log_lines_dropped",
+            "Log lines dropped because the log stream failed.",
+            registry=self.registry,
+        )
 
     def request(self, route: str, result: Outcome) -> None:
         self.requests.labels(route_label(route), result.value).inc()
@@ -459,15 +464,26 @@ def _tracer_provider(settings: ProxySettings) -> trace.TracerProvider:
     return provider
 
 
-class _BestEffortLogger(structlog.PrintLogger):
-    """Drops the line when the stream is gone (#126): stderr closed at shutdown (`ValueError`), a broken pipe
-    or a closed descriptor (`OSError`). A log line is never a reason to fail the request that writes it."""
+class _LineLogger:
+    """structlog's logger: one JSON line per call, message and newline in one write (`print` writes them
+    apart, and a failure between the two would glue the next line onto this one). Best effort (#126): if the
+    stream fails (stderr closed at shutdown: `ValueError`; a broken pipe, a closed descriptor, a full disk:
+    `OSError`), the line is dropped and counted. Any other error is a bug and raises."""
+
+    def __init__(self, stream: TextIO, dropped: Counter) -> None:
+        self._stream = stream
+        self._dropped = dropped
+        self._lock = threading.Lock()
 
     def msg(self, message: str) -> None:
-        with suppress(ValueError, OSError):
-            super().msg(message)
+        with self._lock:
+            try:
+                self._stream.write(message + "\n")
+                self._stream.flush()
+            except (ValueError, OSError):
+                self._dropped.inc()
 
-    # `PrintLogger` binds every level to its own `msg` at class creation: rebind them to this one.
+    # Every name a bound logger may call, whatever the level.
     log = debug = info = warn = warning = msg
     fatal = failure = err = error = critical = exception = msg
 
@@ -486,7 +502,7 @@ class Telemetry:
         self.tracer = self._provider.get_tracer("nona")
         self.metrics = Metrics()
         self.log: structlog.typing.FilteringBoundLogger = structlog.wrap_logger(
-            _BestEffortLogger(log_stream if log_stream is not None else sys.stderr),
+            _LineLogger(log_stream if log_stream is not None else sys.stderr, self.metrics.log_dropped),
             wrapper_class=structlog.make_filtering_bound_logger(log_level),
             processors=[
                 structlog.processors.add_log_level,
