@@ -16,7 +16,9 @@ in a registry of their own, read through `GET /metrics`.
 from __future__ import annotations
 
 import asyncio
+import atexit
 import logging
+import os
 import queue
 import re
 import sys
@@ -468,11 +470,35 @@ def _tracer_provider(settings: ProxySettings) -> trace.TracerProvider:
 
 _LOG_LOCK = threading.Lock()  # one for every log line: they all go to stderr, so two apps' lines can't mix
 _LOG_QUEUE_LINES = 10_000  # lines waiting for a stalled reader; past that, dropped and counted
-_LOG_DRAIN_S = 2.0  # at shutdown, how long what's queued may take to go out
+_LOG_DRAIN_S = 2.0  # at shutdown or exit, how long what's queued may take to go out
 _STOP = object()
 
 
-def _write_lines(stream: TextIO, lines: queue.Queue[object], dropped: Counter) -> None:
+def _line_writer(stream: TextIO) -> Callable[[str], None]:
+    """How the writer thread writes a line. On a real file (stderr), straight to its descriptor with
+    `os.write`: a writer stuck on a stalled reader then holds no lock of Python's, which at exit would abort
+    the process ("could not acquire lock for <stderr>... possibly due to daemon threads"). Otherwise (a test's
+    StringIO), through the stream."""
+    try:
+        fd = stream.fileno()
+    except (OSError, ValueError, AttributeError):  # io.UnsupportedOperation is both of the first two
+
+        def through_stream(line: str) -> None:
+            stream.write(line)
+            stream.flush()
+
+        return through_stream
+    encoding = getattr(stream, "encoding", None) or "utf-8"
+
+    def to_descriptor(line: str) -> None:
+        data = memoryview(line.encode(encoding, "backslashreplace"))
+        while data:
+            data = data[os.write(fd, data) :]
+
+    return to_descriptor
+
+
+def _write_lines(write: Callable[[str], None], lines: queue.Queue[object], dropped: Counter) -> None:
     """The writer thread: one line at a time, in order. A line that fails to go out is dropped and counted,
     whatever the error: nothing may stop the thread, or every later line would pile up unwritten."""
     while True:
@@ -484,8 +510,7 @@ def _write_lines(stream: TextIO, lines: queue.Queue[object], dropped: Counter) -
             continue
         with _LOG_LOCK:
             try:
-                stream.write(f"{line}\n")
-                stream.flush()
+                write(f"{line}\n")
             except Exception:  # whatever it is: see the docstring
                 dropped.inc()
 
@@ -496,30 +521,43 @@ def _stop_quietly(lines: queue.Queue[object]) -> None:
         lines.put_nowait(_STOP)
 
 
+_LIVE: weakref.WeakSet[_LineLogger] = weakref.WeakSet()
+
+
+@atexit.register
+def _drain_at_exit() -> None:
+    """A process ending without `Telemetry.shutdown` (the bench, a script) still writes what's queued; a
+    stalled reader gets `_LOG_DRAIN_S` in all, then those lines are lost."""
+    deadline = time.monotonic() + _LOG_DRAIN_S
+    for logger in list(_LIVE):
+        logger.flush(max(0.0, deadline - time.monotonic()))
+
+
 class _LineLogger:
     """structlog's logger: hands each rendered JSON line to a writer thread through a bounded queue, so a
     reader of stderr that stalls never blocks the request that logs (#128). Best effort (#126): a line is
     dropped and counted when the queue is full, when writing it fails (a broken pipe, a closed stream, a full
-    disk...), when there is no stream (started with stderr closed: `sys.stderr` is None), or after `close`.
-    Message and newline go out in one write (`print` writes them apart, and a failure between the two would
-    glue the next line onto this one); a write that goes out in part before failing still leaves a fragment
-    the next line is glued to. A failed flush may let the line out later, so the count can overstate.
-    Building the line (the processors) runs in the caller, so a bug there still raises."""
+    disk...), or when there is no stream (started with stderr closed: `sys.stderr` is None). Each line goes
+    out in one write, or one `os.write` loop; one that goes out in part before failing still leaves a fragment
+    the next line is glued to. Building the line (the processors) runs in the caller: a bug there raises."""
 
     def __init__(self, stream: TextIO | None, dropped: Counter) -> None:
         self._dropped = dropped
         self._lines: queue.Queue[object] = queue.Queue(maxsize=_LOG_QUEUE_LINES)
-        self._closed = stream is None
         self._writer: threading.Thread | None = None
         if stream is not None:
             self._writer = threading.Thread(
-                target=_write_lines, args=(stream, self._lines, dropped), name="nona-log-writer", daemon=True
+                target=_write_lines,
+                args=(_line_writer(stream), self._lines, dropped),
+                name="nona-log-writer",
+                daemon=True,
             )
             self._writer.start()
             weakref.finalize(self, _stop_quietly, self._lines)
+            _LIVE.add(self)
 
     def msg(self, message: str) -> None:
-        if self._closed:
+        if self._writer is None:
             self._dropped.inc()
             return
         try:
@@ -528,25 +566,16 @@ class _LineLogger:
             self._dropped.inc()
 
     def flush(self, timeout: float) -> bool:
-        """Waits until every line handed over so far went out (or was dropped); False if it took too long."""
-        if self._writer is None or not self._writer.is_alive():
+        """Waits until every line handed over so far went out (or was dropped); False after `timeout`."""
+        if self._writer is None:
             return True
+        deadline = time.monotonic() + timeout
         done = threading.Event()
         try:
             self._lines.put(done, timeout=timeout)
         except queue.Full:
             return False
-        return done.wait(timeout)
-
-    def close(self, timeout: float) -> None:
-        """Writes out what's queued, waiting at most `timeout`; later lines are dropped and counted."""
-        self._closed = True
-        if self._writer is None:
-            return
-        deadline = time.monotonic() + timeout
-        with suppress(queue.Full):
-            self._lines.put(_STOP, timeout=timeout)
-            self._writer.join(max(0.0, deadline - time.monotonic()))
+        return done.wait(max(0.0, deadline - time.monotonic()))
 
     # Every name a bound logger may call, whatever the level.
     log = debug = info = warn = warning = msg
@@ -591,8 +620,9 @@ class Telemetry:
 
     def shutdown(self) -> None:
         """Writes out the queued log lines (a stalled reader gets `_LOG_DRAIN_S`, then they're left), then
-        flushes and stops the span exporter, if any."""
-        self._lines.close(_LOG_DRAIN_S)
+        flushes and stops the span exporter, if any. Logging goes on after it: an app shuts its telemetry down
+        at the end of each lifespan, and a lifespan may start again."""
+        self._lines.flush(_LOG_DRAIN_S)
         shutdown = getattr(self._provider, "shutdown", None)
         if callable(shutdown):
             shutdown()

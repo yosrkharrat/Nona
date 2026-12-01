@@ -7,8 +7,10 @@ import asyncio
 import io
 import json
 import logging
+import subprocess
 import sys
 import threading
+import time
 import traceback
 from collections.abc import Iterator, Sequence
 
@@ -392,15 +394,98 @@ def test_full_queue_drops_and_counts(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _dropped(telemetry) == 2.0
 
 
-def test_shutdown_writes_what_is_queued() -> None:
+def test_shutdown_writes_what_is_queued_and_logging_goes_on() -> None:
+    """An app shuts its telemetry down at the end of each lifespan, and a lifespan may start again."""
     stream = io.StringIO()
     telemetry = Telemetry(log_stream=stream)
     for status in (200, 201):
         telemetry.log.info("request", status=status)
     telemetry.shutdown()
     assert [json.loads(line)["status"] for line in stream.getvalue().splitlines()] == [200, 201]
-    telemetry.log.info("request", status=202)  # after shutdown: nobody writes it any more
-    assert _dropped(telemetry) == 1.0
+    telemetry.log.info("request", status=202)  # the next lifespan
+    assert telemetry.flush()
+    assert [json.loads(line)["status"] for line in stream.getvalue().splitlines()] == [200, 201, 202]
+    assert _dropped(telemetry) == 0.0
+
+
+class _Slow(io.StringIO):
+    """Every write takes 0.7 s: a reader that keeps up, slowly."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.entered = threading.Event()
+
+    def write(self, s: str) -> int:
+        self.entered.set()
+        time.sleep(0.7)
+        return super().write(s)
+
+
+def test_flush_gives_up_within_its_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`flush` returns within `timeout`: here its marker gets into the queue at 0.7 s, and the line before it
+    only goes out at 1.4 s, past the 1 s it was given."""
+    monkeypatch.setattr("nona.proxy.telemetry._LOG_QUEUE_LINES", 1)
+    stream = _Slow()
+    telemetry = Telemetry(log_stream=stream)
+    telemetry.log.info("request", status=200)
+    assert stream.entered.wait(5)  # the writer took it: done at 0.7 s
+    telemetry.log.info("request", status=201)  # fills the queue until 0.7 s; done at 1.4 s
+    started = time.monotonic()
+    assert not telemetry.flush(timeout=1.0)
+    assert time.monotonic() - started < 1.3
+
+
+_SLOW_LINES = """
+import sys, time
+from nona.proxy.telemetry import Telemetry
+
+class Slow:  # a reader that takes its time: the lines are still queued when the script ends
+    def write(self, s):
+        time.sleep(0.05)
+        return sys.stderr.write(s)
+
+    def flush(self):
+        sys.stderr.flush()
+
+telemetry = Telemetry(log_stream=Slow())
+for status in (200, 201, 202, 203, 204):
+    telemetry.log.info("request", status=status)
+"""
+
+
+def test_queued_lines_go_out_at_exit() -> None:
+    """#128: a process that ends without `shutdown` (the bench, a script) still writes what's queued."""
+    command = [sys.executable, "-c", _SLOW_LINES]
+    done = subprocess.run(command, capture_output=True, text=True, timeout=60)  # noqa: S603
+    assert done.returncode == 0, done.stderr
+    assert [json.loads(line)["status"] for line in done.stderr.splitlines()] == [200, 201, 202, 203, 204]
+
+
+_STALLED_AT_EXIT = """
+import nona.proxy.telemetry as telemetry_module
+
+telemetry_module._LOG_DRAIN_S = 0.2
+telemetry = telemetry_module.Telemetry()  # on sys.stderr: a pipe nobody reads
+for _ in range(5000):  # far more than a pipe holds
+    telemetry.log.info("request", status=200)
+telemetry.shutdown()
+"""
+
+
+def test_stalled_reader_at_exit_exits_cleanly() -> None:
+    """#128: stderr's reader stalled when the server stops. Shutdown gives up after the drain and the process
+    exits: no hang, and no "could not acquire lock for <stderr>" abort from a writer stuck inside stderr."""
+    command = [sys.executable, "-c", _STALLED_AT_EXIT]
+    with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as process:  # noqa: S603
+        try:
+            code = process.wait(timeout=30)  # stderr unread until then: the pipe stays full
+        except subprocess.TimeoutExpired:
+            process.kill()
+            pytest.fail("the process hung with its stderr reader stalled")
+        finally:
+            assert process.stderr is not None
+            process.stderr.read()
+    assert code == 0
 
 
 def test_shutdown_doesnt_wait_forever_on_a_stalled_reader(monkeypatch: pytest.MonkeyPatch) -> None:

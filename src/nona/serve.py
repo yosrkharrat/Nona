@@ -95,8 +95,8 @@ def run(loaded: Loaded, *, host: str, port: int, uvicorn_run: Callable[..., Any]
         telemetry.log.warning("ner_disabled", ner=False)
     if not _loopback_bind(host):
         telemetry.log.warning("exposed_host", host_loopback=False)
-    app = create_app(settings, loaded.profiles, ner=loaded.ner, telemetry=telemetry)
     try:
+        app = create_app(settings, loaded.profiles, ner=loaded.ner, telemetry=telemetry)
         uvicorn_run(app, host=host, port=port, access_log=False, log_config=None, server_header=False)
     finally:
         telemetry.shutdown()

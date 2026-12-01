@@ -55,10 +55,11 @@ NFR-3 says Nona sends nothing anywhere except to the configured upstream.
    at most 10 000 lines, so a reader of stderr that stalls never blocks requests (#128). A line is dropped and
    counted in `nona_log_lines_dropped_total` when that queue is full, when writing it fails (stderr closed at
    shutdown, a broken pipe, a full disk) or when there is no stderr at all (roughly: a line whose flush failed
-   may still go out later). At shutdown, what's queued gets 2 s to go out. Building the line still happens in
-   the request, so a bug there raises, except while a request is being stopped, where nothing may replace the
-   stop (#122). uvicorn's own messages (startup, and server errors, which Nona's handlers leave rare) still go
-   to stderr directly, through the stdlib handler.
+   may still go out later). At shutdown and at exit, what's queued gets 2 s to go out; with the reader still
+   stalled, those lines are lost. Building the line still happens in the request, so a bug there raises, except
+   while a request is being stopped, where nothing may replace the stop (#122). uvicorn's own messages (startup,
+   and server errors, which Nona's handlers leave rare) still go to stderr directly, through the stdlib handler,
+   so they may come out ahead of Nona's queued lines.
 4. **PII-free by construction:**
    - Every span attribute, metric label and log field comes from a typed allowlist (enums and numbers). The telemetry API does not accept free-form strings.
    - Never recorded: text, entity values, hashes of text, URLs with query strings, headers, the upstream API key, or a raw session id.
