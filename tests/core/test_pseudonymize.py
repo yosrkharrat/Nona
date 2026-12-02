@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from nona.core import EntityType, Mapping, Span, restore
-from nona.core.pseudonymize import placeholder_regex, pseudonymize
+from nona.core.pseudonymize import placeholder_regex, pseudonymize, restore_counted
 
 P, PH, E = EntityType.PERSON, EntityType.PHONE, EntityType.EMAIL
 
@@ -81,6 +81,23 @@ def test_restore_handles_types_with_underscores() -> None:
 
 def test_restore_with_an_empty_mapping_is_identity() -> None:
     assert restore("PERSON_1", Mapping({})) == "PERSON_1"
+
+
+def test_restore_counted_counts_unissued_numbers_of_issued_types() -> None:
+    mapping = Mapping({"PERSON_1": "Sami", "PHONE_1": "22 123 456"})
+    result = restore_counted("PERSON_1, PERSON_9, person 7, PHONE_2, EMAIL_3, XPERSON_4", mapping)
+    assert result.text == "Sami, PERSON_9, person 7, PHONE_2, EMAIL_3, XPERSON_4"
+    assert dict(result.unknown) == {EntityType.PERSON: 2, EntityType.PHONE: 1}  # EMAIL not issued: not seen
+
+
+def test_restore_counted_with_nothing_unknown_is_empty() -> None:
+    assert dict(restore_counted("PERSON_1", Mapping({"PERSON_1": "Sami"})).unknown) == {}
+    assert dict(restore_counted("PERSON_1", Mapping({})).unknown) == {}
+
+
+def test_restore_counted_does_not_count_glued_issued_placeholders() -> None:
+    # issued but refused at its boundary: left as written, and not "unknown"
+    assert dict(restore_counted("PERSON_1abc", Mapping({"PERSON_1": "Sami"})).unknown) == {}
 
 
 def test_mapping_never_prints_its_values() -> None:

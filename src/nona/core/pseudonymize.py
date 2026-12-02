@@ -17,6 +17,7 @@ from __future__ import annotations
 import bisect
 import itertools
 import re
+from collections import Counter
 from collections.abc import Iterable
 from collections.abc import Mapping as AbcMapping
 from dataclasses import dataclass
@@ -274,36 +275,70 @@ def pseudonymize(
     return pseudonymizer.result().messages[0]
 
 
-def restore(text: str, mapping: Mapping) -> str:
+@dataclass(frozen=True, slots=True)
+class Restored:
+    """A restored text, and per type how many placeholders it held whose number wasn't issued."""
+
+    text: str
+    unknown: AbcMapping[EntityType, int]  # only types with a count; empty when none
+
+
+class _Decider:
+    """Restore's decision for one placeholder, shared by the batch and the streaming restorer."""
+
+    def __init__(self, mapping: Mapping) -> None:
+        self._mapping = mapping
+        self.types = frozenset(_canonical_type(p.rsplit("_", 1)[0]) for p in mapping.placeholders)
+        self.regex = placeholder_regex(self.types)
+        self.unknown: Counter[EntityType] = Counter()
+        self._multi_word: dict[str, bool] = {}  # values are personal data: kept no longer than the decider
+
+    def value(self, m: re.Match[str], view: _NormalizedView) -> str | None:
+        """The value to write for match `m`, or None to leave it as written. Counts an issued type's number
+        that wasn't issued as unknown."""
+        etype = _canonical_type(m.group(1))
+        placeholder = f"{etype.value}_{int(m.group(2))}"
+        if placeholder not in self._mapping:
+            self.unknown[etype] += 1
+            return None
+        name = etype in NAME_TYPES
+        if name and not strict_at(m.string, m.start(), m.end()):
+            return None
+        value = self._mapping.value(placeholder)
+        if value not in self._multi_word:
+            self._multi_word[value] = len(normalize(value).text.split()) > 1  # found on the normalized view
+        if self._multi_word[value] and not view.at(m.start(), m.end(), name):
+            return None
+        return value
+
+
+def restore_counted(text: str, mapping: Mapping) -> Restored:
     """Put the original values back for every issued placeholder; leave anything else untouched.
 
     A value is written only where forward propagation would find it again (`core/boundaries.py`): a name at
     strict boundaries (`PERSON_1abc` stays, propagation couldn't catch `Samiabc`), and a multi-word value,
     which propagation looks for on the normalized view, at its boundaries there too (`سَـلPERSON_1` stays:
     normalized, `سل` glues to the name).
+
+    `unknown` counts placeholders of a type present in the mapping whose number wasn't issued: invented by the
+    model (`PERSON_9`), or typed by the user and never issued. A type that isn't in the mapping isn't looked
+    for, so `EMAIL_3` with no e-mail issued isn't counted.
     """
     if not len(mapping):
-        return text
-    types = {_canonical_type(p.rsplit("_", 1)[0]) for p in mapping.placeholders}
+        return Restored(text, {})
+    decider = _Decider(mapping)
     view = _NormalizedView(text)
-    multi_word: dict[str, bool] = {}  # per call: values are personal data, never kept across calls
 
     def replace(m: re.Match[str]) -> str:
-        etype = _canonical_type(m.group(1))
-        placeholder = f"{etype.value}_{int(m.group(2))}"
-        if placeholder not in mapping:
-            return m.group(0)
-        name = etype in NAME_TYPES
-        if name and not strict_at(m.string, m.start(), m.end()):
-            return m.group(0)
-        value = mapping.value(placeholder)
-        if value not in multi_word:
-            multi_word[value] = len(normalize(value).text.split()) > 1  # found on the normalized view
-        if multi_word[value] and not view.at(m.start(), m.end(), name):
-            return m.group(0)
-        return value
+        value = decider.value(m, view)
+        return m.group(0) if value is None else value
 
-    return placeholder_regex(types).sub(replace, text)
+    return Restored(decider.regex.sub(replace, text), dict(decider.unknown))
+
+
+def restore(text: str, mapping: Mapping) -> str:
+    """`restore_counted(text, mapping).text`."""
+    return restore_counted(text, mapping).text
 
 
 class _NormalizedView:
