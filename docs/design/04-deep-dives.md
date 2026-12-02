@@ -73,10 +73,16 @@ See [ADR-0001](../adr/0001-placeholder-format.md). Summary: start with `PERSON_1
 
 **Finite-state machine:**
 - Keep a buffer. After each chunk, find the longest suffix of the buffer that is a prefix of some *issued* placeholder pattern (the case-insensitive regex `(PERSON|PHONE|…)[ _]?\d+`).
-- Emit everything before that suffix, after restoring complete matches. Hold back the suffix (≤ 16 chars).
+- Emit everything before that suffix, after restoring complete matches. Hold back the suffix (≤ 19 chars: `ORGANIZATION`, a separator, 6 digits).
+- A finished placeholder waits for the next character too: a digit would extend its number, a letter would fail the
+  name boundary, and characters normalization drops, combining marks and joiners can still change the boundary, so
+  it is held while only those follow it. Sent text is kept as left context (64 characters, more inside a run of
+  dropped characters or proclitics), so `لPERSON_1` is judged as in the whole text. Built in #130 (`StreamRestorer`).
 - On stream end (or a `finish_reason` chunk), flush and restore.
 - Only restore numbers that were issued: if the model invents `PERSON_9`, leave it as is and count `nona_restore_unknown_total`.
-- Chunk boundaries in the output stream can change, but the concatenated text is identical. Property test: for any random split of an output string, `concat(feed(chunks)) + flush() == restore(full)`.
+  Unknown means a type present in the mapping with a number that wasn't issued; both restorers count it
+  (`restore_counted`, `StreamRestorer.unknown`), so `EMAIL_3` with no e-mail issued isn't looked for.
+- Chunk boundaries in the output stream can change, but the concatenated text is identical. Property test: for any random split of an output string, `concat(feed(chunks)) + flush() == restore(full)`, and the unknown counts are equal.
 
 **Metric:** *restoration failure rate*, the share of placeholders still visible to the end user. It is reported in the benchmark.
 

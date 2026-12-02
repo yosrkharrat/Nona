@@ -167,7 +167,10 @@ Implemented in S2 (`nona.core`): `Nona(recognizers=None, *, policies=None, allow
 and its `repr` never shows values. A failing recognizer raises `DetectorError` and nothing is returned (ADR-0003).
 Since S3, `anonymize_messages(messages) -> AnonymizedConversation(messages, mapping)` anonymizes a
 conversation causally with one mapping (ADR-0004); `.texts` gives the anonymized messages, and `anonymize(text)`
-is the one-message case. `Nona.from_config` and the stream restorer come with S5 and S6.
+is the one-message case. `Nona.from_config` came with S5. The stream restorer came with S6 (#130): for any way an
+answer is cut into chunks, `feed` + `flush` give exactly what `restore` gives for the whole answer, holding back only
+what a later chunk could still change. `restore_counted(text, mapping)` also counts, per type, the placeholders of an
+issued type whose number wasn't issued (`StreamRestorer.unknown` counts the same).
 Each `Nona` keeps a `DetectionCache` of recognizer spans per message (`nona.core.cache`, #40); pass `cache=` to share
 one between instances, or `DetectionCache(maxsize=0)` to turn it off.
 
