@@ -17,6 +17,7 @@ from __future__ import annotations
 import bisect
 import itertools
 import re
+import unicodedata
 from collections import Counter
 from collections.abc import Iterable
 from collections.abc import Mapping as AbcMapping
@@ -26,14 +27,16 @@ from enum import StrEnum
 from nona.core.boundaries import (
     ANY_PLACEHOLDER,
     GLUED_PLACEHOLDER,
+    LOOSE_LEFT,
     NAME_TYPES,
+    PROCLITICS,
     composes_after,
     loose_at,
     placeholder_regex,
     strict_at,
 )
 from nona.core.linking import LITERAL_DETECTOR, PIECE_DETECTOR, LinkedEntity, Linker
-from nona.core.normalize import NormalizedDoc, normalize
+from nona.core.normalize import DROPPED, NormalizedDoc, normalize
 from nona.core.observe import Stage, observer
 from nona.core.types import Entity, EntityType, Span
 
@@ -107,6 +110,10 @@ class AnonymizedConversation:
     @property
     def texts(self) -> tuple[str, ...]:
         return tuple(m.text for m in self.messages)
+
+    def stream_restorer(self) -> StreamRestorer:
+        """A restorer for an answer to this conversation that arrives in chunks (deep dive D)."""
+        return StreamRestorer(self.mapping)
 
 
 def fold_surface(surface: str) -> str:
@@ -339,6 +346,124 @@ def restore_counted(text: str, mapping: Mapping) -> Restored:
 def restore(text: str, mapping: Mapping) -> str:
     """`restore_counted(text, mapping).text`."""
     return restore_counted(text, mapping).text
+
+
+# Sent text kept for the left boundary of a later placeholder: longer than any match (`ORGANIZATION`, a
+# separator and 6 digits are 19 characters), so a match can't reach back past it.
+_CONTEXT = 64
+_SOFT_CATEGORIES = frozenset({"Mn", "Mc", "Me", "Cf"})
+
+
+def _soft(c: str) -> bool:
+    """A character that doesn't settle a boundary yet: dropped by normalization, or one that can still join
+    the grapheme cluster before it (marks, joiners)."""
+    return c in DROPPED or unicodedata.category(c) in _SOFT_CATEGORIES
+
+
+def _prefix_pattern(etype: EntityType) -> str:
+    """Every prefix of a placeholder of this type, up to a complete one: `P(?:E(?:…(?:[ _]?\\d{0,6})?)?)?`."""
+    rest = r"[ _]?\d{0,6}"
+    for c in reversed(etype.value):
+        rest = ("[ _]" if c == "_" else re.escape(c)) + f"(?:{rest})?"
+    return rest
+
+
+class StreamRestorer:
+    """`restore` for a text that arrives in chunks (deep dive D): for any way of cutting a text into chunks,
+    `feed(c1) + … + feed(cn) + flush()` is `restore(text, mapping)`, and `unknown` counts what
+    `restore_counted` counts.
+
+    It holds back only what future text could still change: a tail that could grow into a placeholder (`PER`,
+    `person `, `PHONE_1` before a possible second digit), and a finished placeholder followed only by
+    characters that don't settle its right boundary yet (tatweels, marks, joiners). The last `_CONTEXT`
+    characters already sent are kept for the left boundary of a later placeholder, more when they start
+    inside a run of dropped characters or proclitics, which `strict_at` walks back over. Its `repr` shows
+    nothing: what it holds is the model's text, and its mapping holds personal data.
+    """
+
+    __slots__ = ("_context", "_decider", "_pending", "_prefix")
+
+    def __init__(self, mapping: Mapping) -> None:
+        self._decider = _Decider(mapping) if len(mapping) else None
+        self._prefix = (
+            re.compile(
+                LOOSE_LEFT
+                + "(?:"
+                + "|".join(_prefix_pattern(t) for t in sorted(self._decider.types))
+                + r")\Z",
+                re.IGNORECASE,  # the same case folding as `placeholder_regex`
+            )
+            if self._decider is not None
+            else None
+        )
+        self._context = ""  # sent, as the model wrote it
+        self._pending = ""  # not sent yet
+
+    def __repr__(self) -> str:
+        return "<StreamRestorer>"
+
+    @property
+    def unknown(self) -> dict[EntityType, int]:
+        """Placeholders of an issued type whose number wasn't issued, per type, counted when sent."""
+        if self._decider is None:
+            return {}
+        return {etype: n for etype, n in self._decider.unknown.items() if n}
+
+    def feed(self, chunk: str) -> str:
+        """The restored text that no later chunk can change, possibly empty."""
+        if self._decider is None or self._prefix is None:
+            return chunk
+        window = self._context + self._pending + chunk
+        base = len(self._context)
+        hold = _hold(self._decider, self._prefix, window, base)
+        sent = _send(self._decider, window, base, hold)
+        self._keep(window, hold)
+        return sent
+
+    def flush(self) -> str:
+        """Everything still held, restored as at the end of the text. The restorer then starts a new text."""
+        if self._decider is None:
+            return ""
+        window = self._context + self._pending
+        sent = _send(self._decider, window, len(self._context), len(window))
+        self._context = self._pending = ""
+        return sent
+
+    def _keep(self, window: str, hold: int) -> None:
+        sent = window[:hold]
+        cut = max(0, len(sent) - _CONTEXT)
+        while cut > 0 and (_soft(sent[cut]) or sent[cut] in PROCLITICS):
+            cut -= 1
+        self._context = sent[cut:]
+        self._pending = window[hold:]
+
+
+def _hold(decider: _Decider, prefix: re.Pattern[str], window: str, base: int) -> int:
+    """Where the part of `window[base:]` that future chunks could still change starts."""
+    tail = prefix.search(window, base)
+    hold = len(window) if tail is None else tail.start()
+    for m in decider.regex.finditer(window, base):
+        if m.start() >= hold:
+            break
+        if m.end() > hold or all(_soft(c) for c in window[m.end() :]):
+            return m.start()
+    return hold
+
+
+def _send(decider: _Decider, window: str, base: int, hold: int) -> str:
+    """`window[base:hold]` restored, each decision judged on the whole window."""
+    view = _NormalizedView(window)
+    parts: list[str] = []
+    pos = base
+    for m in decider.regex.finditer(window, base):
+        if m.start() >= hold:
+            break
+        value = decider.value(m, view)
+        if value is not None:
+            parts += [window[pos : m.start()], value]
+            pos = m.end()
+    parts.append(window[pos:hold])
+    return "".join(parts)
 
 
 class _NormalizedView:
