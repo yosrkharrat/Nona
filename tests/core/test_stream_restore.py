@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterable
 
+from hypothesis import example, given, settings
+from hypothesis import strategies as st
+
 from nona.core import EntityType, Mapping, Nona, restore
-from nona.core.pseudonymize import StreamRestorer
+from nona.core.pseudonymize import StreamRestorer, restore_counted
 
 MAPPING = Mapping({"PERSON_1": "Sami", "PERSON_2": "Ahmed Ben Salem", "PHONE_1": "+216 22 123 456"})
 
@@ -99,3 +103,78 @@ def test_conversation_makes_a_stream_restorer() -> None:
     conversation = Nona().anonymize_messages(["Appelle Ahmed Ben Salem au +216 22 123 456"])
     r = conversation.stream_restorer()
     assert r.feed("PHONE") + r.feed("_1.") + r.flush() == restore("PHONE_1.", conversation.mapping)
+
+
+# A single-word name, a multi-word name, a multi-word phone, and a type with `_` in its name.
+MAPPING_ALL = Mapping(
+    {
+        "PERSON_1": "Sami",
+        "PERSON_2": "Ahmed Ben Salem",
+        "PHONE_1": "+216 22 123 456",
+        "IP_ADDRESS_1": "192.0.2.1",
+    }
+)
+_PIECES = [
+    *("PERSON_1", "person 2", "Person1", "PERSON 1", "PHONE_1", "phone 1", "IP_ADDRESS_1", "ip address 1"),
+    *("PERSON_9", "PHONE_7", "EMAIL_3", "PERSON_1234567", "PERSON-1", "PERSON_12", "PER", "PERSO", "PHON"),
+    *("a", "Z", "7", "س", "ة", "٢", "_", " ", "*", "'s", ".", "\n"),
+    *("\u0640", "\u064b", "\u064e", "\u0652", "\u0301", "\u200d", "\u200c"),
+    *("و", "ف", "ب", "ل", "ك"),
+    *("\u0130", "\u0131", "\u017f", "\u212a"),  # taken for ASCII letters by re.IGNORECASE
+]
+_piece = st.one_of(st.sampled_from(_PIECES), st.text(max_size=5))
+
+
+@st.composite
+def answers(draw: st.DrawFn) -> str:
+    return "".join(draw(st.lists(_piece, max_size=30)))
+
+
+def split_at(text: str, cuts: Iterable[int]) -> list[str]:
+    points = sorted({min(c, len(text)) for c in cuts})
+    return [text[a:b] for a, b in zip([0, *points], [*points, len(text)], strict=True)]
+
+
+@st.composite
+def answers_and_cuts(draw: st.DrawFn) -> tuple[str, list[str]]:
+    text = draw(answers())
+    cuts = draw(st.lists(st.integers(min_value=0, max_value=len(text)), max_size=len(text) + 1))
+    return text, split_at(text, cuts)
+
+
+@settings(max_examples=500, deadline=None)
+@given(answers_and_cuts())
+@example(("PERSON_1 PERS", ["PERSON_1", " PERS"]))  # a finished match before a held tail
+@example(("PERSON_1\u0640ة", ["PERSON_1", "\u0640", "ة"]))
+@example(("كككPERSON_1 ", ["ككك", "PERSON_1", " "]))
+@example(("سَـلPERSON_2 et PHONE_1٢", list("سَـلPERSON_2 et PHONE_1٢")))
+@example(("x" * 70 + "\u0640" * 80 + "لPERSON_1 ", ["x" * 70 + "\u0640" * 80 + "ل", "PERSON_1 "]))
+def test_any_split_restores_like_the_whole_text(text_and_chunks: tuple[str, list[str]]) -> None:
+    text, chunks = text_and_chunks
+    expected = restore_counted(text, MAPPING_ALL)
+    out, unknown = stream(chunks, MAPPING_ALL)
+    assert "".join(out) == expected.text
+    assert unknown == dict(expected.unknown)
+
+
+@settings(max_examples=200, deadline=None)
+@given(answers())
+def test_one_character_per_chunk(text: str) -> None:
+    out, unknown = stream(list(text), MAPPING_ALL)
+    expected = restore_counted(text, MAPPING_ALL)
+    assert "".join(out) == expected.text
+    assert unknown == dict(expected.unknown)
+
+
+@settings(max_examples=200, deadline=None)
+@given(st.text(), st.lists(st.integers(min_value=0, max_value=200)))
+def test_arbitrary_text_any_split(text: str, cuts: list[int]) -> None:
+    assert "".join(stream(split_at(text, cuts), MAPPING_ALL)[0]) == restore(text, MAPPING_ALL)
+
+
+def test_long_answer_one_char_at_a_time_is_linear() -> None:
+    text = "Sami et PERSON_1, person 2 a appelé PHONE_1\u0640. personne " * 1_000  # ~60k characters
+    started = time.perf_counter()
+    out, _ = stream(list(text), MAPPING_ALL)
+    assert time.perf_counter() - started < 10  # quadratic would take minutes
+    assert "".join(out) == restore(text, MAPPING_ALL)

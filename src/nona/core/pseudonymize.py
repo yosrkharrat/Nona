@@ -348,8 +348,9 @@ def restore(text: str, mapping: Mapping) -> str:
     return restore_counted(text, mapping).text
 
 
-# Sent text kept for the left boundary of a later placeholder: longer than any match (`ORGANIZATION`, a
-# separator and 6 digits are 19 characters), so a match can't reach back past it.
+# Sent text kept for the left boundary of a later placeholder. What decides it is the one character before
+# the runs of dropped characters and proclitics that `strict_at` walks back over (`_keep` keeps those runs
+# whole); the rest is a margin, so the normalized view never starts a grapheme cluster near a placeholder.
 _CONTEXT = 64
 _SOFT_CATEGORIES = frozenset({"Mn", "Mc", "Me", "Cf"})
 
