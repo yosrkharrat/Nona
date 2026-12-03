@@ -22,7 +22,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Iterable
 from collections.abc import Mapping as AbcMapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 
 from nona.core.boundaries import (
@@ -285,10 +285,13 @@ def pseudonymize(
 
 @dataclass(frozen=True, slots=True)
 class Restored:
-    """A restored text, and per type how many placeholders it held whose number wasn't issued."""
+    """A restored text, and per type how many placeholders it held whose number wasn't issued. Its `repr`
+    leaves the text out: it holds personal data (deep dive G)."""
 
-    text: str
+    text: str = field(repr=False)
     unknown: AbcMapping[EntityType, int]  # only types with a count; empty when none
+
+    __hash__ = None  # type: ignore[assignment]  # a value, not a key (`unknown` is a dict), like `Mapping`
 
 
 class _Decider:
@@ -470,14 +473,17 @@ def _run_after(window: str, end: int) -> int:
     return n
 
 
-def _run_before(window: str, start: int) -> int:
-    """How many soft characters or proclitics precede `start`, counted up to `_RUN_CAP + 1`."""
-    n = 0
-    while (
-        start - n > 0
-        and n <= _RUN_CAP
-        and (_soft(window[start - n - 1]) or window[start - n - 1] in PROCLITICS)
-    ):
+def _run_before(window: str, start: int, *, name: bool) -> int:
+    """How many characters before `start` don't settle its left boundary, counted up to `_RUN_CAP + 1`: soft
+    ones, and for a name up to two proclitics, which `strict_at` walks back over (a third one settles it).
+    Any other placeholder's left boundary is the first character that isn't soft."""
+    n = proclitics = 0
+    while start - n > 0 and n <= _RUN_CAP:
+        c = window[start - n - 1]
+        if c in PROCLITICS and name and proclitics < 2:
+            proclitics += 1
+        elif not _soft(c):
+            break
         n += 1
     return n
 
@@ -490,7 +496,10 @@ def _send(decider: _Decider, window: str, base: int, hold: int) -> str:
     for m in decider.regex.finditer(window, base):
         if m.start() >= hold:
             break
-        long_run = _run_before(window, m.start()) > _RUN_CAP or _run_after(window, m.end()) > _RUN_CAP
+        name = _canonical_type(m.group(1)) in NAME_TYPES
+        long_run = (
+            _run_before(window, m.start(), name=name) > _RUN_CAP or _run_after(window, m.end()) > _RUN_CAP
+        )
         value = decider.value(m, view, leave=long_run)
         if value is not None:
             parts += [window[pos : m.start()], value]

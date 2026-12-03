@@ -100,6 +100,14 @@ def test_restore_counted_does_not_count_glued_issued_placeholders() -> None:
     assert dict(restore_counted("PERSON_1abc", Mapping({"PERSON_1": "Sami"})).unknown) == {}
 
 
+def test_restored_never_prints_its_text() -> None:
+    result = restore_counted("PERSON_1 ok", Mapping({"PERSON_1": "Sami Trabelsi"}))
+    assert "Sami" not in repr(result)
+    assert "Sami" not in str(result)
+    with pytest.raises(TypeError):
+        hash(result)  # like `Mapping`: a value, not a key
+
+
 def test_mapping_never_prints_its_values() -> None:
     mapping = Mapping({"PERSON_1": "Sami Trabelsi"})
     assert "Sami" not in repr(mapping)

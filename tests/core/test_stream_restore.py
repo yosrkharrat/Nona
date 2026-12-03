@@ -207,10 +207,25 @@ def test_a_placeholder_next_to_a_run_over_the_cap_is_left_as_written() -> None:
     assert "".join(stream(list(right))[0]) == right
     at_cap = "PERSON_1" + fatha * 256 + " "
     assert "".join(stream(list(at_cap))[0]) == restore(at_cap, MAPPING)
-    for left in ("x " + tatweel * 257 + "PHONE_1 ", "و" * 300 + "PHONE_1 "):
-        assert "".join(stream(list(left))[0]) == left
+    left = "x " + tatweel * 257 + "PHONE_1 "
+    assert "".join(stream(list(left))[0]) == left
     at_cap = "x " + tatweel * 256 + "PHONE_1 "
     assert "".join(stream(list(at_cap))[0]) == restore(at_cap, MAPPING)
+
+
+def test_proclitics_count_toward_the_cap_only_where_a_name_walks_over_them() -> None:
+    """Only a name's boundary walks back over proclitics, and over two at most: a phone after 300 `و` is
+    judged like any phone, and a name keeps the letter that decides it, even past runs around one."""
+    tatweel = "\u0640"
+    for text in (
+        "و" * 300 + "PHONE_1 ",
+        "و" * 300 + "PERSON_1 ",
+        "x " + tatweel * 100 + "و" + tatweel * 100 + "PERSON_1 ",
+    ):
+        assert "".join(stream(list(text))[0]) == restore(text, MAPPING), repr(text[:8])
+    # 401 characters that don't settle a name's boundary: over the cap, left as written (restore writes it)
+    over = "x " + tatweel * 200 + "و" + tatweel * 200 + "PERSON_1 "
+    assert "".join(stream(list(over))[0]) == over
 
 
 def test_unknown_placeholders_next_to_a_long_run_are_still_counted() -> None:

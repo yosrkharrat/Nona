@@ -79,14 +79,15 @@ See [ADR-0001](../adr/0001-placeholder-format.md). Summary: start with `PERSON_1
   it is held while only those follow it. Letters that normalize to nothing (`ﹷ`) count as such characters too:
   the normalized view, where multi-word values are checked, doesn't show them. Sent text is kept as left context
   (322 characters), so `لPERSON_1` is judged as in the whole text. Next to a run of more than 256 such characters
-  (or proclitics, on the left), the placeholder is left as written: the stream never buffers or rescans the run,
+  (on the left, before a name, up to two proclitics count too: `strict_at` walks over two), the placeholder is
+  left as written: the stream never buffers or rescans the run,
   so its time stays linear, and it never writes a value there (the user's choice, #130). Built in #130
   (`StreamRestorer`).
 - On stream end (or a `finish_reason` chunk), flush and restore.
 - Only restore numbers that were issued: if the model invents `PERSON_9`, leave it as is and count `nona_restore_unknown_total`.
   Unknown means a type present in the mapping with a number that wasn't issued; both restorers count it
   (`restore_counted`, `StreamRestorer.unknown`), so `EMAIL_3` with no e-mail issued isn't looked for.
-- Chunk boundaries in the output stream can change, but the concatenated text is identical. Property test: for any random split of an output string, `concat(feed(chunks)) + flush() == restore(full)`, and the unknown counts are equal.
+- Chunk boundaries in the output stream can change, but the concatenated text is identical. Property test: for any random split of an output string, `concat(feed(chunks)) + flush() == restore(full)`, and the unknown counts are equal, except next to a run over the cap (above), where the placeholder stays as written.
 
 **Metric:** *restoration failure rate*, the share of placeholders still visible to the end user. It is reported in the benchmark.
 

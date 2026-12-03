@@ -134,8 +134,8 @@ asks the user before doing it.
 
 **Decided 2026-12-03 (#130 review):** exactness did cost that. A run of thousands of tatweels, marks or joiners
 next to a placeholder made the restorer quadratic (20,000 characters: 9 to 20 s). The user chose a cap of 256:
-a placeholder with more than 256 soft characters right after it, or soft characters or proclitics right before
-it, is left as written. Everywhere else the invariant holds exactly. "Soft" also covers letters that normalize
+a placeholder with more than 256 soft characters right after it, or right before it (counting, before a name, up
+to two proclitics, which its boundary walks over), is left as written. Everywhere else the invariant holds exactly. "Soft" also covers letters that normalize
 to nothing (Arabic presentation forms of a tatweel with a haraka, `ﹷ`), which the review found.
 
 **Unknown placeholders.** Deep dive D says a placeholder-shaped token whose number wasn't issued (`PERSON_9`) stays

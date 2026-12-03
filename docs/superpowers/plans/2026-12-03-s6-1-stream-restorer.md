@@ -2,6 +2,10 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+> **Superseded in part (2026-12-03, review of #134):** the left context is a fixed 322 characters, and a
+> placeholder next to a run of more than 256 soft characters is left as written (the user's choice). The "no upper
+> bound" context of Task 2 below caused quadratic time. See the spec, §5.1, "Decided 2026-12-03".
+
 **Goal:** A pure-core `StreamRestorer` whose output, for any way an answer is cut into chunks, is exactly what the
 batch `restore()` gives for the whole answer, while holding back only what could still turn out to be a placeholder.
 
