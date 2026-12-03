@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from collections.abc import Iterable
 
+import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
@@ -238,3 +239,17 @@ def test_long_runs_stay_linear() -> None:
         started = time.perf_counter()
         stream(list(text))
         assert time.perf_counter() - started < 5, repr(text[:10])  # quadratic took 9 to 20 s
+
+
+def test_the_letter_that_decides_a_boundary_is_kept_far_back() -> None:
+    """A run just under the cap puts the deciding letter 257 characters back: the kept context must reach it,
+    for a name (`strict_at`) and for a multi-word value (the normalized view)."""
+    for placeholder in ("PERSON_1", "PHONE_1"):
+        text = "y" * 400 + "a" + "ـ" * 256 + placeholder + " "
+        assert "".join(stream(list(text))[0]) == restore(text, MAPPING) == text  # glued to `a`: left
+
+
+def test_restored_unknown_is_read_only() -> None:
+    result = restore_counted("PERSON_9", Mapping({"PERSON_1": "Sami"}))
+    with pytest.raises(TypeError):
+        result.unknown[EntityType.PERSON] = 0  # type: ignore[index]

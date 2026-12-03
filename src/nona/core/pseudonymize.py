@@ -24,6 +24,7 @@ from collections.abc import Iterable
 from collections.abc import Mapping as AbcMapping
 from dataclasses import dataclass, field
 from enum import StrEnum
+from types import MappingProxyType
 
 from nona.core.boundaries import (
     ANY_PLACEHOLDER,
@@ -289,7 +290,7 @@ class Restored:
     leaves the text out: it holds personal data (deep dive G)."""
 
     text: str = field(repr=False)
-    unknown: AbcMapping[EntityType, int]  # only types with a count; empty when none
+    unknown: AbcMapping[EntityType, int]  # read-only; only types with a count; empty when none
 
     __hash__ = None  # type: ignore[assignment]  # a value, not a key (`unknown` is a dict), like `Mapping`
 
@@ -338,7 +339,7 @@ def restore_counted(text: str, mapping: Mapping) -> Restored:
     for, so `EMAIL_3` with no e-mail issued isn't counted.
     """
     if not len(mapping):
-        return Restored(text, {})
+        return Restored(text, MappingProxyType({}))
     decider = _Decider(mapping)
     view = _NormalizedView(text)
 
@@ -346,7 +347,7 @@ def restore_counted(text: str, mapping: Mapping) -> Restored:
         value = decider.value(m, view)
         return m.group(0) if value is None else value
 
-    return Restored(decider.regex.sub(replace, text), dict(decider.unknown))
+    return Restored(decider.regex.sub(replace, text), MappingProxyType(dict(decider.unknown)))
 
 
 def restore(text: str, mapping: Mapping) -> str:

@@ -169,10 +169,10 @@ Since S3, `anonymize_messages(messages) -> AnonymizedConversation(messages, mapp
 conversation causally with one mapping (ADR-0004); `.texts` gives the anonymized messages, and `anonymize(text)`
 is the one-message case. `Nona.from_config` came with S5. The stream restorer came with S6 (#130): for any way an
 answer is cut into chunks, `feed` + `flush` give exactly what `restore` gives for the whole answer, holding back only
-what a later chunk could still change. The one exception: a placeholder next to a run of more than 256 characters
-that don't settle its boundary (tatweels, marks, joiners, and before a name up to two proclitics) is left as written,
-so the stream stays linear and never writes a value there (04 D). `restore_counted(text, mapping)` also counts, per type, the placeholders of an
-issued type whose number wasn't issued (`StreamRestorer.unknown` counts the same).
+what a later chunk could still change. The one exception: any placeholder next to a run of more than 256 tatweels,
+marks or joiners (before a name, up to two proclitics count too) is left as written, so the stream stays linear and
+never writes a value there (04 D). `restore_counted(text, mapping)` also counts, per type, the placeholders of an
+issued type whose number wasn't issued (`StreamRestorer.unknown` counts the same, always).
 Each `Nona` keeps a `DetectionCache` of recognizer spans per message (`nona.core.cache`, #40); pass `cache=` to share
 one between instances, or `DetectionCache(maxsize=0)` to turn it off.
 
