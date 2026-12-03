@@ -15,6 +15,7 @@ text, goes upstream as a fresh placeholder (`PHONE_2`) and is restored to exactl
 from __future__ import annotations
 
 import bisect
+import functools
 import itertools
 import re
 import unicodedata
@@ -36,7 +37,7 @@ from nona.core.boundaries import (
     strict_at,
 )
 from nona.core.linking import LITERAL_DETECTOR, PIECE_DETECTOR, LinkedEntity, Linker
-from nona.core.normalize import DROPPED, NormalizedDoc, normalize
+from nona.core.normalize import DROPPED, NormalizedDoc, normalize, normalize_cluster
 from nona.core.observe import Stage, observer
 from nona.core.types import Entity, EntityType, Span
 
@@ -348,17 +349,21 @@ def restore(text: str, mapping: Mapping) -> str:
     return restore_counted(text, mapping).text
 
 
-# Sent text kept for the left boundary of a later placeholder. What decides it is the one character before
-# the runs of dropped characters and proclitics that `strict_at` walks back over (`_keep` keeps those runs
-# whole); the rest is a margin, so the normalized view never starts a grapheme cluster near a placeholder.
+# Sent text kept for the left boundary of a later placeholder. What decides it is the first character before
+# it that isn't soft (`_soft`) or a proclitic: `strict_at` walks back over dropped characters and proclitics,
+# and the normalized view doesn't show what normalizes to nothing. `_keep` keeps those runs whole; the rest is
+# a margin, so the normalized view never starts a grapheme cluster near a placeholder.
 _CONTEXT = 64
 _SOFT_CATEGORIES = frozenset({"Mn", "Mc", "Me", "Cf"})
 
 
+@functools.lru_cache(maxsize=4096)
 def _soft(c: str) -> bool:
-    """A character that doesn't settle a boundary yet: dropped by normalization, or one that can still join
-    the grapheme cluster before it (marks, joiners)."""
-    return c in DROPPED or unicodedata.category(c) in _SOFT_CATEGORIES
+    """A character that doesn't settle a boundary yet: one that can still join the grapheme cluster before it
+    (marks, joiners), or one the normalized view doesn't show: dropped by normalization, or a letter that
+    normalizes to nothing (`ﹷ`, an Arabic presentation form of a tatweel with a haraka). On the normalized
+    view, where a multi-word value is checked, the boundary is the first character after those."""
+    return c in DROPPED or unicodedata.category(c) in _SOFT_CATEGORIES or not normalize_cluster(c)
 
 
 def _prefix_pattern(etype: EntityType) -> str:

@@ -60,6 +60,18 @@ def test_left_boundary_sees_sent_text() -> None:
         assert "".join(stream([text[:-8], *text[-8:]])[0]) == restore(text, MAPPING), repr(text)
 
 
+def test_characters_that_normalize_to_nothing_settle_no_boundary() -> None:
+    """Arabic presentation forms of a tatweel with a haraka are letters, but normalize to nothing: on the
+    normalized view, where a multi-word value is checked, the boundary is the character after them."""
+    mapping = Mapping({"PHONE_1": "+216 22 123 456"})
+    for chunks in (
+        ["PHONE_1\ufe77", "5"],
+        ["PHONE 1\ufcf2", "\u0665 "],
+        ["5" + "\ufe77" * 70, "PHONE_1 "],  # left: the context must reach past the run
+    ):
+        assert "".join(stream(chunks, mapping)[0]) == restore("".join(chunks), mapping), repr(chunks)
+
+
 def test_multi_word_value_checked_on_the_normalized_view() -> None:
     text = "سَـلPERSON_2 et PHONE_1٢"
     assert "".join(stream(list(text))[0]) == restore(text, MAPPING)
@@ -121,6 +133,10 @@ _PIECES = [
     *("\u0640", "\u064b", "\u064e", "\u0652", "\u0301", "\u200d", "\u200c"),
     *("و", "ف", "ب", "ل", "ك"),
     *("\u0130", "\u0131", "\u017f", "\u212a"),  # taken for ASCII letters by re.IGNORECASE
+    # letters that normalize to nothing (presentation forms of a tatweel with a haraka), and other
+    # normalization and grapheme-cluster cases
+    *("\ufcf2", "\ufcf3", "\ufcf4", "\ufe71", "\ufe77", "\ufe79", "\ufe7b", "\ufe7d", "\ufe7f"),
+    *("\u0654", "\u0653", "\u20e3", "\u1100", "\u1161", "\U0001f1f9", "\u00bd", "\u00b2", "\u2460", "\ufb01"),
 ]
 _piece = st.one_of(st.sampled_from(_PIECES), st.text(max_size=5))
 
@@ -149,6 +165,8 @@ def answers_and_cuts(draw: st.DrawFn) -> tuple[str, list[str]]:
 @example(("كككPERSON_1 ", ["ككك", "PERSON_1", " "]))
 @example(("سَـلPERSON_2 et PHONE_1٢", list("سَـلPERSON_2 et PHONE_1٢")))
 @example(("x" * 70 + "\u0640" * 80 + "لPERSON_1 ", ["x" * 70 + "\u0640" * 80 + "ل", "PERSON_1 "]))
+@example(("PHONE_1\ufe775", ["PHONE_1\ufe77", "5"]))  # normalizes to nothing: not a boundary yet
+@example(("5" + "\ufe77" * 70 + "PHONE_1 ", ["5" + "\ufe77" * 70, "PHONE_1 "]))
 def test_any_split_restores_like_the_whole_text(text_and_chunks: tuple[str, list[str]]) -> None:
     text, chunks = text_and_chunks
     expected = restore_counted(text, MAPPING_ALL)
