@@ -49,14 +49,14 @@ def test_words_that_start_like_a_type_are_released() -> None:
 
 
 def test_right_boundary_waits_for_soft_characters() -> None:
-    for tail in ("ـ", "َ", "́", "‍"):  # tatweel, fatha, acute, ZWJ
+    for tail in ("\u0640", "\u064e", "́", "‍"):  # tatweel, fatha, acute, ZWJ
         for nxt in ("ة", " "):
             text = "PERSON_1" + tail + nxt
             assert "".join(stream(["PERSON_1", tail, nxt])[0]) == restore(text, MAPPING), repr(text)
 
 
 def test_left_boundary_sees_sent_text() -> None:
-    for text in ("لPERSON_1", "ـلـPERSON_1", "abcPERSON_1", "كككPERSON_1"):
+    for text in ("لPERSON_1", "\u0640ل\u0640PERSON_1", "abcPERSON_1", "كككPERSON_1"):
         assert "".join(stream([text[:-8], *text[-8:]])[0]) == restore(text, MAPPING), repr(text)
 
 
@@ -73,7 +73,7 @@ def test_characters_that_normalize_to_nothing_settle_no_boundary() -> None:
 
 
 def test_multi_word_value_checked_on_the_normalized_view() -> None:
-    text = "سَـلPERSON_2 et PHONE_1٢"
+    text = "س\u064e\u0640لPERSON_2 et PHONE_1٢"
     assert "".join(stream(list(text))[0]) == restore(text, MAPPING)
 
 
@@ -163,7 +163,7 @@ def answers_and_cuts(draw: st.DrawFn) -> tuple[str, list[str]]:
 @example(("PERSON_1 PERS", ["PERSON_1", " PERS"]))  # a finished match before a held tail
 @example(("PERSON_1\u0640ة", ["PERSON_1", "\u0640", "ة"]))
 @example(("كككPERSON_1 ", ["ككك", "PERSON_1", " "]))
-@example(("سَـلPERSON_2 et PHONE_1٢", list("سَـلPERSON_2 et PHONE_1٢")))
+@example(("س\u064e\u0640لPERSON_2 et PHONE_1٢", list("س\u064e\u0640لPERSON_2 et PHONE_1٢")))
 @example(("x" * 70 + "\u0640" * 80 + "لPERSON_1 ", ["x" * 70 + "\u0640" * 80 + "ل", "PERSON_1 "]))
 @example(("PHONE_1\ufe775", ["PHONE_1\ufe77", "5"]))  # normalizes to nothing: not a boundary yet
 @example(("5" + "\ufe77" * 70 + "PHONE_1 ", ["5" + "\ufe77" * 70, "PHONE_1 "]))
@@ -196,3 +196,30 @@ def test_long_answer_one_char_at_a_time_is_linear() -> None:
     out, _ = stream(list(text), MAPPING_ALL)
     assert time.perf_counter() - started < 10  # quadratic would take minutes
     assert "".join(out) == restore(text, MAPPING_ALL)
+
+
+def test_a_placeholder_next_to_a_run_over_the_cap_is_left_as_written() -> None:
+    """Over 256 soft characters (or proclitics, on the left) next to a placeholder, the stream leaves it as
+    written instead of buffering the run: it never writes a value, and its time stays linear (the user's
+    choice, 2026-12-03)."""
+    fatha, tatweel = "\u064e", "\u0640"
+    right = "PERSON_1" + fatha * 257 + " "
+    assert "".join(stream(list(right))[0]) == right
+    at_cap = "PERSON_1" + fatha * 256 + " "
+    assert "".join(stream(list(at_cap))[0]) == restore(at_cap, MAPPING)
+    for left in ("x " + tatweel * 257 + "PHONE_1 ", "و" * 300 + "PHONE_1 "):
+        assert "".join(stream(list(left))[0]) == left
+    at_cap = "x " + tatweel * 256 + "PHONE_1 "
+    assert "".join(stream(list(at_cap))[0]) == restore(at_cap, MAPPING)
+
+
+def test_unknown_placeholders_next_to_a_long_run_are_still_counted() -> None:
+    _, unknown = stream(list("\u0640" * 300 + "PERSON_9 " + "PERSON_8" + "\u064e" * 300 + " "))
+    assert unknown == {EntityType.PERSON: 2}
+
+
+def test_long_runs_stay_linear() -> None:
+    for text in ("a" + "\u0640" * 20_000, "PERSON_1" + "\u064e" * 20_000 + " ", "و" * 20_000 + "PHONE_1 "):
+        started = time.perf_counter()
+        stream(list(text))
+        assert time.perf_counter() - started < 5, repr(text[:10])  # quadratic took 9 to 20 s

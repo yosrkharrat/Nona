@@ -76,8 +76,12 @@ See [ADR-0001](../adr/0001-placeholder-format.md). Summary: start with `PERSON_1
 - Emit everything before that suffix, after restoring complete matches. Hold back the suffix (≤ 19 chars: `ORGANIZATION`, a separator, 6 digits).
 - A finished placeholder waits for the next character too: a digit would extend its number, a letter would fail the
   name boundary, and characters normalization drops, combining marks and joiners can still change the boundary, so
-  it is held while only those follow it. Sent text is kept as left context (64 characters, more inside a run of
-  dropped characters or proclitics), so `لPERSON_1` is judged as in the whole text. Built in #130 (`StreamRestorer`).
+  it is held while only those follow it. Letters that normalize to nothing (`ﹷ`) count as such characters too:
+  the normalized view, where multi-word values are checked, doesn't show them. Sent text is kept as left context
+  (322 characters), so `لPERSON_1` is judged as in the whole text. Next to a run of more than 256 such characters
+  (or proclitics, on the left), the placeholder is left as written: the stream never buffers or rescans the run,
+  so its time stays linear, and it never writes a value there (the user's choice, #130). Built in #130
+  (`StreamRestorer`).
 - On stream end (or a `finish_reason` chunk), flush and restore.
 - Only restore numbers that were issued: if the model invents `PERSON_9`, leave it as is and count `nona_restore_unknown_total`.
   Unknown means a type present in the mapping with a number that wasn't issued; both restorers count it

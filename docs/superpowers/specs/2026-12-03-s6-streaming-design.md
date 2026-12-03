@@ -132,6 +132,12 @@ may cap the context, but only so that the restorer then **leaves the placeholder
 restore wouldn't), and the cap and its effect go in the docstring. That changes the invariant, so the builder
 asks the user before doing it.
 
+**Decided 2026-12-03 (#130 review):** exactness did cost that. A run of thousands of tatweels, marks or joiners
+next to a placeholder made the restorer quadratic (20,000 characters: 9 to 20 s). The user chose a cap of 256:
+a placeholder with more than 256 soft characters right after it, or soft characters or proclitics right before
+it, is left as written. Everywhere else the invariant holds exactly. "Soft" also covers letters that normalize
+to nothing (Arabic presentation forms of a tatweel with a haraka, `ﹷ`), which the review found.
+
 **Unknown placeholders.** Deep dive D says a placeholder-shaped token whose number wasn't issued (`PERSON_9`) stays
 as is and is counted in `nona_restore_unknown_total`. Both the batch and the streaming restorer report that count
 (in core as a plain number, so core stays free of metrics). The proxy adds it to the counter with a `type` label.

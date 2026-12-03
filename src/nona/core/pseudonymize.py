@@ -301,13 +301,15 @@ class _Decider:
         self.unknown: Counter[EntityType] = Counter()
         self._multi_word: dict[str, bool] = {}  # values are personal data: kept no longer than the decider
 
-    def value(self, m: re.Match[str], view: _NormalizedView) -> str | None:
-        """The value to write for match `m`, or None to leave it as written. Counts an issued type's number
-        that wasn't issued as unknown."""
+    def value(self, m: re.Match[str], view: _NormalizedView, *, leave: bool = False) -> str | None:
+        """The value to write for match `m`, or None to leave it as written (always, with `leave`). Counts an
+        issued type's number that wasn't issued as unknown."""
         etype = _canonical_type(m.group(1))
         placeholder = f"{etype.value}_{int(m.group(2))}"
         if placeholder not in self._mapping:
             self.unknown[etype] += 1
+            return None
+        if leave:
             return None
         name = etype in NAME_TYPES
         if name and not strict_at(m.string, m.start(), m.end()):
@@ -349,11 +351,16 @@ def restore(text: str, mapping: Mapping) -> str:
     return restore_counted(text, mapping).text
 
 
-# Sent text kept for the left boundary of a later placeholder. What decides it is the first character before
-# it that isn't soft (`_soft`) or a proclitic: `strict_at` walks back over dropped characters and proclitics,
-# and the normalized view doesn't show what normalizes to nothing. `_keep` keeps those runs whole; the rest is
-# a margin, so the normalized view never starts a grapheme cluster near a placeholder.
-_CONTEXT = 64
+# A placeholder's boundaries are decided by the first character on each side that isn't soft (`_soft`), on
+# the left also past proclitics: `strict_at` walks back over dropped characters and proclitics, and the
+# normalized view doesn't show what normalizes to nothing. A run of those longer than `_RUN_CAP` next to a
+# placeholder makes the stream leave it as written rather than buffer the run or scan it again on every chunk
+# (the user's choice, 2026-12-03): it never writes a value there, and its time stays linear. Real text never
+# has such runs.
+_RUN_CAP = 256
+# Sent text kept for the left boundary of a later placeholder: a run up to the cap, the character that settles
+# it, and a margin, so the normalized view never starts a grapheme cluster near a placeholder.
+_CONTEXT = _RUN_CAP + 2 + 64
 _SOFT_CATEGORIES = frozenset({"Mn", "Mc", "Me", "Cf"})
 
 
@@ -377,14 +384,14 @@ def _prefix_pattern(etype: EntityType) -> str:
 class StreamRestorer:
     """`restore` for a text that arrives in chunks (deep dive D): for any way of cutting a text into chunks,
     `feed(c1) + … + feed(cn) + flush()` is `restore(text, mapping)`, and `unknown` counts what
-    `restore_counted` counts.
+    `restore_counted` counts. Except next to a run of more than `_RUN_CAP` soft characters (or proclitics, on
+    the left), where it leaves the placeholder as written.
 
     It holds back only what future text could still change: a tail that could grow into a placeholder (`PER`,
     `person `, `PHONE_1` before a possible second digit), and a finished placeholder followed only by
     characters that don't settle its right boundary yet (tatweels, marks, joiners). The last `_CONTEXT`
-    characters already sent are kept for the left boundary of a later placeholder, more when they start
-    inside a run of dropped characters or proclitics, which `strict_at` walks back over. Its `repr` shows
-    nothing: what it holds is the model's text, and its mapping holds personal data.
+    characters already sent are kept for the left boundary of a later placeholder. Its `repr` shows nothing:
+    what it holds is the model's text, and its mapping holds personal data.
     """
 
     __slots__ = ("_context", "_decider", "_pending", "_prefix")
@@ -436,11 +443,7 @@ class StreamRestorer:
         return sent
 
     def _keep(self, window: str, hold: int) -> None:
-        sent = window[:hold]
-        cut = max(0, len(sent) - _CONTEXT)
-        while cut > 0 and (_soft(sent[cut]) or sent[cut] in PROCLITICS):
-            cut -= 1
-        self._context = sent[cut:]
+        self._context = window[max(0, hold - _CONTEXT) : hold]
         self._pending = window[hold:]
 
 
@@ -451,9 +454,32 @@ def _hold(decider: _Decider, prefix: re.Pattern[str], window: str, base: int) ->
     for m in decider.regex.finditer(window, base):
         if m.start() >= hold:
             break
-        if m.end() > hold or all(_soft(c) for c in window[m.end() :]):
+        if m.end() > hold:
+            return m.start()
+        after = _run_after(window, m.end())
+        if m.end() + after == len(window) and after <= _RUN_CAP:  # only soft characters follow, so far
             return m.start()
     return hold
+
+
+def _run_after(window: str, end: int) -> int:
+    """How many soft characters follow `end`, counted up to `_RUN_CAP + 1`."""
+    n = 0
+    while end + n < len(window) and n <= _RUN_CAP and _soft(window[end + n]):
+        n += 1
+    return n
+
+
+def _run_before(window: str, start: int) -> int:
+    """How many soft characters or proclitics precede `start`, counted up to `_RUN_CAP + 1`."""
+    n = 0
+    while (
+        start - n > 0
+        and n <= _RUN_CAP
+        and (_soft(window[start - n - 1]) or window[start - n - 1] in PROCLITICS)
+    ):
+        n += 1
+    return n
 
 
 def _send(decider: _Decider, window: str, base: int, hold: int) -> str:
@@ -464,7 +490,8 @@ def _send(decider: _Decider, window: str, base: int, hold: int) -> str:
     for m in decider.regex.finditer(window, base):
         if m.start() >= hold:
             break
-        value = decider.value(m, view)
+        long_run = _run_before(window, m.start()) > _RUN_CAP or _run_after(window, m.end()) > _RUN_CAP
+        value = decider.value(m, view, leave=long_run)
         if value is not None:
             parts += [window[pos : m.start()], value]
             pos = m.end()
