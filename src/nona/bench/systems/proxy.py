@@ -102,7 +102,8 @@ class ProxySystem:
 
     def exchange(self, conversation: Conversation, reply: Reply | None = None) -> Exchange:
         """One request with `conversation`'s turns; the upstream answers `reply`, streamed when it has
-        pieces. Runs its own event loop: call it from synchronous code, not from inside a running loop."""
+        pieces. `issued` is only worked out when a `reply` is given (empty otherwise). Runs its own event
+        loop: call it from synchronous code, not from inside a running loop."""
         where = f"conversation {conversation.id}"
         self._reply = reply or _DEFAULT_REPLY
         stream = self._reply.pieces is not None
@@ -130,7 +131,8 @@ class ProxySystem:
         if not isinstance(messages, list):
             raise BenchError(f"{where}: the upstream got no messages list")
         received = self._received(response, stream, where)
-        return Exchange(messages, received, self._issued(conversation))  # pyright: ignore[reportUnknownArgumentType]
+        issued = frozenset[tuple[EntityType, int]]() if reply is None else self._issued(conversation)
+        return Exchange(messages, received, issued)  # pyright: ignore[reportUnknownArgumentType]
 
     def _issued(self, conversation: Conversation) -> frozenset[tuple[EntityType, int]]:
         """The placeholders of the request's own mapping, from the same `Nona` (its detection cache answers

@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from nona.bench.dataset import Conversation
 from nona.bench.metrics import Rate
-from nona.core.boundaries import placeholder_regex
+from nona.core.boundaries import LOOSE_LEFT, placeholder_regex
 from nona.core.types import EntityType
 from nona.proxy.sse import EventDecoder
 
@@ -33,11 +33,12 @@ if TYPE_CHECKING:  # `nona.bench.answers` imports this module
 _BY_LENGTH = sorted((t.value for t in EntityType), key=len, reverse=True)
 _NAMES = "|".join(t.replace("_", "[ _-]") for t in _BY_LENGTH)
 _EXACT = "|".join(_BY_LENGTH)
-# A type in any case after anything but a letter or a digit (`Person #1`, `(ip-address 2)`, not
-# `smartphone 2`), or glued to one when written in upper case exactly as issued (`MonsieurPERSON_1`,
-# `IPHONE_12`). Unicode digits, like the restorer's own `\d`.
+# A type in any case after anything but an ASCII letter or digit, the restorer's own left boundary
+# (`Person #1`, `(ip-address 2)`, `لPerson_1`, `سميرPerson_1`, not `smartphone 2`), or glued to one when
+# written in upper case exactly as issued (`MonsieurPERSON_1`, `IPHONE_12`). Unicode digits, like the
+# restorer's own `\d`.
 WIDE_PLACEHOLDER = re.compile(
-    rf"(?P<type>(?<![^\W_])(?i:{_NAMES})|{_EXACT})(?P<sep>[\W_]{{0,2}}?)(?P<number>\d{{1,6}})(?!\d)"
+    rf"(?P<type>{LOOSE_LEFT}(?i:{_NAMES})|{_EXACT})(?P<sep>[\W_]{{0,2}}?)(?P<number>\d{{1,6}})(?!\d)"
 )
 _SEPARATORS = re.compile(r"[ -]")
 
@@ -124,7 +125,8 @@ class Reply:
 class Exchange:
     """One round trip: the `messages` the upstream received, what the client got back, and the placeholders
     the request's mapping holds as (type, number): what the restorer can restore. A number the user typed is
-    reserved, never issued, so it isn't one of them."""
+    reserved, never issued, so it isn't one of them. `issued` is empty when no reply was chosen (the leak
+    scoring doesn't read it)."""
 
     messages: list[dict[str, Any]]
     received: str

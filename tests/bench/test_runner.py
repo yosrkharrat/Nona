@@ -138,6 +138,8 @@ def test_table_says_when_there_is_nothing_to_rate() -> None:
     assert "Stale answers" not in table
     no_placeholder = format_table(_with(dataclasses.replace(empty, used=1, recorded=1, authors=("a",))))
     assert "Restoration failure rate        — (no placeholders written)" in no_placeholder
+    all_stale = format_table(_with(dataclasses.replace(empty, recorded=3, stale=("dev-0001",))))
+    assert "Restoration failure rate        — (no current answers)" in all_stale
 
 
 def test_bench_cli_exits_1_on_a_stream_mismatch(
@@ -176,6 +178,21 @@ def test_bench_cli_reads_the_answers_beside_the_split(
     err = capsys.readouterr().err
     assert err.startswith("error: ")
     assert "mini.jsonl:1" in err
+
+
+def test_bench_cli_loads_the_answers_only_for_a_system_on_the_wire(
+    data_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (data_dir / "answers").mkdir()
+    (data_dir / "answers" / "mini.jsonl").write_text("not json\n", encoding="utf-8")
+    out = tmp_path / "results"
+    args = ["bench", "--split", "mini", "--data", str(data_dir), "--out", str(out)]
+    assert main([*args, "--systems", "identity"]) == 0
+    assert (out / "mini-identity.json").is_file()
+    capsys.readouterr()
+    assert main([*args, "--systems", "nona"]) == 1
+    assert capsys.readouterr().err.startswith("error: ")
+    assert not (out / "mini-nona.json").exists()
 
 
 def test_bench_rejects_unknown_systems(capsys: pytest.CaptureFixture[str]) -> None:

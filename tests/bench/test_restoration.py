@@ -96,6 +96,12 @@ def test_upper_case_glued_and_unglued_any_case_still_count(text: str) -> None:
     assert tally(text, PHONES).refers == 1
 
 
+@pytest.mark.parametrize("text", ["سميرPerson_1", "لPerson_1", "éPerson_1"])
+def test_any_case_counts_after_a_letter_the_restorer_allows(text: str) -> None:
+    # the restorer only refuses an ASCII letter or digit on the left (`LOOSE_LEFT`): as wide as it
+    assert tally(text, ISSUED).refers == 1
+
+
 def test_fullwidth_digits_are_a_restorable_spelling() -> None:
     # the restorer's own `\d` accepts them, and int() reads them as 1: it restores the fullwidth form
     assert tally("PERSON_\uff11", ISSUED).restorable_spelling == 1
@@ -129,6 +135,14 @@ def test_pieces_cut_inside_each_placeholder() -> None:
 def test_pieces_cut_after_a_placeholder_and_inside_its_number(seed: int) -> None:
     ends = set(itertools.accumulate(len(p) for p in stream_pieces("PERSON_12abc", seed)))
     assert {6, 7, 8, 9} <= ends  # PERSON | _ | 1 | 2 | abc
+
+
+@pytest.mark.parametrize("text", ["سميرPerson_1", "لPerson_1"])
+@pytest.mark.parametrize("seed", range(5))
+def test_pieces_cut_inside_a_mixed_case_placeholder_after_a_non_ascii_letter(text: str, seed: int) -> None:
+    start = text.index("P")
+    ends = set(itertools.accumulate(len(p) for p in stream_pieces(text, seed)))
+    assert {start + 6, start + 7} <= ends  # Person | _ | 1
 
 
 def test_sse_round_trip() -> None:
@@ -235,6 +249,17 @@ def test_restore_pass_counts_what_the_user_still_sees() -> None:
     assert (r.used, r.recorded, r.conversations, r.stale, r.authors) == (1, 1, 1, (), (AUTHOR,))
 
 
+def test_restore_pass_counts_a_mixed_case_placeholder_after_an_arabic_letter() -> None:
+    """Glued to a word, the restorer leaves `سميرPerson_1`: written and seen. After a proclitic it restores
+    `لPerson_1`: written, not seen."""
+    system = ProxySystem(LOADED, name="nona")
+    c = _conversation(("user", "Rappelle Sami Trabelsi demain"))
+    glued = restore_pass(system, [c], {c.id: _recorded(system, c, "سميرPerson_1")})
+    assert (glued.failures, glued.restorable_spelling) == (Rate(1, 1), 1)
+    proclitic = restore_pass(system, [c], {c.id: _recorded(system, c, "لPerson_1")})
+    assert proclitic.failures == Rate(0, 1)
+
+
 def test_restore_pass_counts_an_unissued_number_apart() -> None:
     system = ProxySystem(LOADED, name="nona")
     c = _conversation(("user", "Rappelle Sami Trabelsi demain"))
@@ -252,7 +277,7 @@ def test_stream_cut_inside_placeholders_matches_json() -> None:
         request = last_request(c)
         if request is None:
             continue
-        sent = system.exchange(request)
+        sent = system.exchange(request, Reply("ok"))
         messages, ids = sent.messages, sorted(sent.issued)
         if not ids:
             continue
@@ -273,7 +298,7 @@ def test_a_placeholder_the_user_typed_is_not_issued() -> None:
     model repeating it is neither written nor seen as a failure; it is an unknown number."""
     system = ProxySystem(LOADED, name="nona")
     c = _conversation(("user", "Rappelle Sami Trabelsi, dossier PERSON_3"))
-    sent = system.exchange(c)
+    sent = system.exchange(c, Reply("ok"))
     assert "PERSON_3" in sent.messages[0]["content"]
     assert sent.issued == {(EntityType.PERSON, 1)}
     r = restore_pass(system, [c], {c.id: _recorded(system, c, "PERSON_1 et PERSON_3")})
@@ -285,10 +310,31 @@ def _issued_by_library(c: Conversation) -> set[tuple[EntityType, int]]:
     return {(EntityType(p.rpartition("_")[0]), int(p.rpartition("_")[2])) for p in mapping.placeholders}
 
 
+def test_payloads_anonymize_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The leak scoring needs no issued set: only the proxy's own call, no second `anonymize_messages`."""
+    system = ProxySystem(LOADED, name="nona")
+    nona = LOADED.profiles["default"]
+    calls: list[int] = []
+    original = nona.anonymize_messages
+
+    def counted(messages: Sequence[str]) -> object:
+        calls.append(1)
+        return original(messages)
+
+    monkeypatch.setattr(nona, "anonymize_messages", counted)
+    c = _conversation(("user", "Rappelle Sami Trabelsi demain"))
+    system.payloads(c)
+    assert len(calls) == 1
+    assert system.exchange(c).issued == frozenset()
+    calls.clear()
+    assert system.exchange(c, Reply("ok")).issued == {(EntityType.PERSON, 1)}
+    assert len(calls) == 2
+
+
 def test_exchange_issues_what_the_request_mapping_holds() -> None:
     system = ProxySystem(LOADED, name="nona")
     c = _conversation(("user", "Écris à sami.trabelsi@example.tn ou appelle le 22 123 456"))
-    sent = system.exchange(c)
+    sent = system.exchange(c, Reply("ok"))
     assert sent.issued == _issued_by_library(c) == {(EntityType.EMAIL, 1), (EntityType.PHONE, 1)}
 
 
@@ -300,7 +346,7 @@ def test_the_mapping_placeholders_all_reach_the_upstream() -> None:
         request = last_request(c)
         if request is None:
             continue
-        sent = system.exchange(request)
+        sent = system.exchange(request, Reply("ok"))
         assert sent.issued == _issued_by_library(request), c.id
         payload = "\n".join(m["content"] for m in sent.messages)
         assert all(f"{t.value}_{n}" in payload for t, n in sent.issued), c.id

@@ -186,7 +186,10 @@ def _restoration_lines(restoration: Restoration | None) -> list[str]:
     if failures.total:
         rate = str(failures)
     else:
-        rate = "— (no placeholders written)" if restoration.used else "— (no answers)"
+        if restoration.used:
+            rate = "— (no placeholders written)"
+        else:
+            rate = "— (no current answers)" if restoration.recorded else "— (no answers)"
     used = f"{restoration.used}/{restoration.recorded} of {restoration.conversations}"
     if restoration.authors:
         used += f", by {', '.join(restoration.authors)}"

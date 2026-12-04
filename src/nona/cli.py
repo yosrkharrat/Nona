@@ -140,8 +140,9 @@ def _models_pull(args: argparse.Namespace) -> int:
 
 
 def _bench(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
-    from nona.bench.answers import AnswersError, answers_path, load_answers
+    from nona.bench.answers import Answer, AnswersError, answers_path, load_answers
     from nona.bench.dataset import DatasetError
+    from nona.bench.restoration import Exchanger
     from nona.bench.runner import format_table, mismatch_line, run, write_outputs
     from nona.bench.systems import SYSTEMS, BenchError, Builds
 
@@ -168,18 +169,25 @@ def _bench(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             f"the {FROZEN_SPLIT} split is frozen: it is never used for tuning (05 §1). Tune on dev; pass "
             "--published only for the run that gives the published numbers"
         )
-    try:  # beside the dataset file actually read, so a run from elsewhere in a checkout finds them too
-        answers = load_answers(answers_path(dataset.parent, dataset.stem))
-    except (AnswersError, OSError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
     from nona.models import ModelError
 
     builds = Builds()  # one model load for nona-ner and nona-ner-lib
+    answers: dict[str, Answer] | None = None  # loaded the first time a system on the wire needs them
     mismatched = False
     for i, name in enumerate(names):
         try:
-            result = run(SYSTEMS[name](builds), args.split, dataset, answers)
+            system = SYSTEMS[name](builds)
+        except (BenchError, DatasetError, ModelError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        if answers is None and isinstance(system, Exchanger):
+            try:  # beside the dataset file actually read, so a run from elsewhere in a checkout finds them
+                answers = load_answers(answers_path(dataset.parent, dataset.stem))
+            except (AnswersError, OSError) as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 1
+        try:
+            result = run(system, args.split, dataset, answers)
         except (BenchError, DatasetError, ModelError, OSError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
