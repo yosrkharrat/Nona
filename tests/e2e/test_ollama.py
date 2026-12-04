@@ -93,10 +93,11 @@ def start_server(config: Path, log: Path, port: int) -> subprocess.Popen[bytes]:
         if code is not None:
             raise RuntimeError(f"nona serve exited with code {code}:\n{_tail(log)}")
         try:
-            if httpx.get(f"http://127.0.0.1:{port}/healthz", timeout=1).status_code == 200:
+            if httpx.get(f"http://127.0.0.1:{port}/healthz", timeout=1, trust_env=False).status_code == 200:
                 return proc
         except httpx.TransportError:
-            time.sleep(0.2)
+            pass
+        time.sleep(0.2)
     stop_server(proc)
     raise RuntimeError(f"nona serve not ready after {STARTUP_S} s:\n{_tail(log)}")
 
@@ -115,8 +116,9 @@ def stop_server(proc: subprocess.Popen[bytes]) -> None:
 
 def _upstream_ready() -> None:
     try:
-        listing = httpx.get(f"{UPSTREAM}/models", timeout=5)
-    except httpx.TransportError as e:
+        listing = httpx.get(f"{UPSTREAM}/models", timeout=5, trust_env=False)
+        listing.raise_for_status()
+    except httpx.HTTPError as e:
         pytest.fail(f"Ollama not reachable at {UPSTREAM}: start it with `OLLAMA_HOST=… ollama serve` ({e})")
     names = {m.get("id") for m in listing.json().get("data", [])}
     if MODEL not in names:
@@ -147,7 +149,10 @@ def test_stream_and_json_restore_like_the_library(nona_server: Server) -> None:
     }
     # 1. what Nona would send upstream
     dry = httpx.post(
-        f"{nona_server.base_url}/chat/completions", json=request, headers={"X-Nona-Dry-Run": "true"}
+        f"{nona_server.base_url}/chat/completions",
+        json=request,
+        headers={"X-Nona-Dry-Run": "true"},
+        trust_env=False,
     )
     dry.raise_for_status()
     outgoing = dry.json()
@@ -164,7 +169,7 @@ def test_stream_and_json_restore_like_the_library(nona_server: Server) -> None:
 
     # 3. what the model really says to that anonymized request
     def ask() -> str:
-        reply = httpx.post(f"{UPSTREAM}/chat/completions", json=outgoing, timeout=120)
+        reply = httpx.post(f"{UPSTREAM}/chat/completions", json=outgoing, timeout=120, trust_env=False)
         reply.raise_for_status()
         return reply.json()["choices"][0]["message"]["content"]
 
@@ -177,7 +182,12 @@ def test_stream_and_json_restore_like_the_library(nona_server: Server) -> None:
     assert expected != raw, "the model's answer holds no placeholder, nothing to restore"
 
     # 4. the same request through Nona, as a client would send it
-    client = OpenAI(base_url=nona_server.base_url, api_key="unused", max_retries=0)
+    client = OpenAI(
+        base_url=nona_server.base_url,
+        api_key="unused",
+        max_retries=0,
+        http_client=httpx.Client(trust_env=False),  # pyright: ignore[reportArgumentType]
+    )
     params = {
         "model": MODEL,
         "messages": request["messages"],
@@ -188,16 +198,18 @@ def test_stream_and_json_restore_like_the_library(nona_server: Server) -> None:
     answer = client.chat.completions.create(**params, stream=False)  # type: ignore[call-overload]
     json_text = answer.choices[0].message.content
     parts: list[str] = []
-    finish = None
+    last = None  # the last chunk that has choices
     with client.chat.completions.create(**params, stream=True) as stream:  # type: ignore[call-overload]
         for chunk in stream:
             if chunk.choices:
                 parts.append(chunk.choices[0].delta.content or "")
-                finish = chunk.choices[0].finish_reason or finish
+                last = chunk.choices[0]
     stream_text = "".join(parts)
 
     # 5. strict check
-    assert finish is not None, "no chunk carried a finish_reason"
+    assert last is not None
+    assert last.finish_reason is not None, "the last chunk has no finish_reason"
+    assert len([p for p in parts if p]) > 1, "the answer arrived as a single event: buffered, not streamed"
     assert json_text == expected
     assert stream_text == expected
     assert not [v for v in VALUES if v in raw]
