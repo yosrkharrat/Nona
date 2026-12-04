@@ -64,6 +64,35 @@ Every string inside `choices[]`: `message.content`, `message.refusal`, `message.
 each restored once; and the equivalent
 `delta` fields in streaming chunks. Usage, ids and finish reasons pass through untouched.
 
+### Streaming
+
+`stream: true` works. Nona reads the upstream's event stream and sends each event on after restoring it, so
+placeholders cut between events are still restored (04 D). `data: [DONE]` and comment lines pass through as
+written. The upstream's event stream is decompressed before it is parsed (`Content-Encoding` is honoured).
+
+- **Tool calls.** The arguments of a tool call are held, sent as empty strings, until the call ends (its choice's
+  `finish_reason`, or the end of the stream). They then go out in one fragment, restored by the same code as in a
+  non-streaming answer (04 E). A client that shows arguments live sees them at the end of the call.
+- **Not an event stream.** If the upstream answers with anything but a 2xx `text/event-stream` (an error status,
+  or JSON because it ignores `stream`), Nona reads the answer whole and relays it as JSON, restored as on the
+  non-streaming path.
+- **Dry run.** `X-Nona-Dry-Run: true` with `stream: true` answers the JSON preview, not a stream.
+- **A failure after the stream has started** can't change the status, which is already `200`. Nona flushes what it
+  holds, sends one event `data: {"error": {"message", "type": "server_error", "code"}}` and ends the stream
+  **without** `[DONE]`. The `code` is `nona_upstream_timeout`, `nona_upstream_unavailable` or
+  `nona_internal_error`. After an internal error the held text is dropped, not flushed. The `openai` SDKs raise on
+  an `error` event. An `error` event sent by the upstream itself is relayed, restored.
+- **The client goes away.** The upstream response is closed and the request ends as `cancelled` (ADR-0005).
+- **Headers.** `X-Nona-Overhead-Ms` is sent before the first event, so for a stream it is the request-side
+  overhead only. The restore time is added to `nona_overhead_seconds` and to the log line when the stream ends.
+
+Known limits:
+- Text an upstream sends for a choice after that choice's `finish_reason` can follow a value already written,
+  because what is held is flushed at `finish_reason`.
+- On a server that raises when the client goes away (ASGI 2.4), the request's log line may lack `overhead_ms`, and
+  the restore time after the end isn't recorded. uvicorn as shipped is not affected.
+- An upstream whose stream breaks after `[DONE]` gets an `error` event after the `[DONE]`.
+
 ### Optional request headers
 
 | Header | Values | Default |
@@ -89,10 +118,9 @@ Errors use the OpenAI error shape (`{"error": {"message", "type", "code"}}`) so 
 | 504 | `nona_detector_timeout` | Detection, including the wait for a detection slot, exceeded `detector_timeout_ms`. At most 4 detections run at once; a timed-out one keeps its slot until its thread ends |
 | 413 | `nona_body_too_large` | The body is over the size limit (8 MB by default) |
 | 422 | `nona_unsupported_content` | Image content under `on_image: reject`; audio or file content always |
-| 400 | `nona_stream_not_supported` | `stream: true` before streaming lands (S6) |
 | 400 | `nona_invalid_request` | The body isn't a valid chat request. The message lists the wrong fields by path and never quotes the request |
 | 502 | `nona_upstream_unavailable` | The upstream can't be reached |
-| 504 | `nona_upstream_timeout` | The upstream didn't answer within `upstream.timeout_s` |
+| 504 | `nona_upstream_timeout` | The upstream didn't answer within `upstream.timeout_s` (for a stream: a read took longer, as an `error` event) |
 | 4xx/5xx | upstream code | Upstream errors are relayed **after** restoration (they can echo the prompt) |
 
 ---
@@ -167,7 +195,7 @@ Implemented in S2 (`nona.core`): `Nona(recognizers=None, *, policies=None, allow
 and its `repr` never shows values. A failing recognizer raises `DetectorError` and nothing is returned (ADR-0003).
 Since S3, `anonymize_messages(messages) -> AnonymizedConversation(messages, mapping)` anonymizes a
 conversation causally with one mapping (ADR-0004); `.texts` gives the anonymized messages, and `anonymize(text)`
-is the one-message case. `Nona.from_config` came with S5. The stream restorer came with S6 (#130): for any way an
+is the one-message case. `Nona.from_config` came with S5. The stream restorer came with S6 (#130), and the proxy streams with it (#131): for any way an
 answer is cut into chunks, `feed` + `flush` give exactly what `restore` gives for the whole answer, holding back only
 what a later chunk could still change. The one exception: any placeholder next to a run of more than 256 tatweels,
 marks or joiners (before a name, up to two proclitics count too) is left as written, so the stream stays linear and

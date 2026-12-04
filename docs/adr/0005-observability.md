@@ -48,8 +48,17 @@ NFR-3 says Nona sends nothing anywhere except to the configured upstream.
    - `nona_entities_total{type, source}`, masked mentions, with source the detector's family: `regex | checksum |
      context | phonenumbers | ner | gazetteer | propagated | look_ahead | denylist | piece | other`
    - `nona_stage_duration_seconds{stage}` (summed over a request's messages) and `nona_overhead_seconds` (histograms)
-   - `nona_stream_ttft_overhead_seconds` (histogram, S6), `nona_detection_cache_requests_total{result}`,
-     `nona_log_lines_dropped_total` (see 3)
+   - `nona_stream_ttft_overhead_seconds` (histogram, S6, #131): from the first upstream event with text in a `delta`
+     text field (`content`, `refusal`, `reasoning`, nested delta strings) to the first event sent to the client
+     with such text. It includes waiting for the rest of a held placeholder, and text first sent in the
+     end-of-stream flush counts. Tool-call arguments are excluded: they are held by design
+   - `nona_restore_unknown_total{type}`: placeholders of an issued type whose number wasn't issued, from both
+     restorers
+   - `nona_detection_cache_requests_total{result}`, `nona_log_lines_dropped_total` (see 3)
+   - A stream's outcome, span status, `nona_requests_total` and log line are decided when its body ends (#131),
+     by the same rules. Its `nona_overhead_seconds` is the request-side overhead plus the time spent restoring
+     events, and the log line's `overhead_ms` is the same number. A client that goes away closes the upstream
+     response and the outcome is `cancelled`
 3. **Logs: structlog JSON** with the deny-by-default field allowlist from deep dive G. Each line carries `trace_id` so logs and traces line up.
    Writing a line is best effort. A request only hands its rendered line to one writer thread for the whole
    process (#128), so a reader of stderr that stalls never blocks requests, and every app's lines keep the order

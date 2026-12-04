@@ -94,7 +94,7 @@ See [ADR-0001](../adr/0001-placeholder-format.md). Summary: start with `PERSON_1
 
 ## E. Tool calls
 
-- **Down (LLM → client):** `tool_calls[].function.arguments` streams as JSON fragments. Restore over the concatenated argument string with the same state machine. Restored values are JSON-escaped (a name containing `"` must not break the JSON).
+- **Down (LLM → client):** `tool_calls[].function.arguments` streams as JSON fragments. Streaming doesn't restore them fragment by fragment: the fragments are held, sent as empty strings, until the call ends (its choice's `finish_reason`, or the end of the stream). The whole arguments are then restored by the non-streaming code and sent as one fragment, so they are byte-identical to a non-streaming answer. Restored values are JSON-escaped (a name containing `"` must not break the JSON). The cost: a client that shows arguments live sees them at the end of the call (#131).
 - **Up (client → LLM):** `role: tool` messages are anonymized like any other text. If the content is JSON, walk only its string values.
 - **Agent loops:** the agent executes `send_sms(to="PHONE_1")`? No: the client always receives restored arguments, so tools run on real data and the LLM only ever sees placeholders.
 
