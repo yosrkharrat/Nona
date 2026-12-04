@@ -88,11 +88,13 @@ def _has_text(value: JSON, *, top: bool = True) -> bool:
 
 
 def _child(node: JSON, step: str | int) -> JSON:
-    """`node[step]` for an object key, the entry with `index == step` of a list; `None` when absent."""
+    """`node[step]` for an object key; for a list, its last entry with `index == step` (one chunk can carry
+    several fragments of an entry, which the SDK joins in order, so a held tail goes after the last); `None`
+    when absent."""
     if isinstance(step, str):
         return node.get(step) if isinstance(node, dict) else None
     entries = node if isinstance(node, list) else []
-    return next((entry for entry in entries if _entry_index(entry) == step), None)
+    return next((entry for entry in reversed(entries) if _entry_index(entry) == step), None)
 
 
 def _placeable(delta: dict[str, JSON], path: Path) -> bool:

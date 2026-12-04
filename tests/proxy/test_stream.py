@@ -207,6 +207,23 @@ def test_indexed_entries_hold_apart_and_flush_at_end() -> None:
     }
 
 
+@pytest.mark.parametrize(
+    ("fragments", "want"),
+    [
+        (["a PERSON_1", "0 b PERSON_1"], "a Nour b Ahmed"),  # the tail held after the later fragment's text
+        (["PERS", "ON_1 x PERS"], "Ahmed x PERS"),  # the placeholder starts in the earlier fragment
+    ],
+)
+def test_a_held_tail_goes_after_the_last_same_index_fragment_of_the_finishing_chunk(
+    fragments: list[str], want: str
+) -> None:
+    # one chunk may carry several fragments of one entry: the SDK joins them in order, then the flushed tail
+    mapping = Mapping({"PERSON_1": "Ahmed", "PERSON_10": "Nour"})
+    finishing = chunk(reasoning(*((0, f) for f in fragments))["choices"][0]["delta"], "stop")
+    message = assembled_like_restore_response([finishing], mapping)
+    assert message["reasoning_details"][0]["text"] == want
+
+
 @given(st.lists(st.integers(1, 45), unique=True), st.booleans())
 def test_any_cut_of_an_indexed_entry_assembles_like_the_non_streaming_answer(
     cuts: list[int], finish: bool
