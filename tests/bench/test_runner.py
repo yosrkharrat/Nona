@@ -279,6 +279,28 @@ def test_bench_reports_an_invalid_dataset(tmp_path: Path, capsys: pytest.Capture
     assert "missing field" in capsys.readouterr().err
 
 
+def test_bench_passes_the_recorded_answers_into_the_run(data_dir: Path, tmp_path: Path) -> None:
+    from nona.bench.answers import Answer, answers_path, write_answers
+    from nona.bench.restoration import fingerprint, last_request
+    from nona.bench.systems.proxy import ProxySystem, bench_config
+    from nona.config import build
+
+    system = ProxySystem(build(bench_config("disabled")), name="nona")
+    conversation = next(c for c in load_jsonl(data_dir / "mini.jsonl") if last_request(c) is not None)
+    request = last_request(conversation)
+    assert request is not None
+    digest = fingerprint(system.exchange(request).messages)
+    answer = Answer(conversation.id, digest, "nona", "Merci, c'est noté.", "tester")
+    answers_path(data_dir, "mini").parent.mkdir()
+    write_answers(answers_path(data_dir, "mini"), {conversation.id: answer})
+    out = tmp_path / "results"
+    args = ["bench", "--systems", "nona", "--split", "mini", "--data", str(data_dir), "--out", str(out)]
+    assert main(args) == 0
+    coverage = json.loads((out / "mini-nona.json").read_text(encoding="utf-8"))["restoration"]["coverage"]
+    assert coverage["recorded"] == 1
+    assert coverage["used"] == 1
+
+
 # --------------------------------------------------------------------------- the nona system (S2)
 
 STRUCTURED = {"EMAIL", "PHONE", "IBAN", "RIB", "CARD", "IP_ADDRESS", "NATIONAL_ID"}

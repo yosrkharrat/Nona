@@ -63,3 +63,14 @@ def test_proxy_import_does_not_load_model_runtimes() -> None:
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)  # noqa: S603
     assert out.stdout.strip() == "[]"
+
+
+def test_bench_restoration_import_stays_light() -> None:
+    """The restoration matcher is plain text work: it must not pull in the web stack or the config."""
+    import subprocess
+    import sys
+
+    banned = ("fastapi", "httpx", "anyio", "nona.proxy.app", "nona.config")
+    code = f"import sys, nona.bench.restoration; print(sorted(m for m in {banned!r} if m in sys.modules))"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)  # noqa: S603
+    assert out.stdout.strip() == "[]"
