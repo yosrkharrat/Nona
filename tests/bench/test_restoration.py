@@ -91,7 +91,23 @@ def test_a_glued_type_counts_only_in_upper_case_as_issued(text: str) -> None:
     assert tally(text, ISSUED).refers == 0
 
 
-@pytest.mark.parametrize("text", ["IPHONE_2", "22 123 456PHONE 3", "_phone 1", "(phone 2)"])
+@pytest.mark.parametrize("text", ["TELEPHONE 1", "MICROPHONE-2", "IPHONE 2", "IPHONE-1"])
+def test_a_glued_type_needs_its_underscore_as_issued(text: str) -> None:
+    assert tally(text, PHONES).refers == 0
+
+
+def test_a_glued_type_with_its_underscore_still_pieces_inside() -> None:
+    pieces = stream_pieces("xTELEPHONE_1 y", 0)
+    assert "".join(pieces) == "xTELEPHONE_1 y"
+    assert len(pieces) > 1
+
+
+def test_the_type_is_read_as_the_restorer_reads_it() -> None:
+    issued = frozenset({(EntityType.LOCATION, 1)})
+    assert tally("LOCAT\u0130ON_1", issued).refers == 1
+
+
+@pytest.mark.parametrize("text", ["IPHONE_2", "22 123 456PHONE_3", "_phone 1", "(phone 2)"])
 def test_upper_case_glued_and_unglued_any_case_still_count(text: str) -> None:
     assert tally(text, PHONES).refers == 1
 

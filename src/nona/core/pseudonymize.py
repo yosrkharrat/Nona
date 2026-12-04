@@ -60,7 +60,7 @@ DEFAULT_POLICIES: AbcMapping[EntityType, Policy] = {
 _ASCII_CASE = str.maketrans({"\u0130": "I", "\u0131": "I", "\u017f": "S", "\u212a": "K"})
 
 
-def _canonical_type(raw: str) -> EntityType:
+def canonical_type(raw: str) -> EntityType:
     return EntityType(re.sub(r"[ _]", "_", raw.translate(_ASCII_CASE).upper()))
 
 
@@ -128,7 +128,7 @@ def reserved_numbers(text: str) -> list[tuple[EntityType, int]]:
     one glued on its left in its issued shape: `a@x.comEMAIL_1` must not go upstream as `EMAIL_1EMAIL_1`
     once the address is found (#85)."""
     found = itertools.chain(ANY_PLACEHOLDER.finditer(text), GLUED_PLACEHOLDER.finditer(text))
-    return list(dict.fromkeys((_canonical_type(m.group(1)), int(m.group(2))) for m in found))
+    return list(dict.fromkeys((canonical_type(m.group(1)), int(m.group(2))) for m in found))
 
 
 @dataclass(frozen=True, slots=True)
@@ -241,7 +241,7 @@ class Pseudonymizer:
             up_start, o_start, length = pieces[bisect.bisect_right(piece_starts, m.start()) - 1]
             if m.end() > up_start + length:
                 continue  # runs into a value masked here
-            etype = _canonical_type(m.group(1))
+            etype = canonical_type(m.group(1))
             seen_by_restore = strict_at if etype in NAME_TYPES else loose_at
             if seen_by_restore(upstream, m.start(), m.end()) and self._linker.issued(etype, int(m.group(2))):
                 start = o_start + m.start() - up_start
@@ -300,7 +300,7 @@ class _Decider:
 
     def __init__(self, mapping: Mapping) -> None:
         self._mapping = mapping
-        self.types = frozenset(_canonical_type(p.rsplit("_", 1)[0]) for p in mapping.placeholders)
+        self.types = frozenset(canonical_type(p.rsplit("_", 1)[0]) for p in mapping.placeholders)
         self.regex = placeholder_regex(self.types)
         self.unknown: Counter[EntityType] = Counter()
         self._multi_word: dict[str, bool] = {}  # values are personal data: kept no longer than the decider
@@ -308,7 +308,7 @@ class _Decider:
     def value(self, m: re.Match[str], view: _NormalizedView, *, leave: bool = False) -> str | None:
         """The value to write for match `m`, or None to leave it as written (always, with `leave`). Counts an
         issued type's number that wasn't issued as unknown."""
-        etype = _canonical_type(m.group(1))
+        etype = canonical_type(m.group(1))
         placeholder = f"{etype.value}_{int(m.group(2))}"
         if placeholder not in self._mapping:
             self.unknown[etype] += 1
@@ -497,7 +497,7 @@ def _send(decider: _Decider, window: str, base: int, hold: int) -> str:
     for m in decider.regex.finditer(window, base):
         if m.start() >= hold:
             break
-        name = _canonical_type(m.group(1)) in NAME_TYPES
+        name = canonical_type(m.group(1)) in NAME_TYPES
         long_run = (
             _run_before(window, m.start(), name=name) > _RUN_CAP or _run_after(window, m.end()) > _RUN_CAP
         )

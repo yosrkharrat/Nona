@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 from nona.bench.dataset import Conversation
 from nona.bench.metrics import Rate
 from nona.core.boundaries import LOOSE_LEFT, placeholder_regex
+from nona.core.pseudonymize import canonical_type
 from nona.core.types import EntityType
 from nona.proxy.sse import EventDecoder
 
@@ -35,10 +36,11 @@ _NAMES = "|".join(t.replace("_", "[ _-]") for t in _BY_LENGTH)
 _EXACT = "|".join(_BY_LENGTH)
 # A type in any case after anything but an ASCII letter or digit, the restorer's own left boundary
 # (`Person #1`, `(ip-address 2)`, `لPerson_1`, `سميرPerson_1`, not `smartphone 2`), or glued to one when
-# written in upper case exactly as issued (`MonsieurPERSON_1`, `IPHONE_12`). Unicode digits, like the
-# restorer's own `\d`.
+# written exactly as issued, upper case with its `_` (`MonsieurPERSON_1`, `IPHONE_12`, not `IPHONE 12`).
+# Unicode digits, like the restorer's own `\d`.
 WIDE_PLACEHOLDER = re.compile(
-    rf"(?P<type>{LOOSE_LEFT}(?i:{_NAMES})|{_EXACT})(?P<sep>[\W_]{{0,2}}?)(?P<number>\d{{1,6}})(?!\d)"
+    rf"(?P<type>(?P<bounded>{LOOSE_LEFT}(?i:{_NAMES}))|{_EXACT})"
+    rf"(?P<sep>(?(bounded)[\W_]{{0,2}}?|_))(?P<number>\d{{1,6}})(?!\d)"
 )
 _SEPARATORS = re.compile(r"[ -]")
 
@@ -76,7 +78,7 @@ def tally(text: str, issued: frozenset[tuple[EntityType, int]]) -> Tally:
     refers = restorable = other = unknown = 0
     for match in WIDE_PLACEHOLDER.finditer(text):
         try:
-            kind = EntityType(_SEPARATORS.sub("_", match.group("type").upper()))
+            kind = canonical_type(_SEPARATORS.sub("_", match.group("type")))
         except ValueError:
             continue
         if kind not in issued_types:
