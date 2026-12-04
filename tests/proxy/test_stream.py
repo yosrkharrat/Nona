@@ -16,7 +16,7 @@ from nona.core.types import EntityType
 from nona.core.walker import restore_response
 from nona.proxy.sse import Event, EventDecoder
 from nona.proxy.stream import ChunkRewriter
-from tests.proxy.sse_answers import assemble, chunks, sse, tool_completion
+from tests.proxy.sse_answers import assemble, chunks, cut, sse, tool_completion
 from tests.proxy.test_chat import completion
 
 MAPPING = Nona().anonymize("Ahmed Ben Salem, +216 22 123 456, ahmed.bs@gmail.com").mapping
@@ -156,6 +156,74 @@ def test_strings_nested_in_the_delta_stream_per_path(fragments: list[str], finis
     whole = assemble(out)["choices"][0]["message"]
     assert whole == restored(assemble(body))["choices"][0]["message"]
     assert whole["audio"]["transcript"] == restore("".join(fragments))
+
+
+def reasoning(*entries: tuple[int, str]) -> dict[str, Any]:
+    """A chunk of OpenRouter's `reasoning_details`, entries the SDK joins by `index`."""
+    return chunk(
+        {"reasoning_details": [{"type": "reasoning.text", "text": t, "index": i} for i, t in entries]}
+    )
+
+
+def assembled_like_restore_response(
+    upstream: list[dict[str, Any]], mapping: Mapping, *, done: bool = True
+) -> Any:
+    """The rewritten stream as the SDK assembles it, checked against `restore_response` on the upstream answer
+    as the SDK assembles it; its first message."""
+    body = sse(upstream, done=done)
+    out, _ = run(body, mapping)
+    want = restore_response(assemble(body), lambda text: restore_counted(text, mapping).text)
+    assert assemble(out)["choices"] == want["choices"]
+    return assemble(out)["choices"][0]["message"]
+
+
+@pytest.mark.parametrize(
+    ("mapping", "fragments", "want"),
+    [
+        (Mapping({"PERSON_1": "Ahmed", "PERSON_10": "Nour"}), ["ask PERSON_1", "0 now"], "ask Nour now"),
+        (Mapping({"PERSON_1": "Ahmed"}), ["ask PERSON_1", "abc now"], "ask PERSON_1abc now"),
+        (MAPPING, ["PERS", "ON_1 ok"], "Ahmed Ben Salem ok"),
+    ],
+)
+def test_indexed_list_entries_in_the_delta_stream_per_entry(
+    mapping: Mapping, fragments: list[str], want: str
+) -> None:
+    upstream = [chunk({"role": "assistant", "content": ""}), *(reasoning((0, f)) for f in fragments)]
+    message = assembled_like_restore_response([*upstream, chunk({}, "stop")], mapping)
+    assert message["reasoning_details"] == [{"type": "reasoning.text", "text": want, "index": 0}]
+
+
+def test_indexed_entries_hold_apart_and_flush_at_end() -> None:
+    mapping = Mapping({"PERSON_1": "Ahmed", "PERSON_10": "Nour"})
+    upstream = [reasoning((0, "a PERS"), (1, "b PERSON_1")), reasoning((1, "0"))]
+    message = assembled_like_restore_response(upstream, mapping, done=False)
+    assert [entry["text"] for entry in message["reasoning_details"]] == ["a PERS", "b Nour"]
+    rewriter = ChunkRewriter(mapping)
+    for event in EventDecoder().feed(sse(upstream, done=False)):
+        rewriter.event(event)
+    flushed = json.loads(events(rewriter.end().data)[0])
+    assert flushed["choices"][0]["delta"] == {
+        "reasoning_details": [{"index": 0, "text": "PERS"}, {"index": 1, "text": "Nour"}]
+    }
+
+
+@given(st.lists(st.integers(1, 45), unique=True), st.booleans())
+def test_any_cut_of_an_indexed_entry_assembles_like_the_non_streaming_answer(
+    cuts: list[int], finish: bool
+) -> None:
+    pieces = cut(ANSWER["choices"][0]["message"]["content"], cuts)
+    upstream = [reasoning((0, piece)) for piece in pieces] + ([chunk({}, "stop")] if finish else [])
+    assembled_like_restore_response(upstream, MAPPING, done=finish)
+
+
+def test_type_and_index_are_replaced_not_joined_at_any_depth() -> None:
+    # the SDK keeps the latest `type` and `index` wherever they are: they never stream through a restorer
+    upstream = [
+        chunk({"x": {"type": "PERSON_", "index": "PERS"}}),
+        chunk({"x": {"type": "1", "index": "ON_1"}}),
+    ]
+    message = assembled_like_restore_response([*upstream, chunk({}, "stop")], MAPPING)
+    assert message["x"] == {"type": "1", "index": "ON_1"}
 
 
 def held_call(*fragments: dict[str, Any]) -> list[dict[str, Any]]:

@@ -308,8 +308,8 @@ def create_app(
                 failure = record.failure if record.error_code == "nona_internal_error" else None
                 end(status, outcome(status, record.error_code, record.upstream_failed), failure)
                 return
-            # The client went away: told by `_CleanStops`, by a stop, or by a `send` that raised (uvicorn's
-            # `ClientDisconnected` is an `OSError`).
+            # The client went away: told by `_CleanStops`, by a stop, or by a `send` that raised (servers that
+            # raise when the client is gone raise an `OSError`).
             if exc is None or record.disconnected or stopped(exc) or isinstance(exc, OSError):
                 result, failure = Outcome.CANCELLED, None
             else:

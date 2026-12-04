@@ -1,17 +1,19 @@
 """One request's chat completion stream, restored event by event (spec §5.3).
 
 Every string reaches the client restored as the non-streaming path would restore the assembled answer.
-Delta strings (`content`, `refusal`, `reasoning`, `audio.transcript`…: any string reached through objects)
-go through a `StreamRestorer` per choice and key path, which holds back only a tail that later text could
-still change. Tool-call arguments are held whole, sent as `""` meanwhile, and restored by the walker's own
-code on the call as the SDK assembles it, when the choice finishes, so they come out byte-identical to
-`restore_response`. Everything else in a choice (`logprobs` tokens, strings in lists…), error events and
-data that isn't JSON are restored statelessly; ids, `model`, `usage` and every key outside `choices` pass
-through.
+Delta strings the SDK joins across chunks (`content`, `refusal`, `reasoning`, `audio.transcript`,
+`reasoning_details[i].text`…: reached through objects and list entries with an int `index`, `type` and
+`index` aside) go through a `StreamRestorer` per choice and path, which holds back only a tail that later
+text could still change. Tool-call arguments are held whole, sent as `""` meanwhile, and restored by the
+walker's own code on the call as the SDK assembles it, when the choice finishes, so they come out
+byte-identical to `restore_response`. Everything else in a choice (`logprobs` tokens, other list items…),
+error events and data that isn't JSON are restored statelessly; ids, `model`, `usage` and every key outside
+`choices` pass through.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 from collections import Counter
 from dataclasses import dataclass, field
@@ -25,11 +27,13 @@ from nona.proxy.sse import Event, encode
 _CALL_FIELDS = {"function": "arguments", "custom": "input"}
 _HELD = ("tool_calls", "function_call")  # delta keys whose arguments are held, never streamed as text
 _PASSED = ("index", "finish_reason", "delta")  # choice keys not restored as strings
+_REPLACED = ("index", "type")  # keys whose value the SDK replaces at any depth rather than joining
 
 # A choice's or a call's key: its `index` when that is an int, else ("position", n), so an item without an
 # int index never shares state with a real one.
 Key: TypeAlias = int | tuple[str, int]
-Path: TypeAlias = tuple[str, ...]  # keys from the delta down to a string
+# From the delta down to a string: object keys, and an int for the entry of an indexed list with that `index`.
+Path: TypeAlias = tuple[str | int, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,47 +66,73 @@ def _key(item: dict[str, JSON], position: int) -> Key:
     return index if isinstance(index, int) and not isinstance(index, bool) else ("position", position)
 
 
-def _has_text(value: dict[str, JSON], *, top: bool = True) -> bool:
-    """A non-empty string reached through objects, `role` and held calls left out."""
-    for name, item in value.items():
-        if top and (name == "role" or name in _HELD):
-            continue
-        if (isinstance(item, str) and item) or (isinstance(item, dict) and _has_text(item, top=False)):
-            return True
-    return False
+def _entry_index(entry: JSON) -> int | None:
+    """The `index` of an entry the SDK merges with the entries of the same index, or `None`."""
+    if not isinstance(entry, dict):
+        return None
+    index = entry.get("index")
+    return index if isinstance(index, int) and not isinstance(index, bool) else None
+
+
+def _has_text(value: JSON, *, top: bool = True) -> bool:
+    """A non-empty string the delta streams (through objects and indexed list entries), `role`, held calls,
+    `type` and `index` left out."""
+    if isinstance(value, str):
+        return bool(value)
+    if isinstance(value, list):
+        return any(_entry_index(entry) is not None and _has_text(entry, top=False) for entry in value)
+    if not isinstance(value, dict):
+        return False
+    skipped = (*_REPLACED, *_HELD, "role") if top else _REPLACED
+    return any(_has_text(item, top=False) for name, item in value.items() if name not in skipped)
+
+
+def _child(node: JSON, step: str | int) -> JSON:
+    """`node[step]` for an object key, the entry with `index == step` of a list; `None` when absent."""
+    if isinstance(step, str):
+        return node.get(step) if isinstance(node, dict) else None
+    entries = node if isinstance(node, list) else []
+    return next((entry for entry in entries if _entry_index(entry) == step), None)
 
 
 def _placeable(delta: dict[str, JSON], path: Path) -> bool:
-    """Whether text can be appended at `path`: only objects (or nothing) on the way, a string or nothing
-    there."""
-    holder = delta
-    for name in path[:-1]:
-        inner = holder.get(name)
-        if inner is None:
+    """Whether text can be appended at `path`: only objects and lists (or nothing) on the way, as the path
+    says, and a string or nothing there."""
+    node: JSON = delta
+    for step, following in itertools.pairwise(path):
+        child = _child(node, step)
+        if child is None:
             return True
-        if not isinstance(inner, dict):
+        if not isinstance(child, dict if isinstance(step, int) or isinstance(following, str) else list):
             return False
-        holder = inner
-    current = holder.get(path[-1])
+        node = child
+    current = _child(node, path[-1])
     return current is None or isinstance(current, str)
 
 
 def _place(delta: dict[str, JSON], path: Path, tail: str) -> None:
-    """`tail` appended at `path` (`_placeable`), objects created on the way only when it isn't empty."""
-    holder = delta
-    for name in path[:-1]:
-        inner = holder.get(name)
-        if not isinstance(inner, dict):
-            if not tail:
-                return
-            inner = {}
-            holder[name] = inner
-        holder = inner
-    current = holder.get(path[-1])
-    if isinstance(current, str):
-        holder[path[-1]] = current + tail
-    elif tail:
-        holder[path[-1]] = tail
+    """`tail` appended at `path` (`_placeable`), what's missing on the way created: an object, a list, or an
+    entry `{"index": i}` (the SDK joins it to its entry). Nothing when `tail` is empty."""
+    if not tail:
+        return
+    node: dict[str, JSON] | list[JSON] = delta
+    for step, following in itertools.pairwise(path):
+        child = _child(node, step)
+        if isinstance(child, dict | list):
+            node = child
+            continue
+        if isinstance(step, int) and isinstance(node, list):
+            entry: dict[str, JSON] = {"index": step}
+            node.append(entry)
+            node = entry
+        elif isinstance(step, str) and isinstance(node, dict):
+            made: dict[str, JSON] | list[JSON] = {} if isinstance(following, str) else []
+            node[step] = made
+            node = made
+    last = path[-1]
+    if isinstance(node, dict) and isinstance(last, str):
+        current = node.get(last)
+        node[last] = current + tail if isinstance(current, str) else tail
 
 
 def _dumps(value: JSON) -> str:
@@ -235,17 +265,35 @@ class ChunkRewriter:
                 out[name] = self._hold_function(k, value)
             elif name in _HELD:  # an unknown shape: left alone, as `restore_response` does
                 out[name] = value
+            elif name in _REPLACED:
+                out[name] = restore_strings(value, self._restore)
             else:
                 out[name] = self._text(k, (name,), value)
         return out
 
     def _text(self, k: Key, path: Path, value: JSON) -> JSON:
-        """A string streams through choice `k`'s restorer for `path`, objects are walked (the SDK concatenates
-        strings at any depth of them), anything else is restored statelessly."""
+        """What the SDK joins across chunks streams: a string through choice `k`'s restorer for `path`, found
+        by walking objects (`type` and `index` aside: the SDK replaces those) and list entries with an int
+        `index` (the SDK merges entries of the same index). Anything else is restored statelessly."""
         if isinstance(value, str):
             return self._restorers.setdefault((k, path), StreamRestorer(self._mapping)).feed(value)
         if isinstance(value, dict):
-            return {name: self._text(k, (*path, name), item) for name, item in value.items()}
+            return {
+                name: restore_strings(item, self._restore)
+                if name in _REPLACED
+                else self._text(k, (*path, name), item)
+                for name, item in value.items()
+            }
+        if isinstance(value, list):
+            out: list[JSON] = []
+            for entry in value:
+                index = _entry_index(entry)
+                out.append(
+                    restore_strings(entry, self._restore)
+                    if index is None
+                    else self._text(k, (*path, index), entry)
+                )
+            return out
         return restore_strings(value, self._restore)
 
     def _hold_call(self, k: Key, position: int, call: JSON) -> JSON:

@@ -33,7 +33,8 @@ def tool_completion(calls: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _cut(text: str, cuts: Sequence[int]) -> list[str]:
+def cut(text: str, cuts: Sequence[int]) -> list[str]:
+    """`text` in pieces, cut at each of `cuts` that falls inside it."""
     bounds = [0, *sorted(c for c in set(cuts) if 0 < c < len(text)), len(text)]
     return [text[a:b] for a, b in itertools.pairwise(bounds)]
 
@@ -43,14 +44,14 @@ def _choice_deltas(choice: dict[str, Any], cuts: Sequence[int]) -> list[dict[str
     content = message.get("content")
     deltas: list[dict[str, Any]] = [{"role": message["role"], "content": "" if content is not None else None}]
     if content is not None:
-        deltas += [{"content": piece} for piece in _cut(content, cuts)]
+        deltas += [{"content": piece} for piece in cut(content, cuts)]
     for i, call in enumerate(message.get("tool_calls") or []):
         kind = call["type"]
         field = "arguments" if kind == "function" else "input"
         first = {key: value for key, value in call[kind].items() if key != field}
         opening = {"index": i, "id": call["id"], "type": kind, kind: {**first, field: ""}}
         deltas.append({"tool_calls": [opening]})
-        deltas += [{"tool_calls": [{"index": i, kind: {field: p}}]} for p in _cut(call[kind][field], cuts)]
+        deltas += [{"tool_calls": [{"index": i, kind: {field: p}}]} for p in cut(call[kind][field], cuts)]
     return deltas
 
 

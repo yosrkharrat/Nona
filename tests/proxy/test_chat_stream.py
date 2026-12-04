@@ -319,7 +319,7 @@ def test_client_gone_with_a_raising_send_closes_the_upstream(upstream: respx.Moc
     assert isinstance(gone.escaped, OSError)
     assert body.closed
     (line,) = o.lines()
-    assert line["outcome"] == "cancelled"  # ended before the stream: no `overhead_ms` (see `_Relay`)
+    assert line["outcome"] == "cancelled"  # ended before the stream: no `overhead_ms` (see `_StreamedAnswer`)
 
 
 def test_stream_metrics(upstream: respx.MockRouter) -> None:
@@ -376,4 +376,4 @@ def test_request_stopped_while_a_write_is_stuck_closes_the_upstream(upstream: re
     anyio.run(drive)
     assert closed_on_return == [True]
     (line,) = o.lines()
-    assert line["outcome"] == "cancelled"  # the request ended first: no `overhead_ms` (see `_Relay`)
+    assert line["outcome"] == "cancelled"  # the request ended first: no `overhead_ms` (see `_StreamedAnswer`)
