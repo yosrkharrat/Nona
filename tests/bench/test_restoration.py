@@ -110,3 +110,36 @@ def test_assembled_content_refuses_error_and_missing_done() -> None:
         assembled_content(b'data: {"error": {"message": "x"}}\n\n')
     with pytest.raises(ValueError, match="DONE"):
         assembled_content(completion_sse(("a",)).replace(b"data: [DONE]\n\n", b""))
+
+
+def _sse(*chunks: str) -> bytes:
+    return b"".join(f"data: {c}\n\n".encode() for c in (*chunks, "[DONE]"))
+
+
+@pytest.mark.parametrize(
+    "chunk",
+    [
+        "not json",
+        '{"choices": [{"delta": "x"}]}',
+        '{"choices": [{"delta": {"content": 3}}]}',
+        '{"choices": {"a": 1}}',
+        '{"choices": ["x"]}',
+    ],
+)
+def test_assembled_content_refuses_malformed_chunks(chunk: str) -> None:
+    with pytest.raises(ValueError, match="stream"):
+        assembled_content(_sse(chunk))
+
+
+def test_assembled_content_refuses_an_error_event_without_data() -> None:
+    with pytest.raises(ValueError, match="error event"):
+        assembled_content(b"event: error\n\n" + completion_sse(("a",)))
+
+
+def test_assembled_content_reads_the_first_choice_only() -> None:
+    body = _sse(
+        '{"choices": []}',
+        '{"choices": [{"delta": {"content": "a"}}, {"delta": {"content": "SECOND"}}]}',
+        '{"choices": [{"delta": {"role": "assistant", "content": null}}]}',
+    )
+    assert assembled_content(body) == "a"

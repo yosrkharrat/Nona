@@ -9,6 +9,7 @@ restorer's own matcher accepts are a `restorable_spelling`; the others (`Person 
 from __future__ import annotations
 
 import dataclasses
+import functools
 import hashlib
 import itertools
 import json
@@ -67,6 +68,11 @@ class Tally:
     unknown: int
 
 
+@functools.cache
+def _restorer_pattern(kind: EntityType) -> re.Pattern[str]:
+    return placeholder_regex([kind])
+
+
 def tally(text: str, issued: frozenset[tuple[EntityType, int]]) -> Tally:
     issued_types = {t for t, _ in issued}
     refers = restorable = other = unknown = 0
@@ -81,7 +87,7 @@ def tally(text: str, issued: frozenset[tuple[EntityType, int]]) -> Tally:
             unknown += 1
             continue
         refers += 1
-        if placeholder_regex([kind]).fullmatch(match.group(0)):
+        if _restorer_pattern(kind).fullmatch(match.group(0)):
             restorable += 1
         else:
             other += 1
@@ -161,14 +167,14 @@ def assembled_content(body: bytes) -> str:
     parts: list[str] = []
     done = False
     for event in events:
+        if any(line.startswith("event:") and line[6:].strip() == "error" for line in event.lines):
+            raise ValueError("the stream carries an error event")
         data = event.data
         if data is None:
             continue
         if data == "[DONE]":
             done = True
             break
-        if any(line.startswith("event:") and line[6:].strip() == "error" for line in event.lines):
-            raise ValueError("the stream carries an error event")
         try:
             chunk = json.loads(data)
         except ValueError:
@@ -177,10 +183,21 @@ def assembled_content(body: bytes) -> str:
             raise ValueError("a stream chunk is not an object")
         if "error" in chunk:
             raise ValueError("the stream carries an error event")
-        for choice in chunk.get("choices") or ():
-            content = (choice.get("delta") or {}).get("content")
-            if isinstance(content, str):
-                parts.append(content)
+        choices = chunk.get("choices")
+        if not isinstance(choices, list):
+            raise ValueError("a stream chunk has no choices list")
+        if not choices:
+            continue
+        choice = choices[0]
+        delta = choice.get("delta") if isinstance(choice, dict) else None
+        if not isinstance(delta, dict):
+            raise ValueError("a stream choice has no delta object")
+        content = delta.get("content")
+        if content is None:
+            continue
+        if not isinstance(content, str):
+            raise ValueError("a stream delta content is not text")
+        parts.append(content)
     if not done:
         raise ValueError("the stream ended without [DONE]")
     return "".join(parts)
