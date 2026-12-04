@@ -24,7 +24,6 @@ from nona.bench.restoration import (
     assembled_content,
     completion_sse,
     fingerprint,
-    issued,
     last_request,
     restore_pass,
     stream_pieces,
@@ -58,11 +57,6 @@ def test_fingerprint_is_canonical() -> None:
     assert fingerprint(a) == fingerprint(b) == expected
 
 
-def test_issued_reads_exact_placeholders_only() -> None:
-    msgs = [{"role": "user", "content": "PERSON_1 et PHONE_2, pas person 3"}]
-    assert issued(msgs) == {(EntityType.PERSON, 1), (EntityType.PHONE, 2)}
-
-
 ISSUED = frozenset({(EntityType.PERSON, 1), (EntityType.IP_ADDRESS, 2)})
 
 
@@ -80,6 +74,26 @@ def test_glued_placeholder_counts_as_restorable_spelling() -> None:
 def test_near_misses_count_as_other_spelling(text: str) -> None:
     t = tally(text, ISSUED)
     assert (t.refers, t.other_spelling, t.unknown) == (1, 1, 0)
+
+
+PHONES = frozenset({(EntityType.PHONE, 1), (EntityType.PHONE, 2), (EntityType.PHONE, 3)})
+
+
+@pytest.mark.parametrize("text", ["smartphone 2", "telephone 1", "Telephone_3", "microphone 3"])
+def test_a_type_inside_a_word_is_not_a_placeholder(text: str) -> None:
+    assert tally(text, PHONES).refers == 0
+
+
+@pytest.mark.parametrize(
+    "text", ["monsieurperson_1", "MonsieurPerson 1", "MonsieurPerson_1", "aIP-ADDRESS 2"]
+)
+def test_a_glued_type_counts_only_in_upper_case_as_issued(text: str) -> None:
+    assert tally(text, ISSUED).refers == 0
+
+
+@pytest.mark.parametrize("text", ["IPHONE_2", "22 123 456PHONE 3", "_phone 1", "(phone 2)"])
+def test_upper_case_glued_and_unglued_any_case_still_count(text: str) -> None:
+    assert tally(text, PHONES).refers == 1
 
 
 def test_fullwidth_digits_are_a_restorable_spelling() -> None:
@@ -109,6 +123,12 @@ def test_pieces_cut_inside_each_placeholder() -> None:
     for start in (8, 20):  # "PERSON_1" at 8, "PHONE_2" at 20
         name = 6 if start == 8 else 5
         assert {start + name, start + name + 1} <= ends  # TYPE | _ | n
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_pieces_cut_after_a_placeholder_and_inside_its_number(seed: int) -> None:
+    ends = set(itertools.accumulate(len(p) for p in stream_pieces("PERSON_12abc", seed)))
+    assert {6, 7, 8, 9} <= ends  # PERSON | _ | 1 | 2 | abc
 
 
 def test_sse_round_trip() -> None:
@@ -183,7 +203,7 @@ class FakeExchanger:
         text = "ok" if reply is None else reply.text
         if self._received is not None:
             text = self._received(reply)
-        return Exchange([dict(m) for m in FAKE_MESSAGES], text)
+        return Exchange([dict(m) for m in FAKE_MESSAGES], text, frozenset({(EntityType.PERSON, 1)}))
 
 
 def _answer(c: Conversation, text: str, *, system: str = "nona", print_: str | None = None) -> Answer:
@@ -232,8 +252,8 @@ def test_stream_cut_inside_placeholders_matches_json() -> None:
         request = last_request(c)
         if request is None:
             continue
-        messages = system.exchange(request).messages
-        ids = sorted(issued(messages))
+        sent = system.exchange(request)
+        messages, ids = sent.messages, sorted(sent.issued)
         if not ids:
             continue
         text = "Bien noté : " + ", ".join(f"{t.value}_{n}" for t, n in ids) + "."
@@ -246,6 +266,46 @@ def test_stream_cut_inside_placeholders_matches_json() -> None:
     assert r.mismatches == ()
     assert r.failures.total > 20
     assert r.failures.hits == 0
+
+
+def test_a_placeholder_the_user_typed_is_not_issued() -> None:
+    """Nona reserves a number the user typed and never issues it: the restorer doesn't hold `PERSON_3`, so the
+    model repeating it is neither written nor seen as a failure; it is an unknown number."""
+    system = ProxySystem(LOADED, name="nona")
+    c = _conversation(("user", "Rappelle Sami Trabelsi, dossier PERSON_3"))
+    sent = system.exchange(c)
+    assert "PERSON_3" in sent.messages[0]["content"]
+    assert sent.issued == {(EntityType.PERSON, 1)}
+    r = restore_pass(system, [c], {c.id: _recorded(system, c, "PERSON_1 et PERSON_3")})
+    assert (r.failures, r.unknown) == (Rate(0, 1), 1)
+
+
+def _issued_by_library(c: Conversation) -> set[tuple[EntityType, int]]:
+    mapping = LOADED.profiles["default"].anonymize_messages([t.text for t in c.turns]).mapping
+    return {(EntityType(p.rpartition("_")[0]), int(p.rpartition("_")[2])) for p in mapping.placeholders}
+
+
+def test_exchange_issues_what_the_request_mapping_holds() -> None:
+    system = ProxySystem(LOADED, name="nona")
+    c = _conversation(("user", "Écris à sami.trabelsi@example.tn ou appelle le 22 123 456"))
+    sent = system.exchange(c)
+    assert sent.issued == _issued_by_library(c) == {(EntityType.EMAIL, 1), (EntityType.PHONE, 1)}
+
+
+def test_the_mapping_placeholders_all_reach_the_upstream() -> None:
+    """Sanity: the proxy and the library agree, on dev conversations, about what was issued."""
+    system = ProxySystem(LOADED, name="nona")
+    checked = 0
+    for c in load_jsonl(DEV)[:40]:
+        request = last_request(c)
+        if request is None:
+            continue
+        sent = system.exchange(request)
+        assert sent.issued == _issued_by_library(request), c.id
+        payload = "\n".join(m["content"] for m in sent.messages)
+        assert all(f"{t.value}_{n}" in payload for t, n in sent.issued), c.id
+        checked += bool(sent.issued)
+    assert checked >= 10
 
 
 def test_awkward_answer_streams_like_json() -> None:
@@ -289,6 +349,14 @@ def test_answer_for_an_unknown_id_is_stale() -> None:
     r = restore_pass(FakeExchanger("nona"), convs, answers)
     assert (r.stale, r.used, r.recorded, r.conversations) == (("dev-9999",), 0, 1, 1)
     assert restore_pass(FakeExchanger("nona-ner"), convs, answers).stale == ()
+
+
+def test_answer_for_a_conversation_without_a_request_is_stale() -> None:
+    c = _conversation(("assistant", "Bonjour"))
+    answer = _answer(c, "PERSON_1")
+    r = restore_pass(FakeExchanger("nona"), [c], {c.id: answer})
+    assert (r.stale, r.used, r.recorded) == ((c.id,), 0, 1)
+    assert restore_pass(FakeExchanger("nona-ner"), [c], {c.id: answer}).stale == ()
 
 
 def test_no_answers_gives_empty_coverage() -> None:

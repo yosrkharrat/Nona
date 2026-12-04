@@ -27,6 +27,7 @@ from nona.bench.dataset import Conversation
 from nona.bench.restoration import Exchange, Reply, assembled_content, completion_json, completion_sse
 from nona.bench.systems import BenchError
 from nona.config import Loaded, NonaConfig
+from nona.core.types import EntityType
 from nona.proxy.app import create_app
 from nona.proxy.telemetry import Telemetry
 
@@ -63,6 +64,9 @@ class ProxySystem:
         self._captured: list[dict[str, Any]] = []
         self._reply = _DEFAULT_REPLY
         self._on_upstream = on_upstream
+        # The `Nona` the app answers requests without `X-Nona-Policy` with, as the bench's: its mapping of a
+        # request is what the proxy restores from.
+        self._nona = loaded.profiles["default"]
         # Only warnings: a request log line per turn would bury the table. No spans, no exporter.
         self._app: FastAPI = create_app(
             loaded.settings,
@@ -125,7 +129,19 @@ class ProxySystem:
         messages = self._captured[0].get("messages")
         if not isinstance(messages, list):
             raise BenchError(f"{where}: the upstream got no messages list")
-        return Exchange(messages, self._received(response, stream, where))  # pyright: ignore[reportUnknownArgumentType]
+        received = self._received(response, stream, where)
+        return Exchange(messages, received, self._issued(conversation))  # pyright: ignore[reportUnknownArgumentType]
+
+    def _issued(self, conversation: Conversation) -> frozenset[tuple[EntityType, int]]:
+        """The placeholders of the request's own mapping, from the same `Nona` (its detection cache answers
+        for the texts the proxy just read): the restorer's, not a scan of the payload, which would miss
+        `aPHONE_1` and take a `PERSON_3` the user typed."""
+        mapping = self._nona.anonymize_messages([t.text for t in conversation.turns]).mapping
+        found: set[tuple[EntityType, int]] = set()
+        for placeholder in mapping.placeholders:
+            kind, _, number = placeholder.rpartition("_")
+            found.add((EntityType(kind), int(number)))
+        return frozenset(found)
 
     @staticmethod
     def _received(response: httpx.Response, stream: bool, where: str) -> str:

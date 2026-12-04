@@ -38,7 +38,7 @@ def answers_path(data: Path, split: str) -> Path:
 
 
 def load_answers(path: Path) -> dict[str, Answer]:
-    """The answers by conversation id; `{}` when the file doesn't exist."""
+    """The answers by conversation id; `{}` when the file doesn't exist. Blank lines are skipped."""
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -47,6 +47,8 @@ def load_answers(path: Path) -> dict[str, Answer]:
         raise AnswersError(f"{path}: not UTF-8") from None
     answers: dict[str, Answer] = {}
     for number, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
         where = f"{path}:{number}"
         try:
             item = json.loads(line)

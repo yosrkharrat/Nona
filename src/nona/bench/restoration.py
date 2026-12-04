@@ -23,17 +23,21 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from nona.bench.dataset import Conversation
 from nona.bench.metrics import Rate
-from nona.core.boundaries import TYPED_PLACEHOLDER, placeholder_regex
+from nona.core.boundaries import placeholder_regex
 from nona.core.types import EntityType
 from nona.proxy.sse import EventDecoder
 
 if TYPE_CHECKING:  # `nona.bench.answers` imports this module
     from nona.bench.answers import Answer
 
-_NAMES = "|".join(sorted((t.value.replace("_", "[ _-]") for t in EntityType), key=len, reverse=True))
-# No left boundary (glued forms count), case-insensitive, Unicode digits, like the restorer's own `\d`.
+_BY_LENGTH = sorted((t.value for t in EntityType), key=len, reverse=True)
+_NAMES = "|".join(t.replace("_", "[ _-]") for t in _BY_LENGTH)
+_EXACT = "|".join(_BY_LENGTH)
+# A type in any case after anything but a letter or a digit (`Person #1`, `(ip-address 2)`, not
+# `smartphone 2`), or glued to one when written in upper case exactly as issued (`MonsieurPERSON_1`,
+# `IPHONE_12`). Unicode digits, like the restorer's own `\d`.
 WIDE_PLACEHOLDER = re.compile(
-    rf"(?P<type>{_NAMES})(?P<sep>[\W_]{{0,2}}?)(?P<number>\d{{1,6}})(?!\d)", re.IGNORECASE
+    rf"(?P<type>(?<![^\W_])(?i:{_NAMES})|{_EXACT})(?P<sep>[\W_]{{0,2}}?)(?P<number>\d{{1,6}})(?!\d)"
 )
 _SEPARATORS = re.compile(r"[ -]")
 
@@ -51,19 +55,6 @@ def fingerprint(messages: Sequence[Mapping[str, Any]]) -> str:
     """SHA-256 of the messages as canonical JSON (sorted keys, no spaces, non-ASCII kept)."""
     canonical = json.dumps(messages, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
-def issued(messages: Sequence[Mapping[str, Any]]) -> frozenset[tuple[EntityType, int]]:
-    """Every exact placeholder in the string `content` of the messages, as (type, number)."""
-    found: set[tuple[EntityType, int]] = set()
-    for message in messages:
-        content = message.get("content")
-        if not isinstance(content, str):
-            continue
-        for match in TYPED_PLACEHOLDER.finditer(content):
-            kind, _, number = match.group(0).rpartition("_")
-            found.add((EntityType(kind), int(number)))
-    return frozenset(found)
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,13 +93,16 @@ def tally(text: str, issued: frozenset[tuple[EntityType, int]]) -> Tally:
 
 def stream_pieces(text: str, seed: int) -> tuple[str, ...]:
     """`text` cut into non-empty pieces that join back to it: inside every placeholder (after its type, after
-    its separator, sometimes inside the type) and at some word starts. The same seed gives the same cuts."""
+    its separator, inside a number of two digits or more, sometimes inside the type), right after it, and at
+    some word starts. The same seed gives the same cuts."""
     rng = random.Random(seed)  # noqa: S311  (reproducible cuts, not security)
     cuts: set[int] = set()
     for match in WIDE_PLACEHOLDER.finditer(text):
-        cuts.add(match.end("type"))
+        cuts.update((match.end("type"), match.end()))
         if match.group("sep"):
             cuts.add(match.end("sep"))
+        if match.end("number") - match.start("number") > 1:
+            cuts.add(rng.randrange(match.start("number") + 1, match.end("number")))
         if match.end("type") - match.start("type") > 1 and rng.random() < 0.5:
             cuts.add(rng.randrange(match.start("type") + 1, match.end("type")))
     for i in range(1, len(text)):
@@ -128,10 +122,13 @@ class Reply:
 
 @dataclass(frozen=True, slots=True)
 class Exchange:
-    """One round trip: the `messages` the upstream received, and what the client got back."""
+    """One round trip: the `messages` the upstream received, what the client got back, and the placeholders
+    the request's mapping holds as (type, number): what the restorer can restore. A number the user typed is
+    reserved, never issued, so it isn't one of them."""
 
     messages: list[dict[str, Any]]
     received: str
+    issued: frozenset[tuple[EntityType, int]]
 
 
 def completion_json(text: str) -> dict[str, Any]:
@@ -242,7 +239,8 @@ def restore_pass(
 ) -> Restoration:
     """Each answer whose fingerprint matches what `system` sends upstream for its conversation's last request
     is replayed twice, as a JSON completion and as a stream cut inside its placeholders (seeded by the id). An
-    answer recorded against `system` that no longer matches, or for an id not in `conversations`, is stale."""
+    answer recorded against `system` that no longer matches, for a conversation without a user turn, or for an
+    id not in `conversations`, is stale."""
     failures = Rate(0, 0)
     restorable = other = unknown = 0
     mismatches: list[str] = []
@@ -252,7 +250,11 @@ def restore_pass(
     for conversation in conversations:
         answer = answers.get(conversation.id)
         request = last_request(conversation)
-        if answer is None or request is None:
+        if answer is None:
+            continue
+        if request is None:
+            if answer.system == system.name:
+                stale.append(conversation.id)
             continue
         j = system.exchange(request, Reply(answer.answer))
         if fingerprint(j.messages) != answer.fingerprint:
@@ -261,8 +263,7 @@ def restore_pass(
             continue
         pieces = stream_pieces(answer.answer, zlib.crc32(conversation.id.encode()))
         s = system.exchange(request, Reply(answer.answer, pieces))
-        ids = issued(j.messages)
-        written, seen = tally(answer.answer, ids), tally(j.received, ids)
+        written, seen = tally(answer.answer, j.issued), tally(j.received, j.issued)
         failures += Rate(seen.refers, written.refers)
         restorable += seen.restorable_spelling
         other += seen.other_spelling

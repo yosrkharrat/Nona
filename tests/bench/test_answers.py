@@ -72,6 +72,15 @@ def test_a_bad_line_is_refused_with_its_number(tmp_path: Path, bad: str) -> None
     assert "PERSON_1" not in str(raised.value)  # never the answer's text
 
 
+def test_blank_lines_are_skipped_and_errors_keep_the_file_line(tmp_path: Path) -> None:
+    other = json.dumps({**LINE, "id": "dev-0002"})
+    path = _write(tmp_path / "dev.jsonl", "", json.dumps(LINE), "   ", "\t", other, "")
+    assert sorted(load_answers(path)) == ["dev-0001", "dev-0002"]
+    _write(path, json.dumps(LINE), "", " ", "not json")
+    with pytest.raises(AnswersError, match=r":4: not JSON"):
+        load_answers(path)
+
+
 ROOT = Path(__file__).resolve().parents[2]
 SYSTEM = ProxySystem(build(bench_config("disabled")), name="nona-ner")
 BASE = load_jsonl(ROOT / "bench" / "data" / "dev.jsonl")[0]
