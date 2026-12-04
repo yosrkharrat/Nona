@@ -83,9 +83,9 @@ def _conv(cid: str, *turns: tuple[str, str]) -> Conversation:
 
 A = _conv("c-1", ("user", "Bonjour"), ("assistant", "Salut"))  # ends with an assistant turn
 B = _conv("c-2", ("user", "Hello"))
-C = _conv("c-3", ("assistant", "Hi"))
+C = _conv("c-3", ("assistant", "Hi"))  # no user turn: no request
 RAW = "Écris à jean.test@example.org"
-D = _conv("c-5", ("user", RAW))  # the regex layer masks the e-mail  # no user turn: no request
+D = _conv("c-5", ("user", RAW))  # the regex layer masks the e-mail
 
 
 def _print(c: Conversation) -> str:
@@ -223,3 +223,45 @@ def test_export_needs_an_existing_folder(
 ) -> None:
     assert main(["export", "--out", str(tmp_path / "no" / "x.jsonl"), "--data", str(small)]) == 1
     assert "error:" in capsys.readouterr().err
+
+
+def test_a_model_that_can_not_load_is_an_error_line(
+    small: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nona.models import ModelError
+
+    def broken() -> None:
+        raise ModelError("no model here")
+
+    monkeypatch.setattr("nona.bench.answers._recording_system", broken)
+    out = tmp_path / "todo.jsonl"
+    assert main(["export", "--out", str(out), "--data", str(small)]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("error: no model here")
+    assert "Traceback" not in err
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("command", ["export", "import"])
+def test_the_frozen_split_is_refused_and_nothing_is_written(
+    command: str, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "test.jsonl").write_text(dumps_jsonl([A, B]), encoding="utf-8")
+    (data / "test.sha256").write_text(f"{'0' * 64}  bench/data/test.jsonl\n", encoding="utf-8")
+
+    def never() -> None:
+        raise AssertionError("the recording system must not be built for the frozen split")
+
+    monkeypatch.setattr("nona.bench.answers._recording_system", never)
+    out = tmp_path / "todo.jsonl"
+    given = _write(tmp_path / "in.jsonl", json.dumps({"id": "c-1", "fingerprint": "f", "answer": "Ok."}))
+    args = ["export", "--out", str(out)] if command == "export" else ["import", str(given), "--author", "x"]
+    assert main([*args, "--split", "test", "--data", str(data)]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("error:")
+    assert "frozen" in err
+    assert "S7" in err
+    assert not out.exists()
+    assert not (data / "answers").exists()

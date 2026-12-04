@@ -196,11 +196,18 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 def _run(args: argparse.Namespace) -> int:
     from nona.bench.systems import BenchError
+    from nona.cli import is_frozen
+    from nona.models import ModelError
 
     data = _data_dir(args.data, args.split)
     dataset = data / f"{args.split}.jsonl"
     if not dataset.is_file():
         raise AnswersError(f"no dataset file at {dataset}")
+    if is_frozen(dataset):  # nona-ner would run on it, and its payloads would be written out (spec 6.4)
+        raise AnswersError(
+            f"the {args.split} split is frozen: its answers wait for S7's published run, "
+            "so none are exported or imported before"
+        )
     path = answers_path(data, args.split)
     new: list[dict[str, Any]] = []
     author = ""
@@ -225,7 +232,7 @@ def _run(args: argparse.Namespace) -> int:
             path.parent.mkdir(parents=True, exist_ok=True)
             write_answers(path, merged)
             print(f"{len(new)} answer(s) imported, {len(merged)} in {path}", file=sys.stderr)
-    except BenchError as exc:
+    except (BenchError, ModelError) as exc:
         raise AnswersError(str(exc)) from None
     return 0
 
