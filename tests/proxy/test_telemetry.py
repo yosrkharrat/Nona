@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import TextIO
@@ -23,6 +23,7 @@ import anyio
 import pytest
 import respx
 from fastapi import Request, Response
+from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -40,12 +41,15 @@ from nona.proxy.telemetry import (
     LOG_FIELDS,
     SPAN_ATTRIBUTES,
     Outcome,
+    ProxyStage,
+    RequestRecord,
     Source,
     Telemetry,
     source,
     stop_part,
 )
 from tests.core.test_ner import FakeModel
+from tests.proxy.asgi_driver import client_gone_mid_stream
 from tests.proxy.test_chat import TEXT, UPSTREAM, ask, completion
 
 STAGES = ("normalize", "detect", "link", "rewrite", "upstream", "restore")
@@ -1278,3 +1282,147 @@ def test_fresh_system_exit_keeps_failing(code: object, kept: object) -> None:
     (member,) = rest.exceptions
     assert isinstance(member, SystemExit)
     assert member.code == kept
+
+
+# --- streamed responses (#131) -----------------------------------------------------------------------------
+
+
+def _streamed(o: Observed, body: Callable[[RequestRecord], AsyncIterator[bytes]]) -> None:
+    """A route `/s` (labelled `other`) that streams `body`, as the chat route does for `stream: true`."""
+
+    async def route(request: Request) -> StreamingResponse:
+        record: RequestRecord = request.state.record
+        record.stream = True
+        return StreamingResponse(body(record), media_type="text/event-stream")
+
+    o.client.app.add_api_route("/s", route)  # type: ignore[attr-defined]
+
+
+def test_stream_span_and_log_close_when_the_body_ends() -> None:
+    o = Observed()
+    last_chunk_ns: list[int] = []
+
+    async def body(record: RequestRecord) -> AsyncIterator[bytes]:
+        for chunk in (b"a", b"b", b"c"):
+            await anyio.sleep(0.05)
+            last_chunk_ns[:] = [time.time_ns()]
+            yield chunk
+        record.error_code = "nona_upstream_timeout"
+
+    _streamed(o, body)
+    reply = o.client.get("/s")
+    assert reply.status_code == 200
+    assert reply.content == b"abc"
+    (line,) = o.lines()
+    assert line["outcome"] == "upstream_error"
+    assert line["status"] == 200
+    assert isinstance(line["duration_ms"], int)
+    assert line["duration_ms"] >= 100
+    assert reply.headers["X-Nona-Request-Id"] == line["request_id"]
+    (root,) = [s for s in o.finished() if s.name == "nona.request"]
+    assert root.end_time is not None
+    assert root.end_time > last_chunk_ns[0]
+    assert root.status.status_code is StatusCode.ERROR
+    counted = o.telemetry.metrics.registry.get_sample_value(
+        "nona_requests_total", {"route": "other", "outcome": "upstream_error"}
+    )
+    assert counted == 1.0
+
+
+def test_stream_internal_error_is_logged_by_class_name() -> None:
+    o = Observed()
+
+    async def body(record: RequestRecord) -> AsyncIterator[bytes]:
+        yield b"a"
+        record.error_code, record.failure = "nona_internal_error", "KeyError"
+
+    _streamed(o, body)
+    assert o.client.get("/s").status_code == 200
+    (line,) = o.lines()
+    assert line["event"] == "internal_error"
+    assert line["error_type"] == "KeyError"
+    assert line["outcome"] == "internal_error"
+
+
+def test_stream_child_spans_parent_to_the_request() -> None:
+    o = Observed()
+
+    async def body(record: RequestRecord) -> AsyncIterator[bytes]:
+        with record.observer.stage(ProxyStage.RESTORE):
+            yield b"a"
+
+    _streamed(o, body)
+    o.client.get("/s")
+    (root,) = [s for s in o.finished() if s.name == "nona.request"]
+    (restore,) = [s for s in o.finished() if s.name == "nona.restore"]
+    assert root.context is not None
+    assert restore.parent is not None
+    assert restore.parent.span_id == root.context.span_id
+
+
+def _hanging(o: Observed, *, second: bool) -> list[str]:
+    """`/s` sends one chunk, then waits for ever: after a moment, with `second`, it sends one more first.
+    What its `finally` saw."""
+    ran: list[str] = []
+
+    async def body(_record: RequestRecord) -> AsyncIterator[bytes]:
+        try:
+            yield b"a"
+            if second:
+                await anyio.sleep(0.05)
+                yield b"b"
+            await anyio.sleep_forever()
+        finally:
+            ran.append("finally")
+
+    _streamed(o, body)
+    return ran
+
+
+def test_client_gone_mid_stream_is_cancelled() -> None:
+    """uvicorn 0.54: the route's `StreamingResponse` sees the disconnect and stops its generator; the body
+    then just ends, and what is sent after it is dropped."""
+    o = Observed()
+    ran = _hanging(o, second=False)
+    gone = client_gone_mid_stream(o.client.app, "/s")  # type: ignore[arg-type]
+    assert gone.escaped is None
+    assert ran == ["finally"]
+    (line,) = o.lines()
+    assert line["outcome"] == "cancelled"
+    assert line["status"] == 200
+    assert "error_type" not in line
+    (root,) = [s for s in o.finished() if s.name == "nona.request"]
+    assert root.status.status_code is StatusCode.UNSET
+    counted = o.telemetry.metrics.registry.get_sample_value(
+        "nona_requests_total", {"route": "other", "outcome": "cancelled"}
+    )
+    assert counted == 1.0
+
+
+def test_client_gone_with_a_raising_send_is_cancelled() -> None:
+    """ASGI spec 2.4: nobody listens for the disconnect; the next chunk's `send` raises `OSError`."""
+    o = Observed()
+    ran = _hanging(o, second=True)
+    gone = client_gone_mid_stream(o.client.app, "/s", send_raises=True)  # type: ignore[arg-type]
+    assert isinstance(gone.escaped, OSError)
+    assert ran == ["finally"]
+    (line,) = o.lines()
+    assert line["outcome"] == "cancelled"
+    assert line["status"] == 200
+    (root,) = [s for s in o.finished() if s.name == "nona.request"]
+    assert root.status.status_code is StatusCode.UNSET
+
+
+def test_observer_add_sums_without_a_span() -> None:
+    spans = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(spans))
+    telemetry = Telemetry(tracer_provider=provider)
+    watch = telemetry.begin("0" * 32).observer
+    watch.add(ProxyStage.RESTORE, 0.1)
+    watch.add(ProxyStage.RESTORE, 0.1)
+    assert watch.durations()[ProxyStage.RESTORE] == pytest.approx(0.2)
+    assert not spans.get_finished_spans()
+    watch.finish()
+    watch.add(ProxyStage.RESTORE, 0.1)
+    assert watch.durations()[ProxyStage.RESTORE] == pytest.approx(0.2)

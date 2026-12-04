@@ -13,10 +13,11 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
+from opentelemetry import trace
 from opentelemetry.trace import SpanContext, Status, StatusCode
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from nona.core.pipeline import Nona
 from nona.core.walker import MalformedPayloadError, UnsupportedContentError
@@ -69,14 +70,24 @@ class _CleanStops:
     goes on as a fresh stop (`stop_part`, #121), and a failure that came with it is noted on the request's
     record by class name. `_observed`'s own `except` doesn't see what a route raises that isn't an
     `Exception`: Starlette's middleware runs the route in a task group of its own and re-raises it from
-    outside."""
+    outside. It also notes on the record a client that went away: a `StreamingResponse` stops its body when
+    it receives `http.disconnect`, and the body then just ends, with nothing raised where `_observed` can see
+    it (uvicorn drops what is sent after a disconnect)."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        async def noting_receive() -> Message:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                record = scope.get("state", {}).get("record")
+                if isinstance(record, RequestRecord):
+                    record.disconnected = True
+            return message
+
         try:
-            await self.app(scope, receive, send)
+            await self.app(scope, noting_receive, send)
         except Exception:
             raise  # `_observed` answers it with a clean 500
         except BaseException as exc:
@@ -87,6 +98,29 @@ class _CleanStops:
             if isinstance(record, RequestRecord) and not stopped(exc):
                 record.failure = failure_name(exc)
             raise rest from None
+
+
+class _Streamed(Response):
+    """A streamed response that ends its request when its own call does: the body sent, the client gone or a
+    failure on the way. Starlette's middleware calls it in the middleware's task once `dispatch` returned, so
+    whatever ends the call (a `send` raising, a cancellation) reaches it; the body iterator never sees
+    those."""
+
+    def __init__(self, response: Response, ended: Callable[[BaseException | None], None]) -> None:
+        # Not `Response.__init__`, which would render a body: this one only passes the call on.
+        self.response = response
+        self.status_code = response.status_code
+        self.raw_headers = response.raw_headers
+        self.background = None
+        self._ended = ended
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await self.response(scope, receive, send)
+        except BaseException as exc:
+            self._ended(exc)
+            raise
+        self._ended(None)
 
 
 def create_app(
@@ -169,12 +203,15 @@ def create_app(
     @app.middleware("http")
     async def _observed(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
         """Every request: a request id (on every response, errors included), a root span, the request
-        counter and one log line, all from closed sets (ADR-0005)."""
+        counter and one log line, all from closed sets (ADR-0005). A streamed response ends its request when
+        its body does (`_Streamed`); any other once its answer is ready."""
         started = time.perf_counter()
         record = telemetry.begin(uuid.uuid4().hex)
         request.state.record = record
         route, method = route_label(request.url.path), method_label(request.method)
         error_type: str | None = None
+        span = telemetry.start_span("nona.request", {"nona.route": route, "http.request.method": method})
+        context = span.get_span_context()
 
         def close(status: int | None, result: Outcome, context: SpanContext) -> None:
             """The request's stage times, counter and log line, however it ended."""
@@ -203,56 +240,85 @@ def create_app(
             else:
                 telemetry.log.info("request", **present)
 
-        with telemetry.span("nona.request", {"nona.route": route, "http.request.method": method}) as span:
-            context = span.get_span_context()
-            # Not an `Exception` handler: Starlette re-raises after those, and uvicorn would log the
-            # traceback with the exception's text, which may quote the request (deep dive G). Nothing is
-            # forwarded; only the exception's class name is logged.
+        def end(status: int | None, result: Outcome, failure: str | None) -> None:
+            """Every way out of a request, once: the root span annotated (ERROR if it failed), the counter and
+            log line, then the span ended. Telemetry failing on the way still counts, logs and ends."""
+            nonlocal error_type
+            error_type = failure
             try:
-                response = await call_next(request)
-            except Exception as exc:
-                record.error_code, error_type = "nona_internal_error", failure_name(exc)
-                body = error_body("nona_internal_error", "internal error in the proxy", "server_error")
-                response = JSONResponse(body, status_code=500)
-            except BaseException as exc:  # stopped (client gone, Ctrl+C, shutdown), or a group that failed
-                if stopped(exc) and record.failure is None:  # no answer went out: a failure code set on the
-                    ended, record.error_code = Outcome.CANCELLED, None  # way isn't the outcome
-                else:
-                    ended = Outcome.INTERNAL_ERROR
-                    error_type = record.failure or failure_name(exc)
-                    record.error_code = "nona_internal_error"
-                    span.set_status(Status(StatusCode.ERROR))  # what goes on may be only the stop
-                # The stop is what goes on, even if telemetry fails on the way (#122): its error would replace
-                # the stop. (A log stream that's gone is already handled by the logger itself, #126.)
-                with suppress(Exception):
+                try:
                     telemetry.annotate(
-                        span, {"nona.outcome": ended.value, "nona.error.code": record.error_code}
+                        span,
+                        {
+                            "http.response.status_code": status,
+                            "nona.outcome": result.value,
+                            "nona.error.code": record.error_code,
+                            "nona.messages": record.messages,
+                            "nona.entities": sum(record.entities.values()),
+                            "nona.dry_run": record.dry_run,
+                        },
                     )
-                with suppress(Exception):
-                    close(None, ended, context)
-                rest = stop_part(exc)
-                if rest is exc:
-                    raise
-                # uvicorn logs what escapes with its traceback, and a failing member's message can quote the
-                # request (#121): only the stop goes on, without the group it came from.
-                raise rest from None
-            result = outcome(response.status_code, record.error_code, record.upstream_failed)
-            telemetry.annotate(
-                span,
-                {
-                    "http.response.status_code": response.status_code,
-                    "nona.outcome": result.value,
-                    "nona.error.code": record.error_code,
-                    "nona.messages": record.messages,
-                    "nona.entities": sum(record.entities.values()),
-                    "nona.dry_run": record.dry_run,
-                },
-            )
-            if result in FAILED:
-                span.set_status(Status(StatusCode.ERROR))
-        close(response.status_code, result, context)
+                finally:
+                    if result in FAILED:
+                        span.set_status(Status(StatusCode.ERROR))
+                    close(status, result, context)
+            finally:
+                span.end()
+
+        # Current only around `call_next`: the route's task starts in it, so its spans parent to this one.
+        # Not an `Exception` handler: Starlette re-raises after those, and uvicorn would log the traceback
+        # with the exception's text, which may quote the request (deep dive G). Nothing is forwarded; only
+        # the exception's class name is logged.
+        try:
+            with trace.use_span(
+                span, end_on_exit=False, record_exception=False, set_status_on_exception=False
+            ):
+                response = await call_next(request)
+            streamed = record.stream
+        except Exception as exc:
+            record.error_code, error_type = "nona_internal_error", failure_name(exc)
+            body = error_body("nona_internal_error", "internal error in the proxy", "server_error")
+            response, streamed = JSONResponse(body, status_code=500), False
+        except BaseException as exc:  # stopped (client gone, Ctrl+C, shutdown), or a group that failed
+            if stopped(exc) and record.failure is None:  # no answer went out: a failure code set on the
+                ended, record.error_code = Outcome.CANCELLED, None  # way isn't the outcome
+            else:
+                ended = Outcome.INTERNAL_ERROR
+                error_type = record.failure or failure_name(exc)
+                record.error_code = "nona_internal_error"
+            # The stop is what goes on, even if telemetry fails on the way (#122): its error would replace
+            # the stop. (A log stream that's gone is already handled by the logger itself, #126.)
+            with suppress(Exception):
+                end(None, ended, error_type)
+            rest = stop_part(exc)
+            if rest is exc:
+                raise
+            # uvicorn logs what escapes with its traceback, and a failing member's message can quote the
+            # request (#121): only the stop goes on, without the group it came from.
+            raise rest from None
         response.headers["X-Nona-Request-Id"] = record.request_id
-        return response
+        status = response.status_code
+        if not streamed:
+            end(status, outcome(status, record.error_code, record.upstream_failed), error_type)
+            return response
+
+        def body_done(exc: BaseException | None) -> None:
+            """The streamed response's call ended. The headers went out, so the status is the response's."""
+            if exc is None and not record.disconnected:
+                failure = record.failure if record.error_code == "nona_internal_error" else None
+                end(status, outcome(status, record.error_code, record.upstream_failed), failure)
+                return
+            # The client went away: told by `_CleanStops`, by a stop, or by a `send` that raised (uvicorn's
+            # `ClientDisconnected` is an `OSError`).
+            if exc is None or record.disconnected or stopped(exc) or isinstance(exc, OSError):
+                result, failure = Outcome.CANCELLED, None
+            else:
+                result, failure = Outcome.INTERNAL_ERROR, failure_name(exc)
+                record.error_code = "nona_internal_error"
+            with suppress(Exception):  # what was raised goes on, whatever telemetry does (#122)
+                end(status, result, failure)
+
+        return _Streamed(response, body_done)
 
     @app.exception_handler(StarletteHTTPException)
     async def _http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:

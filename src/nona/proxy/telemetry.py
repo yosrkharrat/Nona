@@ -384,8 +384,14 @@ class RequestRecord:
     entities: dict[str, int] = field(default_factory=lambda: {})
     dry_run: bool | None = None
     overhead_ms: int | None = None
-    # the class of a failure that came with a stop, set below the middleware (`app._CleanStops`)
+    # the class of a failure that came with a stop, set below the middleware (`app._CleanStops`), or that a
+    # streamed body ran into (only the name is logged)
     failure: str | None = None
+    # the route returned a body that streams: the request ends when the body does, and the route's generator
+    # sets the codes above before it ends
+    stream: bool = False
+    # the app was handed an `http.disconnect`: the client went away (`app._CleanStops`)
+    disconnected: bool = False
 
 
 class RequestObserver:
@@ -430,6 +436,13 @@ class RequestObserver:
             return
         with self._telemetry.span("nona.ner.inference"):
             yield
+
+    def add(self, stage: Stage | ProxyStage, seconds: float) -> None:
+        """Adds to the stage's summed time without a span: work timed piece by piece, as a stream's events
+        are. Ignored after `finish`."""
+        with self._lock:
+            if self._open:
+                self._durations[stage] = self._durations.get(stage, 0.0) + seconds
 
     def cache(self, *, hit: bool) -> None:
         if self._open:
@@ -696,6 +709,17 @@ class Telemetry:
                 if not stopped(exc):
                     current.set_status(Status(StatusCode.ERROR))
                 raise
+
+    def start_span(self, name: SpanName, attributes: Mapping[str, object] | None = None) -> trace.Span:
+        """A span with allowlisted attributes, started but not made current; the caller ends it. For a span
+        that outlives the block that starts it: a streamed request's ends with its body."""
+        kept, _ = allowed(SPAN_ATTRIBUTES, attributes or {})
+        return self.tracer.start_span(
+            name,
+            attributes=kept,  # pyright: ignore[reportArgumentType]
+            record_exception=False,
+            set_status_on_exception=False,
+        )
 
     @staticmethod
     def annotate(current: trace.Span, attributes: Mapping[str, object]) -> None:
