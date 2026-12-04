@@ -1,10 +1,11 @@
 """One request's chat completion stream, restored event by event (spec §5.3).
 
 Every string reaches the client restored as the non-streaming path would restore the assembled answer.
-Delta text fields (`content`, `refusal`, `reasoning`…) go through a `StreamRestorer` per choice and field,
-which holds back only a tail that later text could still change. Tool-call arguments are held whole, sent as
-`""` meanwhile, and restored by the walker's own code when the choice finishes, so they come out
-byte-identical to `restore_response`. Everything else in a choice (`logprobs` tokens…), error events and
+Delta strings (`content`, `refusal`, `reasoning`, `audio.transcript`…: any string reached through objects)
+go through a `StreamRestorer` per choice and key path, which holds back only a tail that later text could
+still change. Tool-call arguments are held whole, sent as `""` meanwhile, and restored by the walker's own
+code on the call as the SDK assembles it, when the choice finishes, so they come out byte-identical to
+`restore_response`. Everything else in a choice (`logprobs` tokens, strings in lists…), error events and
 data that isn't JSON are restored statelessly; ids, `model`, `usage` and every key outside `choices` pass
 through.
 """
@@ -14,6 +15,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 from dataclasses import dataclass, field
+from typing import TypeAlias
 
 from nona.core.pseudonymize import Mapping, StreamRestorer, restore_counted
 from nona.core.types import EntityType
@@ -24,36 +26,83 @@ _CALL_FIELDS = {"function": "arguments", "custom": "input"}
 _HELD = ("tool_calls", "function_call")  # delta keys whose arguments are held, never streamed as text
 _PASSED = ("index", "finish_reason", "delta")  # choice keys not restored as strings
 
+# A choice's or a call's key: its `index` when that is an int, else ("position", n), so an item without an
+# int index never shares state with a real one.
+Key: TypeAlias = int | tuple[str, int]
+Path: TypeAlias = tuple[str, ...]  # keys from the delta down to a string
+
 
 @dataclass(frozen=True, slots=True)
 class Rewritten:
-    """What to send for one upstream event. `data` (never empty) is left out of the `repr`: it holds personal
-    data."""
+    """What to send for one upstream event, or what `end` flushes. `data` (empty only from `end`) is left out
+    of the `repr`: it holds personal data."""
 
     data: bytes = field(repr=False)
-    text_in: bool  # the upstream event had a non-empty delta text field
+    text_in: bool  # the upstream event had a non-empty delta string
     text_out: bool  # what goes out has one
 
 
 class _Call:
-    """One streamed tool call: its latest `type`, and the argument fragments seen per holder (`function`,
-    `custom`), an empty list when the holder came without any."""
+    """One streamed tool call, as far as `_map_tool_call` looks at it once the SDK has assembled it. Optional
+    values are a 1-tuple when present, as `null` is a value here."""
 
-    __slots__ = ("kind", "parts")
+    __slots__ = ("holders", "index", "kind", "parts")
 
     def __init__(self) -> None:
-        self.kind: str | None = None
+        self.index: tuple[JSON, ...] = ()  # the call's `index` as sent
+        self.kind: tuple[JSON, ...] = ()  # the latest `type`, whatever its JSON type (the SDK keeps it)
+        # Per holder key (`function`, `custom`) the value the SDK keeps: `None` until a non-null value comes,
+        # then `{}` for an object (its argument fragments are in `parts`) or the first other value.
+        self.holders: dict[str, JSON] = {}
         self.parts: dict[str, list[str]] = {}
 
 
-def _key(item: dict[str, JSON], position: int) -> int:
-    """A choice's or a call's key: its `index`, or its position when the index isn't an int."""
+def _key(item: dict[str, JSON], position: int) -> Key:
     index = item.get("index")
-    return index if isinstance(index, int) and not isinstance(index, bool) else position
+    return index if isinstance(index, int) and not isinstance(index, bool) else ("position", position)
 
 
-def _has_text(delta: dict[str, JSON]) -> bool:
-    return any(name != "role" and name not in _HELD and isinstance(v, str) and v for name, v in delta.items())
+def _has_text(value: dict[str, JSON], *, top: bool = True) -> bool:
+    """A non-empty string reached through objects, `role` and held calls left out."""
+    for name, item in value.items():
+        if top and (name == "role" or name in _HELD):
+            continue
+        if (isinstance(item, str) and item) or (isinstance(item, dict) and _has_text(item, top=False)):
+            return True
+    return False
+
+
+def _placeable(delta: dict[str, JSON], path: Path) -> bool:
+    """Whether text can be appended at `path`: only objects (or nothing) on the way, a string or nothing
+    there."""
+    holder = delta
+    for name in path[:-1]:
+        inner = holder.get(name)
+        if inner is None:
+            return True
+        if not isinstance(inner, dict):
+            return False
+        holder = inner
+    current = holder.get(path[-1])
+    return current is None or isinstance(current, str)
+
+
+def _place(delta: dict[str, JSON], path: Path, tail: str) -> None:
+    """`tail` appended at `path` (`_placeable`), objects created on the way only when it isn't empty."""
+    holder = delta
+    for name in path[:-1]:
+        inner = holder.get(name)
+        if not isinstance(inner, dict):
+            if not tail:
+                return
+            inner = {}
+            holder[name] = inner
+        holder = inner
+    current = holder.get(path[-1])
+    if isinstance(current, str):
+        holder[path[-1]] = current + tail
+    elif tail:
+        holder[path[-1]] = tail
 
 
 def _dumps(value: JSON) -> str:
@@ -64,13 +113,14 @@ class ChunkRewriter:
     """Restores one stream: feed it each upstream event in order with `event`, then call `end` once the
     upstream is done. Its `repr` shows nothing: it holds the model's text and the mapping."""
 
-    __slots__ = ("_calls", "_functions", "_last", "_mapping", "_restorers", "_unknown")
+    __slots__ = ("_calls", "_functions", "_indexes", "_last", "_mapping", "_restorers", "_unknown")
 
     def __init__(self, mapping: Mapping) -> None:
         self._mapping = mapping
-        self._restorers: dict[tuple[int, str], StreamRestorer] = {}  # (choice, delta field)
-        self._calls: dict[tuple[int, int], _Call] = {}  # (choice, call)
-        self._functions: dict[int, list[str]] = {}  # legacy `function_call.arguments` fragments, per choice
+        self._restorers: dict[tuple[Key, Path], StreamRestorer] = {}  # (choice, path in its delta)
+        self._calls: dict[tuple[Key, Key], _Call] = {}  # (choice, call)
+        self._functions: dict[Key, list[str]] = {}  # legacy `function_call.arguments` fragments, per choice
+        self._indexes: dict[Key, JSON] = {}  # each choice's `index` as sent, for `end`
         self._last: dict[str, JSON] | None = None  # the last chunk's top-level keys, `usage` left out
         self._unknown: Counter[EntityType] = Counter()  # from retired restorers and stateless restores
 
@@ -90,8 +140,8 @@ class ChunkRewriter:
         if data is None:
             return Rewritten(encode(event), text_in=False, text_out=False)
         if data == "[DONE]":
-            flushed, text_out = self._end()
-            return Rewritten(flushed + encode(event), text_in=False, text_out=text_out)
+            flushed = self.end()
+            return Rewritten(flushed.data + encode(event), text_in=False, text_out=flushed.text_out)
         try:
             body: JSON = json.loads(data)
         except ValueError:
@@ -102,10 +152,36 @@ class ChunkRewriter:
             out, text_in, text_out = restore_strings(body, self._restore), False, False
         return Rewritten(encode(event.with_data(_dumps(out))), text_in=text_in, text_out=text_out)
 
-    def end(self) -> bytes:
-        """What is still held, as one event shaped like the last chunk (`b""` when nothing is). The rewriter
-        then starts a new stream."""
-        return self._end()[0]
+    def end(self) -> Rewritten:
+        """What is still held, as one event shaped like the last chunk (`data` is `b""` when nothing is). The
+        rewriter then starts a new stream."""
+        choices: list[JSON] = []
+        text_out = False
+        held = [*(k for k, _ in self._restorers), *(k for k, _ in self._calls), *self._functions]
+        for k in dict.fromkeys(held):  # each choice once, in order
+            delta: dict[str, JSON] = {}
+            for key in [key for key in self._restorers if key[0] == k]:
+                if _placeable(delta, key[1]):  # always, unless one path is a prefix of another
+                    _place(delta, key[1], self._retire(key))
+            fragments = [fragment for _, fragment in self._flush_calls(k)]
+            if fragments:
+                delta["tool_calls"] = list(fragments)
+            if k in self._functions:
+                delta["function_call"] = {"arguments": self._flush_function(k)}
+            if delta:
+                index: dict[str, JSON] = {"index": self._indexes[k]} if k in self._indexes else {}
+                choices.append(index | {"delta": delta, "finish_reason": None})
+                text_out = text_out or _has_text(delta)
+        last, self._last = self._last, None
+        for key in list(
+            self._restorers
+        ):  # what couldn't be placed: dropped, its unknown placeholders counted
+            self._retire(key)
+        self._indexes.clear()
+        if not choices:
+            return Rewritten(b"", text_in=False, text_out=False)
+        flush = {**(last or {}), "choices": choices}
+        return Rewritten(encode(Event(()).with_data(_dumps(flush))), text_in=False, text_out=text_out)
 
     def _restore(self, text: str) -> str:
         restored = restore_counted(text, self._mapping)
@@ -125,13 +201,16 @@ class ChunkRewriter:
                 if not isinstance(choice, dict):  # left alone, as `restore_response` does
                     choices.append(choice)
                     continue
-                new, has_in, has_out = self._choice(_key(choice, position), choice)
+                k = _key(choice, position)
+                if "index" in choice:
+                    self._indexes[k] = choice["index"]
+                new, has_in, has_out = self._choice(k, choice)
                 choices.append(new)
                 text_in, text_out = text_in or has_in, text_out or has_out
             out[key] = choices
         return out, text_in, text_out
 
-    def _choice(self, k: int, choice: dict[str, JSON]) -> tuple[dict[str, JSON], bool, bool]:
+    def _choice(self, k: Key, choice: dict[str, JSON]) -> tuple[dict[str, JSON], bool, bool]:
         out: dict[str, JSON] = {}
         text_in = False
         for key, value in choice.items():
@@ -147,7 +226,7 @@ class ChunkRewriter:
         delta = out.get("delta")
         return out, text_in, isinstance(delta, dict) and _has_text(delta)
 
-    def _delta(self, k: int, delta: dict[str, JSON]) -> dict[str, JSON]:
+    def _delta(self, k: Key, delta: dict[str, JSON]) -> dict[str, JSON]:
         out: dict[str, JSON] = {}
         for name, value in delta.items():
             if name == "tool_calls" and isinstance(value, list):
@@ -156,53 +235,61 @@ class ChunkRewriter:
                 out[name] = self._hold_function(k, value)
             elif name in _HELD:  # an unknown shape: left alone, as `restore_response` does
                 out[name] = value
-            elif isinstance(value, str):
-                out[name] = self._restorers.setdefault((k, name), StreamRestorer(self._mapping)).feed(value)
             else:
-                out[name] = restore_strings(value, self._restore)
+                out[name] = self._text(k, (name,), value)
         return out
 
-    def _hold_call(self, k: int, position: int, call: JSON) -> JSON:
-        """`call` with its argument fragment held and replaced by `""`; `id`, `type` and `name` pass."""
+    def _text(self, k: Key, path: Path, value: JSON) -> JSON:
+        """A string streams through choice `k`'s restorer for `path`, objects are walked (the SDK concatenates
+        strings at any depth of them), anything else is restored statelessly."""
+        if isinstance(value, str):
+            return self._restorers.setdefault((k, path), StreamRestorer(self._mapping)).feed(value)
+        if isinstance(value, dict):
+            return {name: self._text(k, (*path, name), item) for name, item in value.items()}
+        return restore_strings(value, self._restore)
+
+    def _hold_call(self, k: Key, position: int, call: JSON) -> JSON:
+        """`call` with its argument fragments held and replaced by `""`; `id`, `type` and `name` pass. Records
+        what the SDK keeps of its `index`, `type` and holders."""
         if not isinstance(call, dict):
             return call
         held = self._calls.setdefault((k, _key(call, position)), _Call())
-        kind = call.get("type")
-        if isinstance(kind, str):
-            held.kind = kind  # the SDK keeps the latest `type`
+        if "index" in call:
+            held.index = (call["index"],)
+        if "type" in call:
+            held.kind = (call["type"],)
         out = dict(call)
         for holder, name in _CALL_FIELDS.items():
-            inner = call.get(holder)
-            if not isinstance(inner, dict):
+            if holder not in call:
                 continue
-            parts = held.parts.setdefault(holder, [])
-            fragment = inner.get(name)
-            if isinstance(fragment, str):
-                parts.append(fragment)
-                out[holder] = {**inner, name: ""}
+            value = call[holder]
+            if held.holders.get(holder) is None:  # nothing kept yet, or only nulls: the SDK takes this value
+                held.holders[holder] = {} if isinstance(value, dict) else value
+            if isinstance(value, dict):
+                fragment = value.get(name)
+                if isinstance(fragment, str):
+                    held.parts.setdefault(holder, []).append(fragment)
+                    out[holder] = {**value, name: ""}
         return out
 
-    def _hold_function(self, k: int, call: dict[str, JSON]) -> JSON:
+    def _hold_function(self, k: Key, call: dict[str, JSON]) -> JSON:
         fragment = call.get("arguments")
         if not isinstance(fragment, str):
             return call
         self._functions.setdefault(k, []).append(fragment)
         return {**call, "arguments": ""}
 
-    def _finish(self, k: int, choice: dict[str, JSON]) -> None:
+    def _finish(self, k: Key, choice: dict[str, JSON]) -> None:
         """Choice `k` is complete: what it holds goes into this event's delta. Whatever can't be placed there
-        (a delta or a call list of an unknown shape) stays held for `end`."""
+        (a delta, a value on a path or a call list of an unknown shape) stays held for `end`."""
         delta = choice.get("delta")
         if delta is None:
             delta = {}
         if not isinstance(delta, dict):
             return
-        for name, tail in self._flush_text(k).items():
-            current = delta.get(name)
-            if isinstance(current, str):
-                delta[name] = current + tail
-            elif tail:
-                delta[name] = tail
+        for key in [key for key in self._restorers if key[0] == k]:
+            if _placeable(delta, key[1]):
+                _place(delta, key[1], self._retire(key))
         entries = delta.get("tool_calls")
         if entries is None or isinstance(entries, list):
             fragments = self._flush_calls(k)
@@ -214,69 +301,45 @@ class ChunkRewriter:
         if delta:
             choice["delta"] = delta
 
-    def _flush_text(self, k: int) -> dict[str, str]:
-        """Choice `k`'s held text per field, its restorers retired."""
-        out: dict[str, str] = {}
-        for key in [key for key in self._restorers if key[0] == k]:
-            restorer = self._restorers.pop(key)
-            out[key[1]] = restorer.flush()
-            self._unknown.update(restorer.unknown)
-        return out
+    def _retire(self, key: tuple[Key, Path]) -> str:
+        """The restorer's held text; the restorer is dropped, its unknown placeholders kept in the total."""
+        restorer = self._restorers.pop(key)
+        tail = restorer.flush()
+        self._unknown.update(restorer.unknown)
+        return tail
 
-    def _flush_calls(self, k: int) -> list[dict[str, JSON]]:
-        """One fragment per held call of choice `k`, its arguments whole and restored by the walker."""
-        fragments: list[dict[str, JSON]] = []
+    def _flush_calls(self, k: Key) -> list[tuple[Key, dict[str, JSON]]]:
+        """One fragment per held call of choice `k` (with its key), its arguments whole and restored by the
+        walker on the call as the SDK assembles it."""
+        fragments: list[tuple[Key, dict[str, JSON]]] = []
         for key in [key for key in self._calls if key[0] == k]:
             held = self._calls.pop(key)
-            call: dict[str, JSON] = {} if held.kind is None else {"type": held.kind}
-            inners: dict[str, dict[str, JSON]] = {}
-            for holder, parts in held.parts.items():
-                inners[holder] = {_CALL_FIELDS[holder]: "".join(parts)}
-                call[holder] = inners[holder]
+            call: dict[str, JSON] = {"type": held.kind[0]} if held.kind else {}
+            inners: dict[str, JSON] = {}
+            for holder, value in held.holders.items():
+                if isinstance(value, dict) and holder in held.parts:
+                    inner: dict[str, JSON] = {_CALL_FIELDS[holder]: "".join(held.parts[holder])}
+                    inners[holder] = inner
+                    value = inner
+                call[holder] = value
             restore_tool_call(call, self._restore)  # in place, so `inners` hold the restored arguments
-            fragment: dict[str, JSON] = {"index": key[1]}
-            fragment |= {holder: inners[holder] for holder, parts in held.parts.items() if parts}
-            if len(fragment) > 1:
-                fragments.append(fragment)
+            if inners:
+                fragments.append((key[1], ({"index": held.index[0]} if held.index else {}) | inners))
         return fragments
 
-    def _flush_function(self, k: int) -> JSON:
+    def _flush_function(self, k: Key) -> JSON:
         message: dict[str, JSON] = {"function_call": {"arguments": "".join(self._functions.pop(k))}}
         restore_function_call(message, self._restore)
         call = message["function_call"]
         return call.get("arguments") if isinstance(call, dict) else None
 
-    def _end(self) -> tuple[bytes, bool]:
-        """`end`'s bytes, and whether they carry text. Clears the state."""
-        choices: list[JSON] = []
-        text_out = False
-        held = [*(k for k, _ in self._restorers), *(k for k, _ in self._calls), *self._functions]
-        for k in dict.fromkeys(held):  # each choice once, in order
-            delta: dict[str, JSON] = {name: tail for name, tail in self._flush_text(k).items() if tail}
-            fragments = self._flush_calls(k)
-            if fragments:
-                delta["tool_calls"] = list(fragments)
-            if k in self._functions:
-                delta["function_call"] = {"arguments": self._flush_function(k)}
-            if delta:
-                choices.append({"index": k, "delta": delta, "finish_reason": None})
-                text_out = text_out or _has_text(delta)
-        last, self._last = self._last, None
-        if not choices:
-            return b"", False
-        flush = {**(last or {}), "choices": choices}
-        return encode(Event(()).with_data(_dumps(flush))), text_out
 
-
-def _merge(entries: list[JSON], fragments: list[dict[str, JSON]]) -> list[JSON]:
+def _merge(entries: list[JSON], fragments: list[tuple[Key, dict[str, JSON]]]) -> list[JSON]:
     """This event's tool-call entries, each held call's restored arguments set in its own entry (found by
-    `index`, or position), or appended as a fragment when the event has no entry for that call."""
+    key), or appended as a fragment when the event has no entry for that call."""
     out = list(entries)
-    for fragment in fragments:
-        found = next(
-            ((i, e) for i, e in enumerate(out) if isinstance(e, dict) and _key(e, i) == fragment["index"]),
-            None,
-        )
+    for key, fragment in fragments:
+        found = next(((i, e) for i, e in enumerate(out) if isinstance(e, dict) and _key(e, i) == key), None)
         if found is None:
             out.append(fragment)
             continue

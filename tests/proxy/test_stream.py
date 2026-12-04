@@ -45,7 +45,7 @@ def run(body: bytes, mapping: Mapping = MAPPING) -> tuple[bytes, ChunkRewriter]:
     rewriter, decoder, out = ChunkRewriter(mapping), EventDecoder(), b""
     for event in decoder.feed(body) + decoder.end():
         out += rewriter.event(event).data
-    return out + rewriter.end(), rewriter
+    return out + rewriter.end().data, rewriter
 
 
 def events(body: bytes) -> list[str]:
@@ -124,7 +124,7 @@ def test_finish_reason_flushes_into_its_own_event() -> None:
     finished = rewriter.event(data(json.dumps(chunk({}, "stop"))))
     assert json.loads(events(finished.data)[0])["choices"][0]["delta"] == {"refusal": "Ahmed Ben Salem"}
     assert finished.text_out
-    assert rewriter.end() == b""
+    assert rewriter.end().data == b""
 
 
 def test_two_choices_restore_independently() -> None:
@@ -142,17 +142,106 @@ def test_two_choices_restore_independently() -> None:
     assert rewriter.unknown == {}
 
 
+@pytest.mark.parametrize(
+    ("fragments", "finish"),
+    [(["PERSON_1", "abc"], True), (["PERS", "ON_1 ok"], True), (["Salut PERSON_1"], False)],
+)
+def test_strings_nested_in_the_delta_stream_per_path(fragments: list[str], finish: bool) -> None:
+    # `audio.transcript` arrives in fragments the SDK concatenates; the last case is flushed by `end`
+    upstream = [chunk({"role": "assistant", "content": None, "audio": {"id": "audio_1"}})]
+    upstream += [chunk({"audio": {"transcript": f}}) for f in fragments]
+    upstream += [chunk({}, "stop")] if finish else []
+    body = sse(upstream, done=finish)
+    out, _ = run(body)
+    whole = assemble(out)["choices"][0]["message"]
+    assert whole == restored(assemble(body))["choices"][0]["message"]
+    assert whole["audio"]["transcript"] == restore("".join(fragments))
+
+
+def held_call(*fragments: dict[str, Any]) -> list[dict[str, Any]]:
+    return [chunk({"tool_calls": [f]}) for f in fragments] + [chunk({}, "tool_calls")]
+
+
+@pytest.mark.parametrize(
+    "upstream",
+    [
+        # a second holder next to `function`: the walker leaves the call alone, so must the stream
+        held_call(
+            {
+                "index": 0,
+                "id": "c",
+                "type": "function",
+                "function": {"name": "f", "arguments": ""},
+                "custom": "junk",
+            },
+            {"index": 0, "function": {"arguments": '{"a": "PERSON_1"}'}},
+        ),
+        # a later `type` that isn't a string: the SDK keeps it, the walker leaves the call alone
+        held_call(
+            {
+                "index": 0,
+                "id": "c",
+                "type": "function",
+                "function": {"name": "f", "arguments": '{"a": "PERS'},
+            },
+            {"index": 0, "type": 5, "function": {"arguments": 'ON_1"}'}},
+        ),
+        # a `null` holder first, then the real one: restored
+        held_call(
+            {"index": 0, "id": "c", "type": "function", "function": None},
+            {"index": 0, "function": {"name": "f", "arguments": '{"a": "PERSON_1"}'}},
+        ),
+    ],
+)
+def test_held_call_is_judged_as_the_sdk_assembles_it(upstream: list[dict[str, Any]]) -> None:
+    body = sse(upstream)
+    out, _ = run(body)
+    assert assemble(out)["choices"] == restored(assemble(body))["choices"]
+
+
+def choices(*items: dict[str, Any]) -> Event:
+    return data(json.dumps(HEAD | {"choices": [{"finish_reason": None} | item for item in items]}))
+
+
+def test_items_without_an_int_index_keep_their_own_state() -> None:
+    # a choice indexed "z" at position 1 doesn't share a restorer with choice 1, nor a call without an index
+    # at position 1 with call 1: non-streaming, neither "PERS" + "ON_1 hi" is restored
+    rewriter = ChunkRewriter(MAPPING)
+    rewriter.event(
+        choices({"index": 0, "delta": {"content": "x"}}, {"index": "z", "delta": {"content": "PERS"}})
+    )
+    second = rewriter.event(choices({"index": 1, "delta": {"content": "ON_1 hi"}}))
+    assert json.loads(events(second.data)[0])["choices"][0]["delta"] == {"content": "ON_1 hi"}
+    flushed = json.loads(events(rewriter.end().data)[0])
+    assert flushed["choices"] == [{"index": "z", "delta": {"content": "PERS"}, "finish_reason": None}]
+
+    def calls(*items: dict[str, Any]) -> Event:
+        return data(json.dumps(chunk({"tool_calls": list(items)})))
+
+    rewriter.event(calls({"index": 0, "function": {"arguments": "a"}}))
+    rewriter.event(calls({"index": 0, "function": {"arguments": "b"}}, {"function": {"arguments": "PERS"}}))
+    rewriter.event(calls({"index": 1, "function": {"arguments": "ON_1 hi"}}))
+    finished = rewriter.event(data(json.dumps(chunk({}, "tool_calls"))))
+    assert json.loads(events(finished.data)[0])["choices"][0]["delta"]["tool_calls"] == [
+        {"index": 0, "function": {"arguments": "ab"}},
+        {"function": {"arguments": "PERS"}},
+        {"index": 1, "function": {"arguments": "ON_1 hi"}},
+    ]
+
+
 def test_end_without_done_flushes_held_text() -> None:
     rewriter = ChunkRewriter(MAPPING)
     sent = rewriter.event(data(json.dumps(chunk({"content": "Bonjour PERSON_1"}))))
     assert json.loads(events(sent.data)[0])["choices"][0]["delta"] == {"content": "Bonjour "}
-    tail = events(rewriter.end())
+    end = rewriter.end()
+    assert (end.text_in, end.text_out) == (False, True)
+    tail = events(end.data)
     assert len(tail) == 1
     flushed = json.loads(tail[0])
     assert flushed == HEAD | {
         "choices": [{"index": 0, "delta": {"content": "Ahmed Ben Salem"}, "finish_reason": None}]
     }
-    assert rewriter.end() == b""
+    assert rewriter.end().data == b""
 
 
 def test_done_comes_after_the_flush() -> None:
@@ -163,7 +252,7 @@ def test_done_comes_after_the_flush() -> None:
     *_, flush, done = events(out)
     assert json.loads(flush)["choices"][0]["delta"] == {"content": "Ahmed Ben Salem"}
     assert done == "[DONE]"
-    assert rewriter.end() == b""
+    assert rewriter.end().data == b""
 
 
 def test_error_event_and_non_json_restored_statelessly() -> None:
@@ -173,7 +262,7 @@ def test_error_event_and_non_json_restored_statelessly() -> None:
     assert events(rewriter.event(data("PERSON_1")).data) == ["Ahmed Ben Salem"]
     assert events(rewriter.event(data("PERSON_9")).data) == ["PERSON_9"]
     assert rewriter.unknown == {EntityType.PERSON: 1}
-    assert rewriter.end() == b""
+    assert rewriter.end().data == b""
 
 
 def test_usage_chunk_and_unknown_keys_pass_through() -> None:

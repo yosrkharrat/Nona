@@ -1,13 +1,17 @@
 """Streamed answers for tests: a non-streaming completion cut into OpenAI chunks, written as SSE, and
-assembled back the way an SDK does, so a streamed answer can be compared with `restore_response`."""
+assembled back by the `openai` SDK's own delta accumulation, so a streamed answer can be compared with
+`restore_response`."""
 
 from __future__ import annotations
 
-import copy
 import itertools
 import json
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, cast
+
+# What `ChatCompletionStream` runs on each choice delta (openai/lib/streaming/chat/_completions.py): the
+# oracle is the SDK itself, not a copy of it.
+from openai.lib.streaming._deltas import accumulate_delta
 
 from nona.proxy.sse import EventDecoder
 
@@ -75,32 +79,11 @@ def sse(chunks: list[dict[str, Any]], *, done: bool = True) -> bytes:
     return b"".join(events) + (b"data: [DONE]\n\n" if done else b"")
 
 
-def _accumulate(acc: dict[str, Any], delta: dict[str, Any]) -> None:
-    """What the `openai` SDK does with a delta: strings concatenated (`index` and `type` set), objects merged,
-    lists of objects merged by `index`."""
-    for key, value in delta.items():
-        old = acc.get(key)
-        if old is None or key in ("index", "type"):
-            acc[key] = copy.deepcopy(value)
-        elif isinstance(old, str) and isinstance(value, str):
-            acc[key] = old + value
-        elif isinstance(old, dict) and isinstance(value, dict):
-            _accumulate(old, value)
-        elif isinstance(old, list) and isinstance(value, list):
-            for item in value:
-                same = [o for o in old if o.get("index") == item.get("index")]
-                if same:
-                    _accumulate(same[0], item)
-                else:
-                    old.append(copy.deepcopy(item))
-        else:
-            acc[key] = copy.deepcopy(value)
-
-
 def assemble(body: bytes) -> dict[str, Any]:
-    """The answer an SDK assembles from `body`, in the non-streaming `choices[].message` shape."""
+    """The answer the `openai` SDK assembles from `body`, in the non-streaming `choices[].message` shape:
+    per choice (in order of first appearance) its deltas accumulated, its last finish reason."""
     decoder = EventDecoder()
-    choices: dict[int, dict[str, Any]] = {}
+    choices: dict[Any, dict[str, Any]] = {}
     for event in decoder.feed(body) + decoder.end():
         if event.data is None:
             continue
@@ -109,13 +92,12 @@ def assemble(body: bytes) -> dict[str, Any]:
         chunk = json.loads(event.data)
         for choice in chunk.get("choices") or []:
             out = choices.setdefault(choice["index"], {"index": choice["index"], "message": {}})
-            _accumulate(out["message"], choice.get("delta") or {})
+            accumulate_delta(out["message"], cast("dict[object, object]", choice.get("delta") or {}))
             if choice.get("finish_reason") is not None:
                 out["finish_reason"] = choice["finish_reason"]
     for choice in choices.values():
         calls = choice["message"].get("tool_calls")
         if calls is not None:
-            calls.sort(key=lambda call: call["index"])
             for call in calls:
                 del call["index"]
-    return {"choices": [choices[i] for i in sorted(choices)]}
+    return {"choices": list(choices.values())}
