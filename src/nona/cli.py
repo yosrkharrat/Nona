@@ -140,8 +140,10 @@ def _models_pull(args: argparse.Namespace) -> int:
 
 
 def _bench(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    from nona.bench.answers import Answer, AnswersError, answers_path, load_answers
     from nona.bench.dataset import DatasetError
-    from nona.bench.runner import format_table, run, write_outputs
+    from nona.bench.restoration import Exchanger
+    from nona.bench.runner import format_table, mismatch_line, run, write_outputs
     from nona.bench.systems import SYSTEMS, BenchError, Builds
 
     names = [s.strip() for s in str(args.systems).split(",") if s.strip()]
@@ -170,9 +172,22 @@ def _bench(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     from nona.models import ModelError
 
     builds = Builds()  # one model load for nona-ner and nona-ner-lib
+    answers: dict[str, Answer] | None = None  # loaded the first time a system on the wire needs them
+    mismatched = False
     for i, name in enumerate(names):
         try:
-            result = run(SYSTEMS[name](builds), args.split, dataset)
+            system = SYSTEMS[name](builds)
+        except (BenchError, DatasetError, ModelError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        if answers is None and isinstance(system, Exchanger):
+            try:  # beside the dataset file actually read, so a run from elsewhere in a checkout finds them
+                answers = load_answers(answers_path(dataset.parent, dataset.stem))
+            except (AnswersError, OSError) as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 1
+        try:
+            result = run(system, args.split, dataset, answers)
         except (BenchError, DatasetError, ModelError, OSError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
@@ -184,7 +199,11 @@ def _bench(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         except OSError as exc:
             print(f"error: can't write results to {args.out}: {exc}", file=sys.stderr)
             return 1
-    return 0
+        if result.restoration is not None and result.restoration.mismatches:
+            # A bug in the stream restorer: loud, and the exit code says so once every system ran.
+            print(f"error: {result.system}: {mismatch_line(result.restoration)}", file=sys.stderr)
+            mismatched = True
+    return 1 if mismatched else 0
 
 
 def _load(path: Path | None, *, serving: bool = False) -> Loaded | int:

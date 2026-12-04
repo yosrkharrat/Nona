@@ -94,6 +94,23 @@ generated name or number; no real person's data was used, and no name is tied to
 - **Review.** Every Darija, Arabizi and Arabic-script hand-written item and draft was reviewed by the owner
   with `python -m nona.bench.review` on 2026-11-28 and accepted as written.
 
+## Answers
+
+`answers/dev.jsonl` holds one recorded model answer per `dev` conversation, to its last request that ends
+with a user turn. `nona bench` replays them through the proxy to measure the restoration failure rate
+([04 §F](../../docs/design/04-deep-dives.md)).
+
+- **Who wrote them.** Claude agents (Claude Code subagents on the owner's subscription), each given
+  [`answers/PROMPT.md`](answers/PROMPT.md) and the anonymized requests that `nona-ner` sent upstream.
+- **Against which system.** `nona-ner`. Each line carries a fingerprint of the messages the upstream
+  received; an answer whose fingerprint no longer matches is stale and is not used.
+- **Recorded.** 2026-12-04, by five Claude Code subagents on `claude-opus-5-5`: 277 answers, one per `dev`
+  conversation, all current. Answers are in the conversation's language or mix (French, English, Arabic,
+  Darija in Arabic script and in Arabizi); 210 of them repeat at least one placeholder.
+- **What they describe.** Claude's answers only. The rate says nothing about how other models write
+  placeholders.
+- **`test`.** No answers yet; they wait for S7.
+
 ## Uses
 
 - **Intended:** measuring what a pseudonymizing proxy sends upstream (leak, partial leak, over-masking,

@@ -9,9 +9,11 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
+import httpx
 import pytest
 
 from nona.bench.dataset import Conversation, Turn, load_jsonl
+from nona.bench.restoration import Reply, completion_json
 from nona.bench.runner import run, summary
 from nona.bench.systems import SYSTEMS, BenchError, Builds, NonaSystem
 from nona.bench.systems.proxy import ProxySystem, bench_config
@@ -103,6 +105,60 @@ def test_nona_bench_reports_a_refused_conversation_without_a_traceback(
     assert not list(tmp_path.iterdir())
 
 
+def test_exchange_returns_what_the_client_got_both_ways() -> None:
+    """The restore pass reads what the client gets back: the same restored text from a JSON answer and from
+    the same answer streamed in pieces cut inside the placeholder, for the same request upstream."""
+    system = ProxySystem(LOADED, name="nona")
+    c = _conversation(("user", "Écris à sami.trabelsi@example.tn"))
+    plain = system.exchange(c)
+    assert plain.received == "ok"
+    assert plain.messages == [{"role": "user", "content": "Écris à EMAIL_1"}]
+    j = system.exchange(c, Reply("C'est noté, EMAIL_1."))
+    s = system.exchange(c, Reply("C'est noté, EMAIL_1.", ("C'est noté, EM", "AIL", "_1.")))
+    assert j.received == s.received == "C'est noté, sami.trabelsi@example.tn."
+    assert j.messages == s.messages == plain.messages
+
+
+def test_exchange_streams_only_when_the_reply_has_pieces() -> None:
+    seen: list[dict[str, object]] = []
+    system = ProxySystem(LOADED, name="nona", on_upstream=seen.append)
+    c = _conversation(("user", "bonjour"))
+    system.exchange(c, Reply("salut"))
+    system.exchange(c, Reply("salut", ("sa", "lut")))
+    assert [body.get("stream") for body in seen] == [None, True]
+
+
+def test_exchange_refuses_a_broken_stream(monkeypatch: pytest.MonkeyPatch) -> None:
+    def without_done(pieces: Sequence[str]) -> bytes:
+        return b"".join(
+            b"data: " + json.dumps({"choices": [{"index": 0, "delta": {"content": p}}]}).encode() + b"\n\n"
+            for p in pieces
+        )
+
+    monkeypatch.setattr("nona.bench.systems.proxy.completion_sse", without_done)
+    system = ProxySystem(LOADED, name="nona")
+    c = _conversation(("user", "Écris à sami.trabelsi@example.tn"))
+    with pytest.raises(BenchError, match=f"conversation {c.id}: .*without \\[DONE\\]") as raised:
+        system.exchange(c, Reply("C'est noté, EMAIL_1.", ("C'est noté, ", "EMAIL_1.")))
+    assert "sami" not in str(raised.value)
+    assert "noté" not in str(raised.value)
+
+
+def test_exchange_refuses_a_json_answer_to_a_stream(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An upstream that ignores `stream` gets relayed as JSON: the pass can't compare that with a stream."""
+    original = ProxySystem._upstream  # pyright: ignore[reportPrivateUsage]
+
+    def json_only(self: ProxySystem, request: httpx.Request) -> httpx.Response:
+        original(self, request)
+        return httpx.Response(200, json=completion_json("salut"))
+
+    monkeypatch.setattr(ProxySystem, "_upstream", json_only)
+    system = ProxySystem(LOADED, name="nona")
+    c = _conversation(("user", "bonjour"))
+    with pytest.raises(BenchError, match=f"conversation {c.id}: .*not an event stream"):
+        system.exchange(c, Reply("salut", ("sa", "lut")))
+
+
 def test_the_library_control_is_not_named_like_the_wire_system() -> None:
     assert NonaSystem().name == "nona-lib"
 
@@ -142,6 +198,8 @@ def test_dev_numbers_on_the_wire_match_the_library_path() -> None:
     directly, one through the proxy and a captured upstream: same summary, but for the system's name."""
     wire = summary(run(ProxySystem(LOADED, name="x"), "dev", DEV))
     lib = summary(run(NonaSystem(LOADED.profiles["default"].with_own_cache(), name="x"), "dev", DEV))
+    assert wire.pop("restoration") is not None  # only the wire replays answers
+    assert lib.pop("restoration") is None
     assert wire == lib
 
 
@@ -152,8 +210,9 @@ def test_dev_numbers_on_the_wire_match_the_library_path_with_ner() -> None:
     lib_system = SYSTEMS["nona-ner-lib"](builds)
     wire = summary(run(wire_system, "dev", DEV))
     lib = summary(run(lib_system, "dev", DEV))
-    wire.pop("system")
-    lib.pop("system")
+    for key in ("system", "restoration"):
+        wire.pop(key)
+        lib.pop(key)
     assert wire == lib
 
 

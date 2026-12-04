@@ -7,6 +7,9 @@ The proxy runs in this process (`httpx.ASGITransport`, its lifespan included) an
 `httpx.MockTransport`: no port is opened and nothing leaves the machine. Each `payloads` call is one stateless
 Chat Completions request (ADR-0002), with a mapping of its own, exactly what `nona serve` does with the same
 history.
+
+`exchange` is the same request with the upstream's answer chosen (#132): a JSON completion, or the same text
+streamed in pieces. It gives back what the upstream received and what the client got, restored.
 """
 
 from __future__ import annotations
@@ -21,8 +24,10 @@ import httpx
 from fastapi import FastAPI
 
 from nona.bench.dataset import Conversation
+from nona.bench.restoration import Exchange, Reply, assembled_content, completion_json, completion_sse
 from nona.bench.systems import BenchError
 from nona.config import Loaded, NonaConfig
+from nona.core.types import EntityType
 from nona.proxy.app import create_app
 from nona.proxy.telemetry import Telemetry
 
@@ -30,14 +35,8 @@ from nona.proxy.telemetry import Telemetry
 # benchmark measures detection, not latency (S7 measures that).
 BENCH_DETECTOR_TIMEOUT_MS = 600_000
 
-# The answer of the mock upstream: a minimal completion. The proxy restores it; the benchmark ignores it.
-_COMPLETION: dict[str, Any] = {
-    "id": "chatcmpl-bench",
-    "object": "chat.completion",
-    "created": 0,
-    "model": "bench",
-    "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
-}
+# The answer of the mock upstream when none is given: a minimal completion. The leak scoring ignores it.
+_DEFAULT_REPLY = Reply("ok")
 
 
 def bench_config(ner: Literal["required", "disabled"]) -> NonaConfig:
@@ -63,7 +62,11 @@ class ProxySystem:
         the upstream receives."""
         self._name = name
         self._captured: list[dict[str, Any]] = []
+        self._reply = _DEFAULT_REPLY
         self._on_upstream = on_upstream
+        # The `Nona` the app answers requests without `X-Nona-Policy` with, as the bench's: its mapping of a
+        # request is what the proxy restores from.
+        self._nona = loaded.profiles["default"]
         # Only warnings: a request log line per turn would bury the table. No spans, no exporter.
         self._app: FastAPI = create_app(
             loaded.settings,
@@ -82,7 +85,11 @@ class ProxySystem:
         self._captured.append(body)
         if self._on_upstream is not None:
             self._on_upstream(body)
-        return httpx.Response(200, json=_COMPLETION)
+        if self._reply.pieces is None:
+            return httpx.Response(200, json=completion_json(self._reply.text))
+        return httpx.Response(
+            200, content=completion_sse(self._reply.pieces), headers={"content-type": "text/event-stream"}
+        )
 
     async def _post(self, body: dict[str, Any]) -> httpx.Response:
         async with (
@@ -93,29 +100,81 @@ class ProxySystem:
         ):
             return await client.post("/v1/chat/completions", json=body)
 
+    def exchange(self, conversation: Conversation, reply: Reply | None = None) -> Exchange:
+        """One request with `conversation`'s turns; the upstream answers `reply`, streamed when it has
+        pieces. `issued` is only worked out when a `reply` is given (empty otherwise). Runs its own event
+        loop: call it from synchronous code, not from inside a running loop."""
+        where = f"conversation {conversation.id}"
+        self._reply = reply or _DEFAULT_REPLY
+        stream = self._reply.pieces is not None
+        body: dict[str, Any] = {
+            "model": "bench",
+            "messages": [{"role": t.role, "content": t.text} for t in conversation.turns],
+        }
+        if stream:
+            body["stream"] = True
+        self._captured.clear()
+        try:
+            response = anyio.run(self._post, body)
+        finally:
+            self._reply = _DEFAULT_REPLY
+        if response.status_code != 200:
+            # Status and Nona's error code only: the message could, in another version, quote the request.
+            try:
+                code = response.json()["error"]["code"]
+            except (ValueError, KeyError, TypeError):
+                code = None
+            raise BenchError(f"the proxy answered {where} with {response.status_code} {code}")
+        if len(self._captured) != 1:
+            raise BenchError(f"{where}: {len(self._captured)} upstream requests")
+        messages = self._captured[0].get("messages")
+        if not isinstance(messages, list):
+            raise BenchError(f"{where}: the upstream got no messages list")
+        received = self._received(response, stream, where)
+        issued = frozenset[tuple[EntityType, int]]() if reply is None else self._issued(conversation)
+        return Exchange(messages, received, issued)  # pyright: ignore[reportUnknownArgumentType]
+
+    def _issued(self, conversation: Conversation) -> frozenset[tuple[EntityType, int]]:
+        """The placeholders of the request's own mapping, from the same `Nona` (its detection cache answers
+        for the texts the proxy just read): the restorer's, not a scan of the payload, which would miss
+        `aPHONE_1` and take a `PERSON_3` the user typed."""
+        mapping = self._nona.anonymize_messages([t.text for t in conversation.turns]).mapping
+        found: set[tuple[EntityType, int]] = set()
+        for placeholder in mapping.placeholders:
+            kind, _, number = placeholder.rpartition("_")
+            found.add((EntityType(kind), int(number)))
+        return frozenset(found)
+
+    @staticmethod
+    def _received(response: httpx.Response, stream: bool, where: str) -> str:
+        """The text the client got: the assembled stream, or the JSON answer's content. Errors name `where`
+        and the problem, never the body."""
+        mime = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
+        if stream:
+            if mime != "text/event-stream":
+                raise BenchError(f"{where}: the proxy's answer to a stream is not an event stream")
+            try:
+                return assembled_content(response.content)
+            except ValueError as exc:
+                raise BenchError(f"{where}: {exc}") from None
+        try:
+            content = response.json()["choices"][0]["message"]["content"]
+        except (ValueError, KeyError, IndexError, TypeError):
+            content = None
+        if not isinstance(content, str):
+            raise BenchError(f"{where}: the proxy's answer has no message content")
+        return content
+
     def payloads(self, conversation: Conversation) -> Sequence[str]:
         """Runs its own event loop: call it from synchronous code, not from inside a running loop."""
         turns = conversation.turns
         where = f"conversation {conversation.id}"
-        self._captured.clear()
-        reply = anyio.run(
-            self._post, {"model": "bench", "messages": [{"role": t.role, "content": t.text} for t in turns]}
-        )
-        if reply.status_code != 200:
-            # Status and Nona's error code only: the message could, in another version, quote the request.
-            try:
-                code = reply.json()["error"]["code"]
-            except (ValueError, KeyError, TypeError):
-                code = None
-            raise BenchError(f"the proxy answered {where} with {reply.status_code} {code}")
-        if len(self._captured) != 1:
-            raise BenchError(f"{where}: {len(self._captured)} upstream requests")
-        messages = self._captured[0].get("messages")
-        if not isinstance(messages, list) or len(messages) != len(turns):
+        messages = self.exchange(conversation).messages
+        if len(messages) != len(turns):
             raise BenchError(f"{where}: the upstream got another number of messages")
         sent: list[str] = []
         for turn, message in zip(turns, messages, strict=True):
-            if not isinstance(message, dict) or message.get("role") != turn.role:
+            if not isinstance(message, dict) or message.get("role") != turn.role:  # pyright: ignore[reportUnnecessaryIsInstance]
                 raise BenchError(f"{where}: the upstream got the messages out of order")
             content = message.get("content")
             if not isinstance(content, str):

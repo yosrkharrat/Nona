@@ -12,16 +12,20 @@ from __future__ import annotations
 import dataclasses
 import json
 import platform
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from nona import __version__
 from nona.bench.dataset import Conversation, dataset_hash, load_jsonl
 from nona.bench.metrics import DIRECT_IDENTIFIERS, Linking, Outcome, Rate, Report, evaluate
+from nona.bench.restoration import Exchanger, Restoration, restore_pass
 from nona.bench.systems import System
 from nona.core import EntityType
+
+if TYPE_CHECKING:
+    from nona.bench.answers import Answer
 
 # The repository root, when running from a checkout: dataset paths in the summary are written relative to it,
 # so the summary doesn't depend on the directory `nona bench` was run from.
@@ -42,6 +46,7 @@ class Run:
     dataset: Path
     conversations: Sequence[Conversation]
     report: Report
+    restoration: Restoration | None = None  # `None` for a system that isn't on the wire
 
     @property
     def dataset_sha256(self) -> str:
@@ -62,7 +67,9 @@ def causal_payloads(system: System, conversation: Conversation) -> list[str]:
     return [request[k] for k, request in enumerate(requests(system, conversation))]
 
 
-def run(system: System, split: str, dataset: Path) -> Run:
+def run(system: System, split: str, dataset: Path, answers: Mapping[str, Answer] | None = None) -> Run:
+    """Scores what the upstream receives; then, for a system on the wire, replays the recorded `answers`
+    (#132)."""
     conversations = load_jsonl(dataset)
     results = []
     for c in conversations:
@@ -70,7 +77,10 @@ def run(system: System, split: str, dataset: Path) -> Run:
         last = sent[-1] if sent else []
         copies = [[request[i] for request in sent[i:]] for i in range(len(c.turns))]
         results.append(evaluate(c, last, copies))
-    return Run(system.name, split, dataset, conversations, Report.from_results(results))
+    restoration = (
+        restore_pass(system, conversations, answers or {}) if isinstance(system, Exchanger) else None
+    )
+    return Run(system.name, split, dataset, conversations, Report.from_results(results), restoration)
 
 
 def _display_path(path: Path) -> str:
@@ -93,6 +103,27 @@ def _linking_json(linking: Linking) -> dict[str, Any]:
         "wrong_merge": _rate_json(linking.wrong_merge),
         "wrong_split": _rate_json(linking.wrong_split),
         "ambiguity": _rate_json(linking.ambiguity),
+    }
+
+
+def _restoration_json(restoration: Restoration | None) -> dict[str, Any] | None:
+    if restoration is None:
+        return None
+    return {
+        "failure_rate": _rate_json(restoration.failures),
+        "misses": {
+            "restorable_spelling": restoration.restorable_spelling,
+            "other_spelling": restoration.other_spelling,
+        },
+        "unknown_placeholders": restoration.unknown,
+        "stream_mismatches": list(restoration.mismatches),
+        "coverage": {
+            "used": restoration.used,
+            "recorded": restoration.recorded,
+            "conversations": restoration.conversations,
+            "stale": list(restoration.stale),
+        },
+        "answers_by": list(restoration.authors),
     }
 
 
@@ -133,6 +164,7 @@ def summary(r: Run) -> dict[str, Any]:
             "all": _linking_json(report.linking()),
             "PERSON": _linking_json(report.linking((EntityType.PERSON,))),
         },
+        "restoration": _restoration_json(r.restoration),
         "leak_rate_by_language_and_type": by_language,
     }
 
@@ -140,6 +172,38 @@ def summary(r: Run) -> dict[str, Any]:
 def _cell(rate: Rate) -> str:
     value = rate.value
     return "" if value is None else f"{100 * value:.0f}% /{rate.total}"
+
+
+def mismatch_line(restoration: Restoration) -> str:
+    ids = restoration.mismatches
+    return f"STREAM MISMATCH in {len(ids)} conversations: {', '.join(ids)}"
+
+
+def _restoration_lines(restoration: Restoration | None) -> list[str]:
+    if restoration is None:
+        return ["Restoration failure rate        n/a"]
+    failures = restoration.failures
+    if failures.total:
+        rate = str(failures)
+    else:
+        if restoration.used:
+            rate = "— (no placeholders written)"
+        else:
+            rate = "— (no current answers)" if restoration.recorded else "— (no answers)"
+    used = f"{restoration.used}/{restoration.recorded} of {restoration.conversations}"
+    if restoration.authors:
+        used += f", by {', '.join(restoration.authors)}"
+    lines = [
+        f"Restoration failure rate        {rate}",
+        f"  restorable spelling / other   {restoration.restorable_spelling} / {restoration.other_spelling}",
+        f"Unknown placeholders            {restoration.unknown}",
+        f"Answers used                    {used}",
+    ]
+    if restoration.stale:
+        lines.append(f"Stale answers: {', '.join(restoration.stale)}")
+    if restoration.mismatches:
+        lines.append(mismatch_line(restoration))
+    return lines
 
 
 def format_table(r: Run) -> str:
@@ -182,6 +246,7 @@ def format_table(r: Run) -> str:
         f"Leak rate, LOCATION and ORG     {report.location_organization}",
         f"Over-masking, non-PII tokens    {report.masked_tokens}",
         f"Over-masking, distractors       {report.masked_distractors}",
+        *_restoration_lines(r.restoration),
         "",
         "Linking (all roles, ambiguous and partly leaking mentions skipped)   all types / PERSON",
     ]
@@ -229,4 +294,4 @@ def write_outputs(r: Run, out_dir: Path) -> Path:
     return summary_path
 
 
-__all__ = ["Outcome", "Run", "format_table", "run", "summary", "write_outputs"]
+__all__ = ["Outcome", "Run", "format_table", "mismatch_line", "run", "summary", "write_outputs"]
