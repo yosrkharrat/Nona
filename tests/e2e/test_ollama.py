@@ -15,13 +15,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
+import openai
 import pytest
 from openai import OpenAI
 
 from nona.config import build, load_config
 from nona.core.pseudonymize import restore
 
-UPSTREAM = os.environ.get("NONA_E2E_UPSTREAM", "")
+UPSTREAM = os.environ.get("NONA_E2E_UPSTREAM", "").rstrip("/")
 MODEL = os.environ.get("NONA_E2E_MODEL", "")
 
 pytestmark = [
@@ -118,6 +119,11 @@ def _upstream_ready() -> None:
     try:
         listing = httpx.get(f"{UPSTREAM}/models", timeout=5, trust_env=False)
         listing.raise_for_status()
+    except httpx.HTTPStatusError as e:
+        pytest.fail(
+            f"reachable, but {UPSTREAM}/models answered {e.response.status_code}: "
+            "does NONA_E2E_UPSTREAM end in /v1?"
+        )
     except httpx.HTTPError as e:
         pytest.fail(f"Ollama not reachable at {UPSTREAM}: start it with `OLLAMA_HOST=… ollama serve` ({e})")
     names = {m.get("id") for m in listing.json().get("data", [])}
@@ -175,19 +181,16 @@ def test_stream_and_json_restore_like_the_library(nona_server: Server) -> None:
 
     raw = ask()
     # Observed on 2026-12-05 (qwen2.5:0.5b on Ollama 0.40.17): the same request twice at temperature 0 with a
-    # seed gives the same answer, so the strict comparison below holds. If this ever fails, the model is not
-    # deterministic here and the restored text can only be checked loosely.
-    assert ask() == raw, "Ollama is not deterministic at temperature 0 here; see the comment above"
+    # seed gives the same answer, so the strict comparison below holds.
+    assert ask() == raw, (
+        "Ollama gave two different answers at temperature 0 with a fixed seed: rerun; "
+        "if it persists, the strict check cannot hold on this machine "
+        "(see the plan's fallback in Global Constraints)"
+    )
     expected = restore(raw, mapping)
     assert expected != raw, "the model's answer holds no placeholder, nothing to restore"
 
     # 4. the same request through Nona, as a client would send it
-    client = OpenAI(
-        base_url=nona_server.base_url,
-        api_key="unused",
-        max_retries=0,
-        http_client=httpx.Client(trust_env=False),  # pyright: ignore[reportArgumentType]
-    )
     params = {
         "model": MODEL,
         "messages": request["messages"],
@@ -195,15 +198,21 @@ def test_stream_and_json_restore_like_the_library(nona_server: Server) -> None:
         "seed": SEED,
         "max_tokens": 120,
     }
-    answer = client.chat.completions.create(**params, stream=False)  # type: ignore[call-overload]
-    json_text = answer.choices[0].message.content
     parts: list[str] = []
     last = None  # the last chunk that has choices
-    with client.chat.completions.create(**params, stream=True) as stream:  # type: ignore[call-overload]
-        for chunk in stream:
-            if chunk.choices:
-                parts.append(chunk.choices[0].delta.content or "")
-                last = chunk.choices[0]
+    with OpenAI(
+        base_url=nona_server.base_url,
+        api_key="unused",
+        max_retries=0,
+        http_client=openai.DefaultHttpxClient(trust_env=False),
+    ) as client:
+        answer = client.chat.completions.create(**params, stream=False)  # type: ignore[call-overload]
+        json_text = answer.choices[0].message.content
+        with client.chat.completions.create(**params, stream=True) as stream:  # type: ignore[call-overload]
+            for chunk in stream:
+                if chunk.choices:
+                    parts.append(chunk.choices[0].delta.content or "")
+                    last = chunk.choices[0]
     stream_text = "".join(parts)
 
     # 5. strict check
@@ -217,8 +226,15 @@ def test_stream_and_json_restore_like_the_library(nona_server: Server) -> None:
 
 def test_logs_hold_no_personal_value(nona_server: Server) -> None:
     """FR-19. Runs after the main test (file order), so the log holds its requests."""
-    log = nona_server.log.read_text(errors="replace")
-    assert "/v1/chat/completions" in log, "no request line in the log: the check would be vacuous"
+    # The log is written by a background thread, and the stream's line only when the server ends the stream.
+    deadline = time.monotonic() + 5
+    while True:
+        log = nona_server.log.read_text(errors="replace")
+        lines = [ln for ln in log.splitlines() if "/v1/chat/completions" in ln]
+        if len(lines) >= 3 or time.monotonic() > deadline:
+            break
+        time.sleep(0.2)
+    assert len(lines) >= 3, f"expected 3 request lines (dry run, JSON, stream) in the log, found {len(lines)}"
     assert not [v for v in VALUES if v in log]
 
 
