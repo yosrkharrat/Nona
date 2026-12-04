@@ -378,3 +378,45 @@ def test_repr_shows_no_text() -> None:
     sent = rewriter.event(data(json.dumps(chunk({"content": "PERSON_1 ok"}))))
     assert repr(rewriter) == "<ChunkRewriter>"
     assert "Ahmed" not in repr(sent)
+
+
+def test_lone_surrogate_streams_escaped() -> None:
+    # llama.cpp or vLLM cutting an emoji between two chunks: `"\ud83d"` is valid JSON, not valid UTF-8
+    upstream = [chunk({"role": "assistant", "content": "PERSON_1 \ud83d"}), chunk({}, "stop")]
+    body = b"".join(f"data: {json.dumps(c)}\n\n".encode() for c in upstream) + b"data: [DONE]\n\n"
+    out, _ = run(body)
+    assert assemble(out)["choices"] == restored(assemble(body))["choices"]
+    assert assemble(out)["choices"][0]["message"]["content"] == "Ahmed Ben Salem \ud83d"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"choices": [{"delta": {"content": "PERSON_1"}}], "x": ' + "[" * 100_000 + "]" * 100_000 + "}",
+        '{"choices": [{"delta": {"content": "PERSON_1"}}], "x": NaN}',
+        '{"choices": [{"delta": {"content": "PERSON_1"}}], "x": 1e999}',
+    ],
+    ids=["too_deep", "nan", "too_large"],
+)
+def test_json_the_non_streaming_path_wont_parse_is_restored_as_text(text: str) -> None:
+    rewriter = ChunkRewriter(MAPPING)
+    sent = rewriter.event(data(text))
+    assert events(sent.data) == [text.replace("PERSON_1", "Ahmed Ben Salem")]
+    assert (sent.text_in, sent.text_out) == (False, False)
+    assert rewriter.end().data == b""
+
+
+def test_message_in_a_chunk_restores_its_call_arguments_as_json() -> None:
+    mapping = Mapping({"PERSON_1": 'O"Brien'})
+    call = {"id": "call_1", "type": "function", "function": {"name": "f", "arguments": '{"name":"PERSON_1"}'}}
+    message = {"role": "assistant", "content": "PERSON_1", "tool_calls": [call]}
+    final: dict[str, Any] = HEAD | {
+        "choices": [{"index": 0, "delta": {}, "message": message, "finish_reason": "tool_calls"}]
+    }
+    rewriter = ChunkRewriter(mapping)
+    sent = json.loads(events(rewriter.event(data(json.dumps(final))).data)[0])
+    expected: dict[str, Any] = restore_response(final, lambda t: restore_counted(t, mapping).text)
+    assert sent["choices"][0]["message"] == expected["choices"][0]["message"]
+    arguments = sent["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]
+    assert json.loads(arguments) == {"name": 'O"Brien'}
+    assert sent["choices"][0]["message"]["content"] == 'O"Brien'

@@ -16,12 +16,20 @@ from __future__ import annotations
 import itertools
 import json
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TypeAlias
 
 from nona.core.pseudonymize import Mapping, StreamRestorer, restore_counted
 from nona.core.types import EntityType
-from nona.core.walker import JSON, restore_function_call, restore_strings, restore_tool_call
+from nona.core.walker import (
+    JSON,
+    restore_function_call,
+    restore_response,
+    restore_strings,
+    restore_tool_call,
+)
+from nona.proxy import strict_json
 from nona.proxy.sse import Event, encode
 
 _CALL_FIELDS = {"function": "arguments", "custom": "input"}
@@ -141,6 +149,23 @@ def _dumps(value: JSON) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
+def _restore_message(message: JSON, restore: Callable[[str], str]) -> JSON:
+    """A choice's `message` restored as `restore_response` restores it: call arguments as JSON, the rest as
+    text."""
+    choices = restore_response({"choices": [{"message": message}]}, restore)["choices"]
+    choice = choices[0] if isinstance(choices, list) else None
+    return choice.get("message") if isinstance(choice, dict) else message
+
+
+def _encoded(event: Event, value: JSON) -> bytes:
+    """`event` with `value` as its data. A lone surrogate (`"\\ud83d"`: an emoji cut between two chunks) is
+    valid JSON but not UTF-8: the same value then goes out escaped, never restored a second time."""
+    try:
+        return encode(event.with_data(_dumps(value)))
+    except UnicodeEncodeError:
+        return encode(event.with_data(json.dumps(value, separators=(",", ":"))))
+
+
 class ChunkRewriter:
     """Restores one stream: feed it each upstream event in order with `event`, then call `end` once the
     upstream is done. Its `repr` shows nothing: it holds the model's text and the mapping."""
@@ -175,14 +200,14 @@ class ChunkRewriter:
             flushed = self.end()
             return Rewritten(flushed.data + encode(event), text_in=False, text_out=flushed.text_out)
         try:
-            body: JSON = json.loads(data)
-        except ValueError:
+            body: JSON = strict_json.loads(data)
+        except (ValueError, RecursionError):  # not JSON, or JSON the non-streaming path takes as text too
             return Rewritten(encode(event.with_data(self._restore(data))), text_in=False, text_out=False)
         if isinstance(body, dict) and isinstance(body.get("choices"), list):
             out, text_in, text_out = self._chunk(body)
         else:  # an error event, or JSON of another shape: restored as the non-streaming path restores errors
             out, text_in, text_out = restore_strings(body, self._restore), False, False
-        return Rewritten(encode(event.with_data(_dumps(out))), text_in=text_in, text_out=text_out)
+        return Rewritten(_encoded(event, out), text_in=text_in, text_out=text_out)
 
     def end(self) -> Rewritten:
         """What is still held, as one event shaped like the last chunk (`data` is `b""` when nothing is). The
@@ -193,7 +218,10 @@ class ChunkRewriter:
         for k in dict.fromkeys(held):  # each choice once, in order
             delta: dict[str, JSON] = {}
             for key in [key for key in self._restorers if key[0] == k]:
-                if _placeable(delta, key[1]):  # always, unless one path is a prefix of another
+                # Always, unless one path is a prefix of another (`content` streamed as a string, then as
+                # indexed parts). The text of the one left out is dropped below: the SDK can't assemble that
+                # shape either, and the path it discards is that one, so nothing goes where it wouldn't.
+                if _placeable(delta, key[1]):
                     _place(delta, key[1], self._retire(key))
             fragments = [fragment for _, fragment in self._flush_calls(k)]
             if fragments:
@@ -213,7 +241,7 @@ class ChunkRewriter:
         if not choices:
             return Rewritten(b"", text_in=False, text_out=False)
         flush = {**(last or {}), "choices": choices}
-        return Rewritten(encode(Event(()).with_data(_dumps(flush))), text_in=False, text_out=text_out)
+        return Rewritten(_encoded(Event(()), flush), text_in=False, text_out=text_out)
 
     def _restore(self, text: str) -> str:
         restored = restore_counted(text, self._mapping)
@@ -251,6 +279,8 @@ class ChunkRewriter:
                 out[key] = self._delta(k, value)
             elif key in _PASSED:
                 out[key] = value
+            elif key == "message":  # a whole message, as some upstreams end with: arguments as JSON
+                out[key] = _restore_message(value, self._restore)
             else:
                 out[key] = restore_strings(value, self._restore)
         if choice.get("finish_reason") is not None:

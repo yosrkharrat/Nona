@@ -5,13 +5,13 @@ request's frames and is dropped with them (ADR-0002)."""
 from __future__ import annotations
 
 import json
-import math
 import re
 import threading
 import time
 from collections import Counter
 from collections.abc import AsyncGenerator, Callable, Sequence
 from collections.abc import Mapping as AbcMapping
+from contextlib import suppress
 from typing import ParamSpec, TypeVar, cast
 
 import anyio
@@ -28,6 +28,7 @@ from nona.core.pipeline import DetectorError, Nona
 from nona.core.pseudonymize import AnonymizedConversation, restore_counted
 from nona.core.types import EntityType
 from nona.core.walker import JSON, replace_request_texts, request_texts, restore_response, restore_strings
+from nona.proxy import strict_json
 from nona.proxy.errors import ErrorCode, ErrorType, NonaError, error_body
 from nona.proxy.schema import ChatCompletionRequest
 from nona.proxy.settings import ProxySettings
@@ -67,23 +68,6 @@ def entity_counts(conversation: AnonymizedConversation, originals: Sequence[str]
     return dict(sorted(Counter(kind for kind, _ in seen).items()))
 
 
-def _not_json(_literal: str) -> JSON:
-    raise ValueError
-
-
-def _finite(literal: str) -> float:
-    value = float(literal)
-    if not math.isfinite(value):  # `1e999`: Python reads it as inf, which isn't JSON
-        raise ValueError
-    return value
-
-
-def _loads(raw: bytes) -> JSON:
-    """Strict JSON: no NaN, no Infinity, no number too large for a float."""
-    loaded: JSON = json.loads(raw, parse_constant=_not_json, parse_float=_finite)
-    return loaded
-
-
 _TOO_LARGE: tuple[int, ErrorCode, str, ErrorType] = (
     413,
     "nona_body_too_large",
@@ -111,7 +95,7 @@ async def json_object(request: Request, max_bytes: int) -> dict[str, JSON]:
     """The body as a JSON object that can be sent as UTF-8, else 400 (413 past `max_bytes`)."""
     raw = await _read(request, max_bytes)
     try:
-        body = _loads(raw)  # NaN, Infinity, 1e999: not JSON, can't be forwarded
+        body = strict_json.loads(raw)  # NaN, Infinity, 1e999: not JSON, can't be forwarded
     except (ValueError, RecursionError):
         body = None
     if not isinstance(body, dict):
@@ -278,12 +262,11 @@ class _StreamedAnswer:
                 except (httpx.RequestError, httpx.StreamError):
                     failed = ("nona_upstream_unavailable", UNAVAILABLE_MESSAGE)
                     break
-                arrived = time.perf_counter()
                 for event in self._timed(decoder.feed, raw):
-                    yield self._sent(self._timed(self._rewriter.event, event), arrived)
-            if failed is None:  # an event cut off by a failure is dropped, not guessed at
+                    yield self._rewrite(event)
+            if failed is None:  # what the end completes (a last `\r`); an event cut off is dropped either way
                 for event in self._timed(decoder.end):
-                    yield self._sent(self._timed(self._rewriter.event, event), time.perf_counter())
+                    yield self._rewrite(event)
             # What is held is at most a placeholder and what its boundary needs: flushing writes nothing
             # unsafe.
             flushed = self._timed(self._rewriter.end)
@@ -297,10 +280,9 @@ class _StreamedAnswer:
             yield _error_event("nona_internal_error", "internal error in the proxy")
         finally:
             with anyio.CancelScope(shield=True):  # a stop too: it would stop any other `await` here
-                try:
+                with suppress(Exception):  # closing is best effort; its error would escape after the 200
                     await reads.aclose()
-                finally:
-                    await close_reply(self._reply)
+                await close_reply(self._reply)
             self.count()
 
     def _timed(self, work: Callable[_P, _T], *args: _P.args, **kwargs: _P.kwargs) -> _T:
@@ -312,10 +294,16 @@ class _StreamedAnswer:
             self._restore_s += seconds
             self._record.observer.add(ProxyStage.RESTORE, seconds)
 
-    def _sent(self, out: Rewritten, arrived: float) -> bytes:
+    def _rewrite(self, event: Event) -> bytes:
+        """`event` restored. The TTFT starts when its processing does, not when its read arrived: the events
+        before it in that read may have waited for the client."""
+        started = time.perf_counter()
+        return self._sent(self._timed(self._rewriter.event, event), started)
+
+    def _sent(self, out: Rewritten, started: float) -> bytes:
         """`out.data`, timing the first text to go out from the first to come in (TTFT)."""
         if out.text_in and self._text_in is None:
-            self._text_in = arrived
+            self._text_in = started
         if out.text_out and not self._text_out and self._text_in is not None:
             self._text_out = True
             self._metrics.ttft_overhead.observe(time.perf_counter() - self._text_in)
@@ -422,25 +410,31 @@ def _relay(
     started: float,
     upstream_s: float,
 ) -> Response:
-    """A whole upstream answer, restored: JSON string by string, other text as text, binary as is."""
-    unknown: Counter[EntityType] = Counter()
+    """A whole upstream answer, restored: JSON string by string, other text as text, binary as is. Unknown
+    placeholders are counted for the way that wins only: the text way restores what the JSON way had."""
 
-    def restore(text: str) -> str:
-        restored = restore_counted(text, conversation.mapping)
-        unknown.update(restored.unknown)
-        return restored.text
+    def counting(into: Counter[EntityType]) -> Callable[[str], str]:
+        def restore(text: str) -> str:
+            restored = restore_counted(text, conversation.mapping)
+            into.update(restored.unknown)
+            return restored.text
+
+        return restore
 
     content_type = reply.headers.get("content-type")
     mime = _mime(reply.headers)
+    unknown: Counter[EntityType] = Counter()
     with record.observer.stage(ProxyStage.RESTORE):
         try:  # strict JSON only; NaN, 1e999 or nesting deeper than Python's stack go down the text path
             if not _is_json(mime):
                 raise ValueError
-            restored = _restore_json(_loads(reply.content), reply.is_success, restore)
+            restored = _restore_json(strict_json.loads(reply.content), reply.is_success, counting(unknown))
             content, media_type = json.dumps(restored, ensure_ascii=False).encode(), "application/json"
-        except (ValueError, RecursionError):
+        except (ValueError, RecursionError):  # a lone surrogate (`\ud83d`) can't be encoded: a ValueError
+            unknown = Counter()
             if reply.content and _textual(mime):  # restored as text, re-encoded and labelled UTF-8
-                content, media_type = restore(reply.text).encode(), f"{mime or 'text/plain'}; charset=utf-8"
+                text = counting(unknown)(reply.text)
+                content, media_type = text.encode(), f"{mime or 'text/plain'}; charset=utf-8"
             else:  # empty or binary: relayed byte for byte
                 content, media_type = reply.content, content_type
     for kind, n in unknown.items():

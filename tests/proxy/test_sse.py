@@ -49,10 +49,15 @@ def test_leading_bom_dropped_and_invalid_utf8_replaced() -> None:
     assert EventDecoder().feed(b"\xef\xbb\xbfdata: a\xff\n\n")[0].data == "a�"
 
 
-def test_last_event_without_blank_line_comes_at_end() -> None:
-    decoder = EventDecoder()
-    assert decoder.feed(b"data: tail") == []
-    assert [e.data for e in decoder.end()] == ["tail"]
+def test_last_event_without_blank_line_is_dropped_at_end() -> None:
+    # WHATWG: an event the stream ends before its blank line is discarded (a cut-off `data: {"choices…`)
+    for tail in (b"data: tail", b"data: tail\n", b'data: {"choices":[{"delta":{"content":"Hel'):
+        decoder = EventDecoder()
+        assert decoder.feed(tail) == []
+        assert decoder.end() == []
+    decoder = EventDecoder()  # a final `\r` is a line end, known only at the end: that event is complete
+    assert decoder.feed(b"data: a\n\r") == []
+    assert [e.data for e in decoder.end()] == ["a"]
 
 
 def test_with_data_and_encode() -> None:

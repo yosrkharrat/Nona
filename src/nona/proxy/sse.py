@@ -1,8 +1,9 @@
 """Server-sent events: bytes in any split become events, events become bytes.
 
 Line rules follow the WHATWG spec: lines end in `\\r\\n`, `\\n` or `\\r`, a blank line ends an
-event, a leading U+FEFF is dropped, invalid UTF-8 is replaced. The decoder keeps each event's lines as
-received, so a caller can rewrite the `data` and pass every other line through untouched.
+event, an event the stream ends before its blank line is dropped, a leading U+FEFF is dropped, invalid UTF-8
+is replaced. The decoder keeps each event's lines as received, so a caller can rewrite the `data` and pass
+every other line through untouched.
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ def encode(event: Event) -> bytes:
 
 
 class EventDecoder:
-    """Incremental decoder: `feed` returns the events a chunk completes, `end` the one left over."""
+    """Incremental decoder: `feed` returns the events a chunk completes, `end` those the end completes."""
 
     def __init__(self) -> None:
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -64,13 +65,12 @@ class EventDecoder:
         return self._drain(final=False)
 
     def end(self) -> list[Event]:
+        """The events the end of the stream completes (a last `\\r` is a line end). An event still missing its
+        blank line is dropped, as WHATWG says: a cut-off `data: {"choices…` would otherwise go on as a whole
+        event, which a client's JSON parser chokes on."""
         self._pending.append(self._decoder.decode(b"", final=True))
         events = self._drain(final=True)
-        if rest := "".join(self._pending):  # a last line with no line ending
-            self._lines.append(rest)
-            self._pending = []
-        if self._lines:
-            events.append(self._take())
+        self._pending, self._lines = [], []
         return events
 
     def _drain(self, *, final: bool) -> list[Event]:

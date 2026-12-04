@@ -142,6 +142,20 @@ def test_non_streaming_counts_unknown_placeholders(upstream: respx.MockRouter) -
     assert counted == {"PERSON": 1.0, "EMAIL": 1.0, "PHONE": None}
 
 
+def test_unknown_placeholders_counted_once_when_json_falls_back_to_text(upstream: respx.MockRouter) -> None:
+    # `\ud83d` parses but can't be sent as UTF-8: the answer goes down the text path; PERSON_9 counts once
+    answer = json.dumps(completion("PERSON_9 \ud83d")).encode()
+    upstream.post("/chat/completions").respond(
+        200, content=answer, headers={"content-type": "application/json"}
+    )
+    with client() as c:
+        response = c.post("/v1/chat/completions", json=ask(c, TEXT))
+        registry = c.app.state.telemetry.metrics.registry  # type: ignore[attr-defined]
+        counted = registry.get_sample_value("nona_restore_unknown_total", {"type": "PERSON"})
+    assert response.status_code == 200
+    assert counted == 1.0
+
+
 @pytest.mark.parametrize("raw", [b"not json", b"[1]", b""])
 def test_body_not_an_object(upstream: respx.MockRouter, raw: bytes) -> None:
     route = upstream.post("/chat/completions").respond(200, json=completion("ok"))

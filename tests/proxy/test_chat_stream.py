@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import time
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
@@ -45,10 +46,18 @@ def upstream() -> Iterator[respx.MockRouter]:
 
 class Chunks(httpx.AsyncByteStream):
     """An upstream body sent in `parts`, then raising `then` or hanging for ever if asked. Notes whether its
-    iteration ended (`finished`) and whether the response was closed (`closed`)."""
+    iteration ended (`finished`) and whether the response was closed (`closed`); closing raises
+    `close_raises` if given (a connection reset while closing, which httpx doesn't map)."""
 
-    def __init__(self, parts: list[bytes], *, then: Exception | None = None, hang: bool = False) -> None:
-        self.parts, self.then, self.hang = parts, then, hang
+    def __init__(
+        self,
+        parts: list[bytes],
+        *,
+        then: Exception | None = None,
+        hang: bool = False,
+        close_raises: Exception | None = None,
+    ) -> None:
+        self.parts, self.then, self.hang, self.close_raises = parts, then, hang, close_raises
         self.finished = self.closed = False
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
@@ -65,6 +74,8 @@ class Chunks(httpx.AsyncByteStream):
 
     async def aclose(self) -> None:
         self.closed = True
+        if self.close_raises is not None:
+            raise self.close_raises
 
 
 def streamed(parts: list[bytes], **kwargs: Any) -> tuple[httpx.Response, Chunks]:
@@ -377,3 +388,97 @@ def test_request_stopped_while_a_write_is_stuck_closes_the_upstream(upstream: re
     assert closed_on_return == [True]
     (line,) = o.lines()
     assert line["outcome"] == "cancelled"  # the request ended first: no `overhead_ms` (see `_StreamedAnswer`)
+
+
+def test_lone_surrogate_streams_through(upstream: respx.MockRouter) -> None:
+    upstream_chunks = chunks(completion("PERSON_1 \ud83d"), [9])
+    body = b"".join(f"data: {json.dumps(c)}\n\n".encode() for c in upstream_chunks) + b"data: [DONE]\n\n"
+    upstream.post("/chat/completions").mock(return_value=streamed(split(body, "per_byte"))[0])
+    o = Observed()
+    response = o.client.post("/v1/chat/completions", json=ask(o.client, TEXT, stream=True))
+    assert assemble(response.content)["choices"][0]["message"]["content"] == "Ahmed Ben Salem \ud83d"
+    assert response.content.endswith(b"data: [DONE]\n\n")
+    assert o.lines()[0]["outcome"] == "ok"
+
+
+def test_failed_close_after_a_whole_stream_changes_nothing(upstream: respx.MockRouter) -> None:
+    reply, body = streamed([sse(chunks(ANSWER, CUTS))], close_raises=OSError("reset by up.test"))
+    upstream.post("/chat/completions").mock(return_value=reply)
+    o = Observed()
+    response = o.client.post("/v1/chat/completions", json=ask(o.client, TEXT, stream=True))  # nothing raised
+    assert response.content.endswith(b"data: [DONE]\n\n")
+    assert b'"error"' not in response.content
+    assert body.closed
+    (line,) = o.lines()
+    assert line["outcome"] == "ok"
+    assert "up.test" not in json.dumps(line)
+
+
+def test_failed_close_after_a_bug_keeps_the_internal_error(
+    upstream: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def failing(self: ChunkRewriter, event: Any) -> Any:
+        raise KeyError("Ahmed")
+
+    monkeypatch.setattr(ChunkRewriter, "event", failing)
+    reply, _ = streamed([sse(chunks(ANSWER, CUTS))], close_raises=OSError("reset"))
+    upstream.post("/chat/completions").mock(return_value=reply)
+    o = Observed()
+    response = o.client.post("/v1/chat/completions", json=ask(o.client, TEXT, stream=True))  # nothing raised
+    assert json.loads(events(response.content)[-1])["error"]["code"] == "nona_internal_error"
+    (line,) = o.lines()
+    assert (line["outcome"], line["error_type"]) == ("internal_error", "KeyError")
+
+
+def test_failed_close_when_the_client_goes_away(upstream: respx.MockRouter) -> None:
+    first = sse(chunks(completion("Bonjour"), [])[:1], done=False)
+    reply, body = streamed([first], hang=True, close_raises=OSError("reset"))
+    upstream.post("/chat/completions").mock(return_value=reply)
+    o = Observed()
+    gone = client_gone_mid_stream(
+        o.client.app,  # type: ignore[arg-type]
+        "/v1/chat/completions",
+        method="POST",
+        body=json.dumps(ask(o.client, TEXT, stream=True)).encode(),
+        headers=[(b"content-type", b"application/json")],
+    )
+    assert gone.escaped is None
+    assert body.closed
+    assert o.lines()[0]["outcome"] == "cancelled"
+
+
+def test_failed_close_after_reading_an_error_answer_whole(upstream: respx.MockRouter) -> None:
+    failed = json.dumps({"error": {"message": "slow down, PERSON_1", "type": "rate_limit"}}).encode()
+    body = Chunks([failed], close_raises=OSError("reset"))
+    headers = {"content-type": "application/json"}
+    upstream.post("/chat/completions").mock(return_value=httpx.Response(429, headers=headers, stream=body))
+    o = Observed()
+    response = o.client.post("/v1/chat/completions", json=ask(o.client, TEXT, stream=True))
+    assert response.status_code == 429
+    assert response.json()["error"]["message"] == "slow down, Ahmed Ben Salem"
+    assert body.closed
+    assert o.lines()[0]["outcome"] == "upstream_error"
+
+
+def test_ttft_starts_when_the_text_event_is_processed(
+    upstream: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What comes before the first text event in the same read (here a slow role event; on the wire, the
+    client taking its time over the events before) isn't counted."""
+    original = ChunkRewriter.event
+
+    def slow_role(self: ChunkRewriter, event: Any) -> Any:
+        if event.data and '"role"' in event.data:
+            time.sleep(0.3)
+        return original(self, event)
+
+    monkeypatch.setattr(ChunkRewriter, "event", slow_role)
+    upstream_chunks = chunks(completion("Bonjour"), [])  # the role chunk, then the text, in one read
+    upstream.post("/chat/completions").mock(return_value=streamed([sse(upstream_chunks)])[0])
+    o = Observed()
+    o.client.post("/v1/chat/completions", json=ask(o.client, TEXT, stream=True))
+    registry = o.telemetry.metrics.registry
+    assert registry.get_sample_value("nona_stream_ttft_overhead_seconds_count") == 1.0
+    ttft = registry.get_sample_value("nona_stream_ttft_overhead_seconds_sum")
+    assert ttft is not None
+    assert ttft < 0.2

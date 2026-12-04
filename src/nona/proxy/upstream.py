@@ -3,7 +3,7 @@ failures turned into OpenAI-shaped errors (02 §1)."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import contextmanager, suppress
 
 import anyio
@@ -53,9 +53,13 @@ class Upstream:
     async def open_stream(
         self, path: str, body: dict[str, JSON], headers: Mapping[str, str]
     ) -> httpx.Response:
-        """The upstream's answer once its headers are in, its body not read yet. The caller must `aclose`
-        it."""
-        return await self._send("POST", path, headers, body, stream=True)
+        """The upstream's answer once its headers are in, its body not read yet. The caller must close it
+        (`close_reply`). Closing it never raises, even where httpx closes it itself (at the end of
+        `aiter_bytes` or `aread`)."""
+        response = await self._send("POST", path, headers, body, stream=True)
+        if isinstance(response.stream, httpx.AsyncByteStream):
+            response.stream = _QuietClose(response.stream)
+        return response
 
     @staticmethod
     async def read(response: httpx.Response) -> None:
@@ -83,11 +87,27 @@ class Upstream:
             return await self._client.send(request, stream=stream)
 
 
+class _QuietClose(httpx.AsyncByteStream):
+    """An answer's body whose closing is best effort. httpx doesn't map what closing a connection raises
+    (httpcore errors, a TLS reset as `OSError`, `anyio.BrokenResourceError`): it would end a stream whose body
+    was whole as a failure, or escape after the headers went out, its text naming the upstream."""
+
+    def __init__(self, stream: httpx.AsyncByteStream) -> None:
+        self._stream = stream
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        async for chunk in self._stream:
+            yield chunk
+
+    async def aclose(self) -> None:
+        with suppress(Exception):
+            await self._stream.aclose()
+
+
 async def close_reply(response: httpx.Response) -> None:
     """Closes an answer from `open_stream`, even under a cancellation (the client gone), which would stop any
-    other `await` before it starts. A connection that fails to close is dropped all the same: its error, which
-    can name the upstream, goes no further."""
-    with anyio.CancelScope(shield=True), suppress(httpx.TransportError):
+    other `await` before it starts. Best effort: a connection that fails to close is dropped all the same."""
+    with anyio.CancelScope(shield=True), suppress(Exception):
         await response.aclose()
 
 
