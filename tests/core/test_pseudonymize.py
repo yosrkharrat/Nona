@@ -74,6 +74,54 @@ def test_restore_leaves_unissued_or_glued_placeholders(answer: str) -> None:
     assert restore(answer, Mapping({"PERSON_1": "Sami"})) == answer
 
 
+PHONE = Mapping({"PHONE_1": "+216 22 123 456", "EMAIL_1": "a@example.tn"})
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Mon téléphone 1 est cassé.",
+        "TÉLÉPHONE_1",
+        "te\u0301le\u0301phone 1",  # decomposed: a mark between the letter and the type
+        "Ŀphone 1",
+        "àEMAIL_1",  # a one-word value: only the left boundary keeps it out
+        "\uff4demail 1",  # fullwidth Latin m
+        "télé\u00adphone 1",  # soft hyphen
+        "télé\u200dphone 1",  # zero-width joiner
+        "te\u0301\u0301\u0301phone 1",  # three marks, the cap
+        "e\u1dc4phone 1",  # a mark beyond U+036F
+        "\ufb01phone 1",  # ligature fi
+        "\u1d00phone 1",  # small capital A
+        "\u025bphone 1",  # open e (IPA)
+        "\u212bphone 1",  # Angstrom sign
+    ],
+)
+def test_restore_leaves_a_type_name_that_ends_a_latin_word(answer: str) -> None:
+    # #140: an accented letter on the left is the same word going on, like an ASCII one
+    assert restore(answer, PHONE) == answer
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ("بphone 1", "ب+216 22 123 456"),  # an Arabic proclitic on a Latin word: another script
+        ("لEMAIL_1", "لa@example.tn"),
+        ("\u0640PHONE_1", "\u0640+216 22 123 456"),
+        ("(phone 1)", "(+216 22 123 456)"),
+        ("_PHONE_1", "_+216 22 123 456"),
+        ("é PHONE_1", "é +216 22 123 456"),
+        ("ب\u064ephone 1", "ب\u064e+216 22 123 456"),  # a haraka on the Arabic letter
+    ],
+)
+def test_restore_writes_a_value_after_another_script_or_a_separator(answer: str, expected: str) -> None:
+    assert restore(answer, PHONE) == expected
+
+
+def test_more_invisible_characters_than_the_cap_settle_no_boundary() -> None:
+    # past `INVISIBLE_RUN_CAP` of them the left boundary is no longer looked for: no model writes this
+    assert restore("e" + "\u0301" * 4 + "phone 1", PHONE) == "e" + "\u0301" * 4 + "+216 22 123 456"
+
+
 def test_restore_handles_types_with_underscores() -> None:
     mapping = Mapping({"IP_ADDRESS_1": "192.0.2.1", "NATIONAL_ID_2": "08123456"})
     assert restore("IP_ADDRESS_1, ip address 1, NATIONAL ID 2", mapping) == "192.0.2.1, 192.0.2.1, 08123456"

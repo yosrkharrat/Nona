@@ -107,15 +107,24 @@ def test_the_type_is_read_as_the_restorer_reads_it() -> None:
     assert tally("LOCAT\u0130ON_1", issued).refers == 1
 
 
-@pytest.mark.parametrize("text", ["IPHONE_2", "22 123 456PHONE_3", "_phone 1", "(phone 2)"])
+# `TÉLÉPHONE_1` like `IPHONE_2`: written exactly as issued, glued, so counted (an upper bound)
+@pytest.mark.parametrize("text", ["IPHONE_2", "TÉLÉPHONE_1", "22 123 456PHONE_3", "_phone 1", "(phone 2)"])
 def test_upper_case_glued_and_unglued_any_case_still_count(text: str) -> None:
     assert tally(text, PHONES).refers == 1
 
 
-@pytest.mark.parametrize("text", ["سميرPerson_1", "لPerson_1", "éPerson_1"])
+@pytest.mark.parametrize("text", ["سميرPerson_1", "لPerson_1"])
 def test_any_case_counts_after_a_letter_the_restorer_allows(text: str) -> None:
-    # the restorer only refuses an ASCII letter or digit on the left (`LOOSE_LEFT`): as wide as it
+    # the restorer refuses a Latin letter or a digit on the left (`PLACEHOLDER_LEFT`): as wide as it
     assert tally(text, ISSUED).refers == 1
+
+
+@pytest.mark.parametrize(
+    "text", ["Mon téléphone 1", "éPerson_1", "te\u0301le\u0301phone 1", "\u025bphone 1", "\u0259Person_1"]
+)
+def test_a_type_name_that_ends_a_latin_word_is_not_a_reference(text: str) -> None:
+    # #140: no longer restored into the word, and not counted as a restored reference either
+    assert tally(text, ISSUED | PHONES).refers == 0
 
 
 def test_fullwidth_digits_are_a_restorable_spelling() -> None:

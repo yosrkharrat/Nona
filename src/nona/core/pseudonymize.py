@@ -29,8 +29,8 @@ from types import MappingProxyType
 from nona.core.boundaries import (
     ANY_PLACEHOLDER,
     GLUED_PLACEHOLDER,
-    LOOSE_LEFT,
     NAME_TYPES,
+    PLACEHOLDER_LEFT,
     PROCLITICS,
     composes_after,
     loose_at,
@@ -404,7 +404,7 @@ class StreamRestorer:
         self._decider = _Decider(mapping) if len(mapping) else None
         self._prefix = (
             re.compile(
-                LOOSE_LEFT
+                PLACEHOLDER_LEFT  # the same left boundary as `placeholder_regex`
                 + "(?:"
                 + "|".join(_prefix_pattern(t) for t in sorted(self._decider.types))
                 + r")\Z",

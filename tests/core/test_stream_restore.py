@@ -133,6 +133,7 @@ _PIECES = [
     *("a", "Z", "7", "س", "ة", "٢", "_", " ", "*", "'s", ".", "\n"),
     *("\u0640", "\u064b", "\u064e", "\u0652", "\u0301", "\u200d", "\u200c"),
     *("و", "ف", "ب", "ل", "ك"),
+    *("é", "É", "télé", "e\u0301", "\u013f", "\uff4d"),  # Latin letters beyond ASCII, #140
     *("\u0130", "\u0131", "\u017f", "\u212a"),  # taken for ASCII letters by re.IGNORECASE
     # letters that normalize to nothing (presentation forms of a tatweel with a haraka), and other
     # normalization and grapheme-cluster cases

@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from nona.bench.dataset import Conversation
 from nona.bench.metrics import Rate
-from nona.core.boundaries import LOOSE_LEFT, placeholder_regex
+from nona.core.boundaries import PLACEHOLDER_LEFT, placeholder_regex
 from nona.core.pseudonymize import canonical_type
 from nona.core.types import EntityType
 from nona.proxy.sse import EventDecoder
@@ -34,12 +34,13 @@ if TYPE_CHECKING:  # `nona.bench.answers` imports this module
 _BY_LENGTH = sorted((t.value for t in EntityType), key=len, reverse=True)
 _NAMES = "|".join(t.replace("_", "[ _-]") for t in _BY_LENGTH)
 _EXACT = "|".join(_BY_LENGTH)
-# A type in any case after anything but an ASCII letter or digit, the restorer's own left boundary
-# (`Person #1`, `(ip-address 2)`, `لPerson_1`, `سميرPerson_1`, not `smartphone 2`), or glued to one when
-# written exactly as issued, upper case with its `_` (`MonsieurPERSON_1`, `IPHONE_12`, not `IPHONE 12`).
+# A type in any case after anything but a Latin letter or a digit, the restorer's own left boundary
+# (`Person #1`, `(ip-address 2)`, `لPerson_1`, `سميرPerson_1`, not `smartphone 2` nor `téléphone 2`), or
+# glued to one when written exactly as issued, upper case with its `_` (`MonsieurPERSON_1`, `IPHONE_12`,
+# not `IPHONE 12`).
 # Unicode digits, like the restorer's own `\d`.
 WIDE_PLACEHOLDER = re.compile(
-    rf"(?P<type>(?P<bounded>{LOOSE_LEFT}(?i:{_NAMES}))|{_EXACT})"
+    rf"(?P<type>(?P<bounded>(?i:{PLACEHOLDER_LEFT}(?:{_NAMES})))|{_EXACT})"  # case-folded like the restorer
     rf"(?P<sep>(?(bounded)[\W_]{{0,2}}?|_))(?P<number>\d{{1,6}})(?!\d)"
 )
 _SEPARATORS = re.compile(r"[ -]")
