@@ -5,6 +5,7 @@ request's frames and is dropped with them (ADR-0002)."""
 from __future__ import annotations
 
 import json
+import math
 import re
 import threading
 import time
@@ -28,7 +29,6 @@ from nona.core.pipeline import DetectorError, Nona
 from nona.core.pseudonymize import AnonymizedConversation, restore_counted
 from nona.core.types import EntityType
 from nona.core.walker import JSON, replace_request_texts, request_texts, restore_response, restore_strings
-from nona.proxy import strict_json
 from nona.proxy.errors import ErrorCode, ErrorType, NonaError, error_body
 from nona.proxy.schema import ChatCompletionRequest
 from nona.proxy.settings import ProxySettings
@@ -68,6 +68,23 @@ def entity_counts(conversation: AnonymizedConversation, originals: Sequence[str]
     return dict(sorted(Counter(kind for kind, _ in seen).items()))
 
 
+def _not_json(_literal: str) -> JSON:
+    raise ValueError
+
+
+def _finite(literal: str) -> float:
+    value = float(literal)
+    if not math.isfinite(value):  # `1e999`: Python reads it as inf, which isn't JSON
+        raise ValueError
+    return value
+
+
+def _loads(raw: bytes) -> JSON:
+    """Strict JSON: no NaN, no Infinity, no number too large for a float."""
+    loaded: JSON = json.loads(raw, parse_constant=_not_json, parse_float=_finite)
+    return loaded
+
+
 _TOO_LARGE: tuple[int, ErrorCode, str, ErrorType] = (
     413,
     "nona_body_too_large",
@@ -95,7 +112,7 @@ async def json_object(request: Request, max_bytes: int) -> dict[str, JSON]:
     """The body as a JSON object that can be sent as UTF-8, else 400 (413 past `max_bytes`)."""
     raw = await _read(request, max_bytes)
     try:
-        body = strict_json.loads(raw)  # NaN, Infinity, 1e999: not JSON, can't be forwarded
+        body = _loads(raw)  # NaN, Infinity, 1e999: not JSON, can't be forwarded
     except (ValueError, RecursionError):
         body = None
     if not isinstance(body, dict):
@@ -428,7 +445,7 @@ def _relay(
         try:  # strict JSON only; NaN, 1e999 or nesting deeper than Python's stack go down the text path
             if not _is_json(mime):
                 raise ValueError
-            restored = _restore_json(strict_json.loads(reply.content), reply.is_success, counting(unknown))
+            restored = _restore_json(_loads(reply.content), reply.is_success, counting(unknown))
             content, media_type = json.dumps(restored, ensure_ascii=False).encode(), "application/json"
         except (ValueError, RecursionError):  # a lone surrogate (`\ud83d`) can't be encoded: a ValueError
             unknown = Counter()

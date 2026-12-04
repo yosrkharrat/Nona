@@ -29,7 +29,6 @@ from nona.core.walker import (
     restore_strings,
     restore_tool_call,
 )
-from nona.proxy import strict_json
 from nona.proxy.sse import Event, encode
 
 _CALL_FIELDS = {"function": "arguments", "custom": "input"}
@@ -151,7 +150,9 @@ def _dumps(value: JSON) -> str:
 
 def _restore_message(message: JSON, restore: Callable[[str], str]) -> JSON:
     """A choice's `message` restored as `restore_response` restores it: call arguments as JSON, the rest as
-    text."""
+    text. One that isn't an object is restored as text."""
+    if not isinstance(message, dict):
+        return restore_strings(message, restore)
     choices = restore_response({"choices": [{"message": message}]}, restore)["choices"]
     choice = choices[0] if isinstance(choices, list) else None
     return choice.get("message") if isinstance(choice, dict) else message
@@ -199,11 +200,12 @@ class ChunkRewriter:
         if data == "[DONE]":
             flushed = self.end()
             return Rewritten(flushed.data + encode(event), text_in=False, text_out=flushed.text_out)
-        try:
-            body: JSON = strict_json.loads(data)
-        except (ValueError, RecursionError):  # not JSON, or JSON the non-streaming path takes as text too
+        try:  # lenient: NaN and Infinity (a Python server's `-inf` logprob) are read and written back
+            body: JSON = json.loads(data)
+        except (ValueError, RecursionError):  # not JSON, or nested too deep to parse: restored as text
             return Rewritten(encode(event.with_data(self._restore(data))), text_in=False, text_out=False)
         if isinstance(body, dict) and isinstance(body.get("choices"), list):
+            # A RecursionError in this walk is not caught: the restorers' state can't be trusted after it.
             out, text_in, text_out = self._chunk(body)
         else:  # an error event, or JSON of another shape: restored as the non-streaming path restores errors
             out, text_in, text_out = restore_strings(body, self._restore), False, False

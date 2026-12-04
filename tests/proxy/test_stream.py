@@ -389,21 +389,48 @@ def test_lone_surrogate_streams_escaped() -> None:
     assert assemble(out)["choices"][0]["message"]["content"] == "Ahmed Ben Salem \ud83d"
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        '{"choices": [{"delta": {"content": "PERSON_1"}}], "x": ' + "[" * 100_000 + "]" * 100_000 + "}",
-        '{"choices": [{"delta": {"content": "PERSON_1"}}], "x": NaN}',
-        '{"choices": [{"delta": {"content": "PERSON_1"}}], "x": 1e999}',
-    ],
-    ids=["too_deep", "nan", "too_large"],
-)
-def test_json_the_non_streaming_path_wont_parse_is_restored_as_text(text: str) -> None:
+def test_json_too_deep_to_parse_is_restored_as_text() -> None:
+    text = '{"choices": [{"delta": {"content": "PERSON_1"}}], "x": ' + "[" * 100_000 + "]" * 100_000 + "}"
     rewriter = ChunkRewriter(MAPPING)
     sent = rewriter.event(data(text))
     assert events(sent.data) == [text.replace("PERSON_1", "Ahmed Ben Salem")]
     assert (sent.text_in, sent.text_out) == (False, False)
     assert rewriter.end().data == b""
+
+
+def test_non_finite_numbers_keep_the_chunk_streamed() -> None:
+    # a Python server's `-inf` logprob: the chunk is still a chunk, its text joins what the restorer held
+    tokens = [{"token": "ON_1", "logprob": float("-inf"), "bytes": None, "top_logprobs": []}]
+    upstream = [
+        chunk({"role": "assistant", "content": "Hello PERS"}),
+        chunk({"content": "ON_1 bye"}, logprobs={"content": tokens}),
+        chunk({}, "stop"),
+    ]
+    body = sse(upstream)
+    assert b"-Infinity" in body
+    out, _ = run(body)
+    assert assemble(out)["choices"][0]["message"]["content"] == "Hello Ahmed Ben Salem bye"
+    second = next(e for e in events(out) if "-Infinity" in e)
+    assert json.loads(second)["choices"][0]["logprobs"]["content"][0]["logprob"] == float("-inf")
+
+
+def test_nan_in_a_chunk_still_escapes_restored_values() -> None:
+    mapping = Mapping({"PERSON_1": 'O"Brien'})
+    text = json.dumps(chunk({"content": "PERSON_1"}, "stop") | {"x": float("nan")})
+    assert "NaN" in text
+    rewriter = ChunkRewriter(mapping)
+    out = rewriter.event(data(text)).data + rewriter.end().data
+    sent = [json.loads(e) for e in events(out)]  # the SDK's `json.loads`, which reads NaN
+    assert "".join(e["choices"][0]["delta"].get("content", "") for e in sent) == 'O"Brien'
+
+
+def test_message_that_isnt_an_object_is_restored_as_text() -> None:
+    final = HEAD | {
+        "choices": [{"index": 0, "delta": {}, "message": "Done, PERSON_1", "finish_reason": "stop"}]
+    }
+    rewriter = ChunkRewriter(MAPPING)
+    sent = json.loads(events(rewriter.event(data(json.dumps(final))).data)[0])
+    assert sent["choices"][0]["message"] == "Done, Ahmed Ben Salem"
 
 
 def test_message_in_a_chunk_restores_its_call_arguments_as_json() -> None:
