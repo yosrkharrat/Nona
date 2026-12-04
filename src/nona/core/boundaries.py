@@ -49,15 +49,56 @@ _NOT_WORD = rf"(?<![^\W_])(?<![{_DROPPED}])"
 NAME_START = rf"{_NOT_WORD}[{_DROPPED}]*(?:[{PROCLITICS}][{_DROPPED}]*){{0,2}}"
 RIGHT = rf"(?=[{_DROPPED}]*+(?![^\W_]))"  # not followed by a letter or digit, past what normalization drops
 LOOSE_LEFT = r"(?<![A-Za-z0-9])"
-# Latin letters, ASCII or not (accented, extended, fullwidth): the script of the type names.
-_LATIN = (
-    "A-Za-z\u00aa\u00ba\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u024f\u1e00-\u1eff\u2c60-\u2c7f\ua720-\ua7ff"
-    "\u212a\u212b\uab30-\uab6f\uff21-\uff3a\uff41-\uff5a"  # with the Kelvin and Angstrom signs
+
+
+def _char_class(codepoints: Iterable[int]) -> str:
+    """A regex character class body for these code points, as ranges."""
+    points = sorted(codepoints)
+    out: list[str] = []
+    k = 0
+    while k < len(points):
+        j = k
+        while j + 1 < len(points) and points[j + 1] == points[j] + 1:
+            j += 1
+        out.append(re.escape(chr(points[k])) + ("" if j == k else "-" + re.escape(chr(points[j]))))
+        k = j + 1
+    return "".join(out)
+
+
+def _is_latin(c: str) -> bool:
+    """A Latin letter, ASCII or not: by its name, or by its compatibility form (`ﬁ`, `ʰ`, the Angstrom sign,
+    mathematical letters)."""
+    if not unicodedata.category(c).startswith("L"):
+        return False
+    folded = unicodedata.normalize("NFKC", c)
+    return "LATIN" in unicodedata.name(c, "") or all("LATIN" in unicodedata.name(x, "") for x in folded)
+
+
+# Where Latin letters and invisible characters live: the BMP, and the few other blocks that hold some.
+_SCANNED = (
+    range(0x10000),
+    range(0x10780, 0x107C0),  # Latin Extended-F
+    range(0x1D165, 0x1D1AE),  # musical combining marks
+    range(0x1D400, 0x1D800),  # mathematical letters
+    range(0x1DF00, 0x1E000),  # Latin Extended-G
+    range(0xE0000, 0xE01F0),  # tags and variation selectors
 )
-_MARK = "\u0300-\u036f"  # combining marks, as in a decomposed `é`
-# Not after a Latin letter, also through up to two combining marks (`te\u0301le\u0301phone 1`), nor after an
-# ASCII digit. Every position `LOOSE_LEFT` refuses, and more.
-PLACEHOLDER_LEFT = rf"(?<![{_LATIN}0-9])(?<![{_LATIN}][{_MARK}])(?<![{_LATIN}][{_MARK}]{{2}})"
+_SCRIPT = [chr(cp) for block in _SCANNED for cp in block]
+# Latin letters, the script of the type names, and ASCII digits.
+_LATIN_OR_DIGIT = _char_class(ord(c) for c in _SCRIPT if _is_latin(c)) + "0-9"
+# What the eye doesn't see between two letters: marks, format characters (soft hyphen, joiners), what
+# normalization drops. Like `_soft`'s characters in `core/pseudonymize.py`.
+_INVISIBLE = _char_class(
+    {ord(c) for c in _SCRIPT if unicodedata.category(c) in {"Mn", "Mc", "Me", "Cf"}}
+    | {ord(c) for c in DROPPED}
+)
+del _SCRIPT
+INVISIBLE_RUN_CAP = 3
+# Not after a Latin letter or an ASCII digit, also past up to `INVISIBLE_RUN_CAP` invisible characters
+# (`te\u0301le\u0301phone 1`, `télé\u00adphone 1`, #140). Every position `LOOSE_LEFT` refuses, and more.
+PLACEHOLDER_LEFT = rf"(?<![{_LATIN_OR_DIGIT}])" + "".join(
+    rf"(?<![{_LATIN_OR_DIGIT}][{_INVISIBLE}]{{{k}}})" for k in range(1, INVISIBLE_RUN_CAP + 1)
+)
 LOOSE_RIGHT = r"(?!\d)"
 
 # What the structured recognizers' second pass turns hidden characters into (`core/pipeline.py`, #93): not a

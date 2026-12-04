@@ -86,6 +86,14 @@ PHONE = Mapping({"PHONE_1": "+216 22 123 456", "EMAIL_1": "a@example.tn"})
         "Ŀphone 1",
         "àEMAIL_1",  # a one-word value: only the left boundary keeps it out
         "\uff4demail 1",  # fullwidth Latin m
+        "télé\u00adphone 1",  # soft hyphen
+        "télé\u200dphone 1",  # zero-width joiner
+        "te\u0301\u0301\u0301phone 1",  # three marks, the cap
+        "e\u1dc4phone 1",  # a mark beyond U+036F
+        "\ufb01phone 1",  # ligature fi
+        "\u1d00phone 1",  # small capital A
+        "\u025bphone 1",  # open e (IPA)
+        "\u212bphone 1",  # Angstrom sign
     ],
 )
 def test_restore_leaves_a_type_name_that_ends_a_latin_word(answer: str) -> None:
@@ -102,10 +110,16 @@ def test_restore_leaves_a_type_name_that_ends_a_latin_word(answer: str) -> None:
         ("(phone 1)", "(+216 22 123 456)"),
         ("_PHONE_1", "_+216 22 123 456"),
         ("é PHONE_1", "é +216 22 123 456"),
+        ("ب\u064ephone 1", "ب\u064e+216 22 123 456"),  # a haraka on the Arabic letter
     ],
 )
 def test_restore_writes_a_value_after_another_script_or_a_separator(answer: str, expected: str) -> None:
     assert restore(answer, PHONE) == expected
+
+
+def test_more_invisible_characters_than_the_cap_settle_no_boundary() -> None:
+    # past `INVISIBLE_RUN_CAP` of them the left boundary is no longer looked for: no model writes this
+    assert restore("e" + "\u0301" * 4 + "phone 1", PHONE) == "e" + "\u0301" * 4 + "+216 22 123 456"
 
 
 def test_restore_handles_types_with_underscores() -> None:

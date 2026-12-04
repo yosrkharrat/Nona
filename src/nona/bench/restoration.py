@@ -40,7 +40,7 @@ _EXACT = "|".join(_BY_LENGTH)
 # not `IPHONE 12`).
 # Unicode digits, like the restorer's own `\d`.
 WIDE_PLACEHOLDER = re.compile(
-    rf"(?P<type>(?P<bounded>{PLACEHOLDER_LEFT}(?i:{_NAMES}))|{_EXACT})"
+    rf"(?P<type>(?P<bounded>(?i:{PLACEHOLDER_LEFT}(?:{_NAMES})))|{_EXACT})"  # case-folded like the restorer
     rf"(?P<sep>(?(bounded)[\W_]{{0,2}}?|_))(?P<number>\d{{1,6}})(?!\d)"
 )
 _SEPARATORS = re.compile(r"[ -]")
