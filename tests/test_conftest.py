@@ -40,6 +40,8 @@ def test_e2e_runs_only_when_named() -> None:
     assert kept("model") == ["plain", "model"]
     # "not e2e" names the marker, so the hook keeps the item and pytest's own -m then deselects it:
     assert kept("not e2e") == ["plain", "e2e"]
+    # names are whole words: another marker that merely contains "e2e" or "model" doesn't open the gate
+    assert kept("e2e_smoke or nomodel") == ["plain"]
 
 
 def test_dropped_items_are_reported_as_deselected() -> None:

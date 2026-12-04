@@ -5,11 +5,14 @@ Run by hand, never in CI: see README.md. The tests never start, stop or pull any
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import socket
 import subprocess
 import sys
 import time
+import warnings
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -52,6 +55,8 @@ VALUES = (
     "hedi.mzoughi@example.tn",
 )
 STARTUP_S = 30
+# Set by the main test once its requests are sent, so the log test knows the log has something to check.
+_REQUESTS_SENT: list[bool] = []
 
 
 @dataclass(frozen=True)
@@ -73,7 +78,9 @@ def _tail(log: Path, n: int = 20) -> str:
 
 def _write_config(path: Path, upstream: str) -> Path:
     path.write_text(
-        f"detection:\n  ner: disabled\nlogging:\n  level: debug\nupstream:\n  base_url: {upstream}\n"
+        # json.dumps: a JSON string is a valid YAML double-quoted scalar, so no URL character is misread.
+        "detection:\n  ner: disabled\nlogging:\n  level: debug\n"
+        f"upstream:\n  base_url: {json.dumps(upstream)}\n"
     )
     return path
 
@@ -88,19 +95,25 @@ def start_server(config: Path, log: Path, port: int) -> subprocess.Popen[bytes]:
             stdout=sink,
             stderr=subprocess.STDOUT,
         )
-    deadline = time.monotonic() + STARTUP_S
-    while time.monotonic() < deadline:
-        code = proc.poll()
-        if code is not None:
-            raise RuntimeError(f"nona serve exited with code {code}:\n{_tail(log)}")
-        try:
-            if httpx.get(f"http://127.0.0.1:{port}/healthz", timeout=1, trust_env=False).status_code == 200:
-                return proc
-        except httpx.TransportError:
-            pass
-        time.sleep(0.2)
-    stop_server(proc)
-    raise RuntimeError(f"nona serve not ready after {STARTUP_S} s:\n{_tail(log)}")
+    try:
+        deadline = time.monotonic() + STARTUP_S
+        while time.monotonic() < deadline:
+            code = proc.poll()
+            if code is not None:
+                raise RuntimeError(f"nona serve exited with code {code}:\n{_tail(log)}")
+            try:
+                if (
+                    httpx.get(f"http://127.0.0.1:{port}/healthz", timeout=1, trust_env=False).status_code
+                    == 200
+                ):
+                    return proc
+            except httpx.TransportError:
+                pass
+            time.sleep(0.2)
+        raise RuntimeError(f"nona serve not ready after {STARTUP_S} s:\n{_tail(log)}")
+    except BaseException:  # Ctrl-C included: no way out of here leaves the process running
+        stop_server(proc)
+        raise
 
 
 def stop_server(proc: subprocess.Popen[bytes]) -> None:
@@ -126,9 +139,37 @@ def _upstream_ready() -> None:
         )
     except httpx.HTTPError as e:
         pytest.fail(f"Ollama not reachable at {UPSTREAM}: start it with `OLLAMA_HOST=… ollama serve` ({e})")
-    names = {m.get("id") for m in listing.json().get("data", [])}
+    try:
+        names = {m.get("id") for m in listing.json().get("data", [])}
+    except (ValueError, AttributeError):
+        pytest.fail(
+            f"{UPSTREAM}/models isn't an OpenAI-compatible model list: does NONA_E2E_UPSTREAM end in /v1?"
+        )
     if MODEL not in names:
         pytest.fail(f"model {MODEL!r} not in Ollama's list {sorted(map(str, names))}: pull it first")
+
+
+# The helper tests come first: the shared server below starts at its first use, so no two `nona serve`
+# run at once.
+
+
+def test_serve_that_exits_is_reported(tmp_path: Path) -> None:
+    config = tmp_path / "bad.yaml"
+    config.write_text("detection:\n  ner: sometimes\n")
+    with pytest.raises(RuntimeError, match=r"exited with code [1-9]"):
+        start_server(config, tmp_path / "bad.log", _free_port())
+
+
+def test_server_is_stopped_after_the_test(tmp_path: Path) -> None:
+    config = _write_config(tmp_path / "nona.yaml", "http://127.0.0.1:9/v1")
+    port = _free_port()
+    proc = start_server(config, tmp_path / "nona.log", port)
+    stop_server(proc)
+    assert proc.returncode is not None
+    with socket.socket() as s:
+        # SO_REUSEADDR: a TIME_WAIT left by the shutdown doesn't block the bind, a listener still would.
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind(("127.0.0.1", port))
 
 
 @pytest.fixture(scope="module")
@@ -182,13 +223,16 @@ def test_stream_and_json_restore_like_the_library(nona_server: Server) -> None:
     raw = ask()
     # Observed on 2026-12-05 (qwen2.5:0.5b on Ollama 0.40.17): the same request twice at temperature 0 with a
     # seed gives the same answer, so the strict comparison below holds.
-    assert ask() == raw, (
-        "Ollama gave two different answers at temperature 0 with a fixed seed: rerun; "
-        "if it persists, the strict check cannot hold on this machine "
-        "(see the plan's fallback in Global Constraints)"
-    )
+    deterministic = ask() == raw
     expected = restore(raw, mapping)
-    assert expected != raw, "the model's answer holds no placeholder, nothing to restore"
+    if deterministic:
+        assert expected != raw, "the model's answer holds no placeholder, nothing to restore"
+    else:
+        warnings.warn(
+            "Ollama gave two different answers at temperature 0 with a fixed seed: only the weaker check "
+            "runs (no issued placeholder left where restore would write it)",
+            stacklevel=1,
+        )
 
     # 4. the same request through Nona, as a client would send it
     params = {
@@ -214,18 +258,26 @@ def test_stream_and_json_restore_like_the_library(nona_server: Server) -> None:
                     parts.append(chunk.choices[0].delta.content or "")
                     last = chunk.choices[0]
     stream_text = "".join(parts)
+    _REQUESTS_SENT.append(True)
 
-    # 5. strict check
+    # 5. strict check (the weaker one when Ollama isn't deterministic here)
     assert last is not None
     assert last.finish_reason is not None, "the last chunk has no finish_reason"
     assert len([p for p in parts if p]) > 1, "the answer arrived as a single event: buffered, not streamed"
-    assert json_text == expected
-    assert stream_text == expected
+    assert json_text is not None
+    if deterministic:
+        assert json_text == expected
+        assert stream_text == expected
+    else:
+        assert restore(json_text, mapping) == json_text
+        assert restore(stream_text, mapping) == stream_text
     assert not [v for v in VALUES if v in raw]
 
 
 def test_logs_hold_no_personal_value(nona_server: Server) -> None:
     """FR-19. Runs after the main test (file order), so the log holds its requests."""
+    if not _REQUESTS_SENT:
+        pytest.skip("needs the main test's requests in the log (run the whole module)")
     # The log is written by a background thread, and the stream's line only when the server ends the stream.
     deadline = time.monotonic() + 5
     while True:
@@ -235,21 +287,15 @@ def test_logs_hold_no_personal_value(nona_server: Server) -> None:
             break
         time.sleep(0.2)
     assert len(lines) >= 3, f"expected 3 request lines (dry run, JSON, stream) in the log, found {len(lines)}"
-    assert not [v for v in VALUES if v in log]
+    folded = log.casefold()
+    assert not [n for n in _needles() if n in folded]
 
 
-def test_serve_that_exits_is_reported(tmp_path: Path) -> None:
-    config = tmp_path / "bad.yaml"
-    config.write_text("detection:\n  ner: sometimes\n")
-    with pytest.raises(RuntimeError, match=r"exited with code [1-9]"):
-        start_server(config, tmp_path / "bad.log", _free_port())
-
-
-def test_server_is_stopped_after_the_test(tmp_path: Path) -> None:
-    config = _write_config(tmp_path / "nona.yaml", "http://127.0.0.1:9/v1")
-    port = _free_port()
-    proc = start_server(config, tmp_path / "nona.log", port)
-    stop_server(proc)
-    assert proc.returncode is not None
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", port))
+def _needles() -> set[str]:
+    """Each value, case-folded, and its hex digests (as written and case-folded): a hash is a leak too."""
+    out: set[str] = set()
+    for value in VALUES:
+        for form in {value, value.casefold()}:
+            out.add(form.casefold())
+            out.update(h(form.encode()).hexdigest() for h in (hashlib.md5, hashlib.sha1, hashlib.sha256))
+    return out
