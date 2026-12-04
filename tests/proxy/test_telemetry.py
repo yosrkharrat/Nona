@@ -1426,3 +1426,46 @@ def test_observer_add_sums_without_a_span() -> None:
     watch.finish()
     watch.add(ProxyStage.RESTORE, 0.1)
     assert watch.durations()[ProxyStage.RESTORE] == pytest.approx(0.2)
+
+
+def test_stream_failing_on_the_way_is_an_internal_error() -> None:
+    """The response's call raises something that isn't a stop or a client gone: Nona's failure, logged by
+    class name, and what was raised goes on."""
+    o = Observed()
+    app = o.client.app
+    dispatch = next(m.kwargs["dispatch"] for m in app.user_middleware)  # type: ignore[attr-defined]
+
+    async def chunks() -> AsyncIterator[bytes]:
+        yield b"a"
+
+    async def call_next(request: Request) -> Response:
+        request.state.record.stream = True
+        return StreamingResponse(chunks())
+
+    async def receive() -> dict[str, object]:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: object) -> None:
+        raise RuntimeError("Ahmed Ben Salem")
+
+    async def run() -> None:
+        scope = {
+            "type": "http",
+            "asgi": {"spec_version": "2.4"},  # no disconnect listener, which would spin on this `receive`
+            "method": "GET",
+            "path": "/healthz",
+            "headers": [],
+            "query_string": b"",
+            "app": app,
+        }
+        response = await dispatch(Request(scope), call_next)
+        await response(scope, receive, send)
+
+    with pytest.raises(RuntimeError, match="Ahmed"):
+        asyncio.run(run())
+    (line,) = o.lines()
+    assert line["outcome"] == "internal_error"
+    assert line["error_type"] == "RuntimeError"
+    assert line["status"] == 200
+    (root,) = [s for s in o.finished() if s.name == "nona.request"]
+    assert root.status.status_code is StatusCode.ERROR
