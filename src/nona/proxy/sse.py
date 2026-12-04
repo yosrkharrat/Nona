@@ -33,7 +33,7 @@ class Event:
     def with_data(self, data: str) -> Event:
         """The same non-`data` lines in order, then one `data:` line per line of `data`."""
         kept = tuple(line for line in self.lines if not _is_data(line))
-        return Event(kept + tuple(f"data: {part}" for part in data.split("\n")))
+        return Event(kept + tuple(f"data: {part}" for part in _LINE_END.split(data)))
 
 
 def encode(event: Event) -> bytes:
@@ -45,42 +45,47 @@ class EventDecoder:
 
     def __init__(self) -> None:
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-        self._text = ""
+        self._pending: list[str] = []  # text after the last line end, not yet scanned
         self._started = False
         self._lines: list[str] = []
 
     def feed(self, chunk: bytes) -> list[Event]:
-        self._append(self._decoder.decode(chunk))
+        text = self._decoder.decode(chunk)
+        if not self._started and text:
+            self._started = True
+            text = text.removeprefix("\ufeff")
+        if not text:
+            return []
+        held_cr = bool(self._pending) and self._pending[-1].endswith("\r")
+        if not held_cr and "\n" not in text and "\r" not in text:
+            self._pending.append(text)  # no line end can complete: don't rescan, don't copy
+            return []
+        self._pending.append(text)
         return self._drain(final=False)
 
     def end(self) -> list[Event]:
-        self._append(self._decoder.decode(b"", final=True))
+        self._pending.append(self._decoder.decode(b"", final=True))
         events = self._drain(final=True)
-        if self._text:  # a last line with no line ending
-            self._lines.append(self._text)
-            self._text = ""
+        if rest := "".join(self._pending):  # a last line with no line ending
+            self._lines.append(rest)
+            self._pending = []
         if self._lines:
             events.append(self._take())
         return events
 
-    def _append(self, text: str) -> None:
-        if text and not self._started:
-            self._started = True
-            text = text.removeprefix("﻿")
-        self._text += text
-
     def _drain(self, *, final: bool) -> list[Event]:
         events: list[Event] = []
+        text = "".join(self._pending)
         pos = 0
-        while match := _LINE_END.search(self._text, pos):
-            if match.group() == "\r" and match.end() == len(self._text) and not final:
+        while match := _LINE_END.search(text, pos):
+            if match.group() == "\r" and match.end() == len(text) and not final:
                 break  # a `\n` may follow in the next chunk
-            line, pos = self._text[pos : match.start()], match.end()
+            line, pos = text[pos : match.start()], match.end()
             if line:
                 self._lines.append(line)
             elif self._lines:
                 events.append(self._take())
-        self._text = self._text[pos:]
+        self._pending = [text[pos:]] if pos < len(text) else []
         return events
 
     def _take(self) -> Event:

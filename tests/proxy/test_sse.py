@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -56,3 +58,17 @@ def test_last_event_without_blank_line_comes_at_end() -> None:
 def test_with_data_and_encode() -> None:
     event = Event(("event: x", "data: a", "id: 1", "data: b"))
     assert encode(event.with_data("A\nB")) == b"event: x\nid: 1\ndata: A\ndata: B\n\n"
+
+
+def test_with_data_splits_on_every_line_ending() -> None:
+    event = Event(()).with_data("a\revent: evil")
+    assert event.lines == ("data: a", "data: event: evil")
+    assert EventDecoder().feed(encode(event))[0].data == "a\nevent: evil"
+
+
+def test_long_unterminated_line_decodes_in_linear_time() -> None:
+    decoder, start = EventDecoder(), time.monotonic()
+    assert all(decoder.feed(b"x" * 100) == [] for _ in range(20_000))
+    events = decoder.feed(b"\n\n")
+    assert [e.lines for e in events] == [("x" * 2_000_000,)]
+    assert time.monotonic() - start < 5
