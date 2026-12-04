@@ -141,7 +141,7 @@ def _upstream_ready() -> None:
         pytest.fail(f"Ollama not reachable at {UPSTREAM}: start it with `OLLAMA_HOST=… ollama serve` ({e})")
     try:
         names = {m.get("id") for m in listing.json().get("data", [])}
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, TypeError):
         pytest.fail(
             f"{UPSTREAM}/models isn't an OpenAI-compatible model list: does NONA_E2E_UPSTREAM end in /v1?"
         )
