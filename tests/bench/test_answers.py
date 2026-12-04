@@ -83,7 +83,9 @@ def _conv(cid: str, *turns: tuple[str, str]) -> Conversation:
 
 A = _conv("c-1", ("user", "Bonjour"), ("assistant", "Salut"))  # ends with an assistant turn
 B = _conv("c-2", ("user", "Hello"))
-C = _conv("c-3", ("assistant", "Hi"))  # no user turn: no request
+C = _conv("c-3", ("assistant", "Hi"))
+RAW = "Écris à jean.test@example.org"
+D = _conv("c-5", ("user", RAW))  # the regex layer masks the e-mail  # no user turn: no request
 
 
 def _print(c: Conversation) -> str:
@@ -101,6 +103,29 @@ def test_export_uses_the_last_user_ended_request() -> None:
     assert item["id"] == "c-1"
     assert [m["role"] for m in item["messages"]] == ["user"]
     assert item["fingerprint"] == fingerprint(item["messages"])
+
+
+def test_export_sends_and_fingerprints_the_anonymized_request() -> None:
+    (item,) = to_answer(SYSTEM, [D], {})
+    assert "jean.test@example.org" not in json.dumps(item["messages"])
+    assert "EMAIL_1" in item["messages"][0]["content"]
+    assert item["fingerprint"] == fingerprint(item["messages"])
+    assert item["fingerprint"] != fingerprint([{"role": "user", "content": RAW}])
+
+
+def test_import_checks_the_anonymized_fingerprint() -> None:
+    raw = fingerprint([{"role": "user", "content": RAW}])
+    with pytest.raises(AnswersError, match="c-5"):
+        merge(SYSTEM, [D], {}, [{"id": "c-5", "fingerprint": raw, "answer": "Ok."}], "x")
+    merged = merge(SYSTEM, [D], {}, [{"id": "c-5", "fingerprint": _print(D), "answer": "Ok."}], "x")
+    assert merged["c-5"].fingerprint == _print(D)
+
+
+def test_an_unknown_id_is_quoted_and_cut() -> None:
+    long_id = "x" * 100
+    with pytest.raises(AnswersError) as raised:
+        merge(SYSTEM, [B], {}, [{"id": long_id, "fingerprint": "f", "answer": "Ok."}], "x")
+    assert str(raised.value) == f"{'x' * 40!r}: unknown id"
 
 
 def test_export_skips_current_answers_only() -> None:
@@ -141,8 +166,11 @@ def small(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def test_import_refuses_a_stale_fingerprint(
     small: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    good = {"id": "c-1", "fingerprint": _print(A), "answer": "Fine."}
     f = _write(
-        tmp_path / "in.jsonl", json.dumps({"id": "c-2", "fingerprint": "0" * 64, "answer": "SECRET-TEXT"})
+        tmp_path / "in.jsonl",
+        json.dumps(good),
+        json.dumps({"id": "c-2", "fingerprint": "0" * 64, "answer": "SECRET-TEXT"}),
     )
     target = small / "answers" / "dev.jsonl"
     target.parent.mkdir()

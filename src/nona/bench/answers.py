@@ -104,7 +104,7 @@ def merge(
         text = item.get("answer")
         request = last_request(by_id[key]) if key in by_id else None
         if key not in by_id:
-            bad.append(f"{key}: unknown id")
+            bad.append(f"{key[:40]!r}: unknown id")
         elif request is None:
             bad.append(f"{key}: no request to answer")
         elif key in seen:
