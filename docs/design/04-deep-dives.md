@@ -136,6 +136,6 @@ This is the most important deliverable after the proxy itself, so the method has
 ## G. Keeping Nona itself from leaking
 
 - Structured logging with an **allowlist** of fields (request id, counts, timings). Bodies are never logged.
-- CI test: run the e2e suite with `DEBUG` logging, then grep every log line for every gold PII value. Any hit fails the build.
+- CI test: `tests/proxy/test_fr19.py` (mock upstream, `DEBUG` logging) greps every log line for every gold PII value; any hit fails the build. `tests/e2e` repeats the check by hand against the real `nona serve` and a local model.
 - Exceptions: a custom handler strips request payloads from tracebacks.
 - Be honest about the limits: Python cannot reliably zero memory, and the mapping lives in RAM until garbage collection. Documented in the threat model.
