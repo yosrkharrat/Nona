@@ -3,7 +3,7 @@
 **A local proxy that strips personal data before it reaches an LLM, and puts it back in the answer.**
 Built for messy, mixed-language text: French, English, Arabic, Tunisian Darija, Arabizi.
 
-> 🚧 **Status: early development.** The core library, names with GLiNER and the OpenAI-compatible proxy, streaming included, are in (S0–S5, S6 in progress), and the benchmark measures what leaves the proxy.
+> 🚧 **Status: early development.** The core library, names with GLiNER and the OpenAI-compatible proxy, streaming included, are in (S0–S6), and the benchmark measures what leaves the proxy.
 
 ```
 You type:        "3andi rendez-vous m3a Sami Trabelsi ghodwa, a3tih 22 123 456"
@@ -33,7 +33,7 @@ progress are in the [build plan](docs/design/06-build-plan.md).
 - [x] **S3**: multi-turn entity linking ([ADR-0004](docs/adr/0004-causal-entity-linking.md), accepted), gazetteer and context rules, linking metrics, detection cache
 - [x] **S4**: names with GLiNER ([ADR-0008](docs/adr/0008-ner-model.md)), full dataset, frozen test split ([datasheet](bench/data/DATASHEET.md)); ORGANIZATION is detected but not measured yet: the dataset has none
 - [x] **S5**: OpenAI-compatible proxy (`nona serve`, `nona.yaml`), instrumented from the start ([ADR-0005](docs/adr/0005-observability.md)); the benchmark now measures on the wire
-- [ ] **S6**: streaming restoration
+- [x] **S6**: streaming restoration (`stream: true` through the proxy, placeholders cut across chunks restored), the restoration failure rate in `nona bench`, and an end-to-end test against a local Ollama model ([tests/e2e](tests/e2e/README.md))
 - [ ] **S7**: Presidio and LLM Guard baselines, utility loss, k6 load test
 - [ ] **S8**: signed release ([ADR-0007](docs/adr/0007-release-supply-chain.md)) → **v0.1**
 - Later, if a number or a user asks for it: encrypted Redis sessions ([ADR-0006](docs/adr/0006-encrypted-session-store.md)), tool calls, ONNX int8, Helm chart, TypeScript client, MCP server
