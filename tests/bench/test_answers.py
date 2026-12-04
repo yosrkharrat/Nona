@@ -2,12 +2,27 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 
 import pytest
 
-from nona.bench.answers import Answer, AnswersError, answers_path, load_answers
+from nona.bench.answers import (
+    RECORDED_SYSTEM,
+    Answer,
+    AnswersError,
+    answers_path,
+    load_answers,
+    main,
+    merge,
+    to_answer,
+    write_answers,
+)
+from nona.bench.dataset import Conversation, Turn, dumps_jsonl, load_jsonl
+from nona.bench.restoration import fingerprint, last_request
+from nona.bench.systems.proxy import ProxySystem, bench_config
+from nona.config import build
 
 LINE = {
     "id": "dev-0001",
@@ -55,3 +70,128 @@ def test_a_bad_line_is_refused_with_its_number(tmp_path: Path, bad: str) -> None
     with pytest.raises(AnswersError, match=r":2\b") as raised:
         load_answers(path)
     assert "PERSON_1" not in str(raised.value)  # never the answer's text
+
+
+ROOT = Path(__file__).resolve().parents[2]
+SYSTEM = ProxySystem(build(bench_config("disabled")), name="nona-ner")
+BASE = load_jsonl(ROOT / "bench" / "data" / "dev.jsonl")[0]
+
+
+def _conv(cid: str, *turns: tuple[str, str]) -> Conversation:
+    return dataclasses.replace(BASE, id=cid, entities=(), turns=tuple(Turn(r, t, (), ()) for r, t in turns))
+
+
+A = _conv("c-1", ("user", "Bonjour"), ("assistant", "Salut"))  # ends with an assistant turn
+B = _conv("c-2", ("user", "Hello"))
+C = _conv("c-3", ("assistant", "Hi"))  # no user turn: no request
+
+
+def _print(c: Conversation) -> str:
+    request = last_request(c)
+    assert request is not None
+    return fingerprint(SYSTEM.exchange(request).messages)
+
+
+def _answer(c: Conversation, text: str = "Ok.", print_: str | None = None) -> Answer:
+    return Answer(c.id, print_ or _print(c), RECORDED_SYSTEM, text, "a")
+
+
+def test_export_uses_the_last_user_ended_request() -> None:
+    (item,) = to_answer(SYSTEM, [A, C], {})
+    assert item["id"] == "c-1"
+    assert [m["role"] for m in item["messages"]] == ["user"]
+    assert item["fingerprint"] == fingerprint(item["messages"])
+
+
+def test_export_skips_current_answers_only() -> None:
+    stale = _answer(A, print_="0" * 64)
+    current = _answer(B)
+    d = _conv("c-4", ("user", "Merci"))
+    todo = to_answer(SYSTEM, [A, B, d], {"c-1": stale, "c-2": current})
+    assert [i["id"] for i in todo] == ["c-1", "c-4"]
+
+
+def test_import_merges_and_sorts(tmp_path: Path) -> None:
+    old = _answer(B, "Old.")
+    new = [
+        {"id": "c-2", "fingerprint": _print(B), "answer": "New."},
+        {"id": "c-1", "fingerprint": _print(A), "answer": "Là."},
+    ]
+    merged = merge(SYSTEM, [A, B], {"c-2": old}, new, "me")
+    assert merged["c-2"].answer == "New."
+    assert merged["c-2"].author == "me"
+    path = tmp_path / "dev.jsonl"
+    write_answers(path, merged)
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert [r["id"] for r in rows] == ["c-1", "c-2"]
+    assert all(list(r) == ["id", "fingerprint", "system", "answer", "author"] for r in rows)
+    assert "Là." in path.read_text(encoding="utf-8")  # not escaped
+    assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.fixture
+def small(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "dev.jsonl").write_text(dumps_jsonl([A, B, C]), encoding="utf-8")
+    monkeypatch.setattr("nona.bench.answers._recording_system", lambda: SYSTEM)
+    return data
+
+
+def test_import_refuses_a_stale_fingerprint(
+    small: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    f = _write(
+        tmp_path / "in.jsonl", json.dumps({"id": "c-2", "fingerprint": "0" * 64, "answer": "SECRET-TEXT"})
+    )
+    target = small / "answers" / "dev.jsonl"
+    target.parent.mkdir()
+    target.write_text("", encoding="utf-8")
+    assert main(["import", str(f), "--author", "x", "--data", str(small)]) == 1
+    err = capsys.readouterr().err
+    assert "c-2" in err
+    assert "SECRET-TEXT" not in err
+    assert target.read_text(encoding="utf-8") == ""
+
+
+def test_import_refuses_unknown_id_empty_answer_and_duplicates() -> None:
+    good = {"id": "c-2", "fingerprint": _print(B), "answer": "Ok."}
+    new = [
+        {**good, "id": "nope"},
+        {"id": "c-3", "fingerprint": "x", "answer": "Ok."},
+        {**good, "answer": "  "},
+        {**good, "answer": "Fine."},
+        {**good},
+    ]
+    with pytest.raises(AnswersError) as raised:
+        merge(SYSTEM, [A, B, C], {}, new, "x")
+    message = str(raised.value)
+    for needle in ("nope", "c-3", "c-2: the answer", "c-2: given twice"):
+        assert needle in message
+    assert "Fine." not in message
+
+
+def test_cli_round_trip(small: Path, tmp_path: Path) -> None:
+    out = tmp_path / "todo.jsonl"
+    assert main(["export", "--out", str(out), "--data", str(small)]) == 0
+    items = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    assert [i["id"] for i in items] == ["c-1", "c-2"]
+    done = tmp_path / "done.jsonl"
+    done.write_text(
+        "".join(
+            json.dumps({"id": i["id"], "fingerprint": i["fingerprint"], "answer": "Ok."}) + "\n"
+            for i in items
+        ),
+        encoding="utf-8",
+    )
+    assert main(["import", str(done), "--author", "agent", "--data", str(small)]) == 0
+    assert main(["export", "--out", str(out), "--data", str(small)]) == 0
+    assert out.read_text(encoding="utf-8") == ""
+    assert sorted(load_answers(small / "answers" / "dev.jsonl")) == ["c-1", "c-2"]
+
+
+def test_export_needs_an_existing_folder(
+    small: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["export", "--out", str(tmp_path / "no" / "x.jsonl"), "--data", str(small)]) == 1
+    assert "error:" in capsys.readouterr().err

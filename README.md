@@ -75,6 +75,8 @@ uv run nona bench --systems nona,nona-lib --split dev   # through the proxy vs. 
 uv run python -m nona.bench.dataset check bench/data/dev.jsonl bench/data/test.jsonl
 uv run python -m nona.bench.dataset stats bench/data/dev.jsonl    # size and language balance (05 §7)
 uv run python -m nona.bench.review bench/data/dev.jsonl --source llm   # each conversation with its labels
+uv run python -m nona.bench.answers export --split dev --out /tmp/todo.jsonl   # requests that need an answer
+uv run python -m nona.bench.answers import answered.jsonl --author "claude-…" --split dev   # check and merge
 uv run python -m nona.bench.generate --seed 20261120 --count 80 --prefix dev   # how dev.jsonl v0 was made
 ```
 
