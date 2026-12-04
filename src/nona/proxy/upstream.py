@@ -3,8 +3,10 @@ failures turned into OpenAI-shaped errors (02 §1)."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager, suppress
 
+import anyio
 import httpx
 
 from nona.core.walker import JSON
@@ -18,6 +20,10 @@ FORWARDED_HEADERS = ("authorization", "openai-organization", "openai-project")
 # rely on. They carry no request content. Everything else (cookies, encodings, lengths) stays behind.
 RELAYED_HEADERS = ("retry-after", "retry-after-ms", "x-should-retry", "x-request-id")
 RELAYED_PREFIXES = ("x-ratelimit-", "openai-")
+
+# What a client is told when the upstream fails, before its answer starts or while it streams.
+TIMEOUT_MESSAGE = "the upstream did not answer in time"
+UNAVAILABLE_MESSAGE = "the upstream could not be reached"
 
 
 def relayed_headers(headers: Mapping[str, str]) -> dict[str, str]:
@@ -44,16 +50,54 @@ class Upstream:
     async def post_json(self, path: str, body: dict[str, JSON], headers: Mapping[str, str]) -> httpx.Response:
         return await self._send("POST", path, headers, body)
 
-    async def _send(
-        self, method: str, path: str, headers: Mapping[str, str], body: dict[str, JSON] | None
+    async def open_stream(
+        self, path: str, body: dict[str, JSON], headers: Mapping[str, str]
     ) -> httpx.Response:
+        """The upstream's answer once its headers are in, its body not read yet. The caller must `aclose`
+        it."""
+        return await self._send("POST", path, headers, body, stream=True)
+
+    @staticmethod
+    async def read(response: httpx.Response) -> None:
+        """Reads the rest of an answer from `open_stream`, failures turned into errors as before its headers;
+        closes it either way."""
         try:
-            return await self._client.request(
+            with _mapped():
+                await response.aread()
+        finally:
+            await close_reply(response)
+
+    async def _send(
+        self,
+        method: str,
+        path: str,
+        headers: Mapping[str, str],
+        body: dict[str, JSON] | None,
+        *,
+        stream: bool = False,
+    ) -> httpx.Response:
+        with _mapped():
+            request = self._client.build_request(
                 method, self._base_url + path, headers=_forwarded(headers), json=body
             )
-        except httpx.TimeoutException:
-            # `from None`: the httpx exception holds the URL; keep it out of tracebacks shown to clients.
-            raise NonaError(504, "nona_upstream_timeout", "the upstream did not answer in time") from None
-        except (httpx.RequestError, httpx.InvalidURL):
-            # Connection failures, broken compression, a malformed `upstream.base_url`.
-            raise NonaError(502, "nona_upstream_unavailable", "the upstream could not be reached") from None
+            return await self._client.send(request, stream=stream)
+
+
+async def close_reply(response: httpx.Response) -> None:
+    """Closes an answer from `open_stream`, even under a cancellation (the client gone), which would stop any
+    other `await` before it starts. A connection that fails to close is dropped all the same: its error, which
+    can name the upstream, goes no further."""
+    with anyio.CancelScope(shield=True), suppress(httpx.TransportError):
+        await response.aclose()
+
+
+@contextmanager
+def _mapped() -> Iterator[None]:
+    try:
+        yield
+    except httpx.TimeoutException:
+        # `from None`: the httpx exception holds the URL; keep it out of tracebacks shown to clients.
+        raise NonaError(504, "nona_upstream_timeout", TIMEOUT_MESSAGE) from None
+    except (httpx.RequestError, httpx.InvalidURL):
+        # Connection failures, broken compression, a malformed `upstream.base_url`.
+        raise NonaError(502, "nona_upstream_unavailable", UNAVAILABLE_MESSAGE) from None

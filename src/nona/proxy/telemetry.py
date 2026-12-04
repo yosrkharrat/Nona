@@ -331,6 +331,15 @@ class Metrics:
         self.overhead = Histogram(
             "nona_overhead_seconds", "Time Nona adds to a request, upstream excluded.", registry=self.registry
         )
+        self.ttft_overhead = Histogram(
+            "nona_stream_ttft_overhead_seconds",
+            "Time from the first upstream event with text to the first event with text sent to the client.",
+            registry=self.registry,
+        )
+        self.restore_unknown = Counter(
+            "nona_restore_unknown", "Placeholders of an issued type whose number wasn't issued.", ["type"],
+            registry=self.registry,
+        )  # fmt: skip
         self.cache = Counter(
             "nona_detection_cache_requests", "Detection cache lookups by result.", ["result"],
             registry=self.registry,

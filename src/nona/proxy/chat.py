@@ -1,5 +1,6 @@
-"""`POST /v1/chat/completions`, non-streaming (02 §1): anonymize the whole history with one mapping, forward,
-restore the answer. The mapping lives only in this request's frames and is dropped with them (ADR-0002)."""
+"""`POST /v1/chat/completions` (02 §1): anonymize the whole history with one mapping, forward, restore the
+answer, whole or, for `stream: true`, event by event as it arrives (spec §5.3). The mapping lives only in this
+request's frames and is dropped with them (ADR-0002)."""
 
 from __future__ import annotations
 
@@ -9,25 +10,45 @@ import re
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncGenerator, Callable, Sequence
 from collections.abc import Mapping as AbcMapping
+from typing import ParamSpec, TypeVar, cast
 
 import anyio
 import anyio.to_thread
+import httpx
 from fastapi import Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import ValidationError
+from starlette.types import Receive, Scope, Send
 
 from nona.core.observe import SILENT, Observer, observing
 from nona.core.pipeline import DetectorError, Nona
-from nona.core.pseudonymize import AnonymizedConversation
+from nona.core.pseudonymize import AnonymizedConversation, restore_counted
+from nona.core.types import EntityType
 from nona.core.walker import JSON, replace_request_texts, request_texts, restore_response, restore_strings
-from nona.proxy.errors import ErrorCode, ErrorType, NonaError
+from nona.proxy.errors import ErrorCode, ErrorType, NonaError, error_body
 from nona.proxy.schema import ChatCompletionRequest
 from nona.proxy.settings import ProxySettings
-from nona.proxy.telemetry import ProxyStage, RequestRecord, Telemetry, mentions, upstream_failed
-from nona.proxy.upstream import Upstream, relayed_headers
+from nona.proxy.sse import Event, EventDecoder, encode
+from nona.proxy.stream import ChunkRewriter, Rewritten
+from nona.proxy.telemetry import (
+    Metrics,
+    ProxyStage,
+    RequestRecord,
+    Telemetry,
+    failure_name,
+    mentions,
+    upstream_failed,
+)
+from nona.proxy.upstream import (
+    TIMEOUT_MESSAGE,
+    UNAVAILABLE_MESSAGE,
+    Upstream,
+    close_reply,
+    relayed_headers,
+)
 
 
 def _folded(surface: str) -> str:
@@ -117,20 +138,14 @@ def profile(profiles: AbcMapping[str, Nona], name: str) -> Nona:
     return profiles[name]
 
 
-async def _body(request: Request, max_bytes: int) -> dict[str, JSON]:
+async def _body(request: Request, max_bytes: int) -> tuple[dict[str, JSON], bool]:
+    """The body, and whether it asks for a stream."""
     body = await json_object(request, max_bytes)
     try:
         parsed = ChatCompletionRequest.model_validate(body)
     except ValidationError as exc:
         raise RequestValidationError(exc.errors()) from None
-    if parsed.stream:
-        raise NonaError(
-            400,
-            "nona_stream_not_supported",
-            "streaming arrives in a later version; send stream: false",
-            "invalid_request_error",
-        )
-    return body
+    return body, bool(parsed.stream)
 
 
 async def anonymize(
@@ -204,6 +219,146 @@ def _dry_run(request: Request) -> bool:
     )
 
 
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
+
+
+def _mime(headers: httpx.Headers) -> str:
+    return (headers.get("content-type") or "").split(";")[0].strip().lower()
+
+
+def _error_event(code: ErrorCode, message: str) -> bytes:
+    return encode(Event(("data: " + json.dumps(error_body(code, message, "server_error")),)))
+
+
+class _StreamedAnswer:
+    """One upstream event stream, restored event by event (spec §5.3 to §5.5). `events` is the body. The
+    stream's overhead and unknown placeholders are counted once, when `events` ends: before the response's
+    last message, so the request's log line has them, as long as the stream ends there (a client gone on an
+    ASGI 2.4 server ends the request first). Its `repr` shows nothing: it holds the model's text and the
+    mapping."""
+
+    def __init__(
+        self,
+        reply: httpx.Response,
+        conversation: AnonymizedConversation,
+        record: RequestRecord,
+        metrics: Metrics,
+        request_side_s: float,
+    ) -> None:
+        self._reply = reply
+        self._rewriter = ChunkRewriter(conversation.mapping)
+        self._record = record
+        self._metrics = metrics
+        self._request_side_s = request_side_s
+        self._restore_s = 0.0
+        self._text_in: float | None = None  # when the first upstream event with text arrived
+        self._text_out = False  # the first event with text went out (TTFT observed)
+        self._counted = False
+
+    def __repr__(self) -> str:
+        return "<_StreamedAnswer>"
+
+    async def events(self) -> AsyncGenerator[bytes, None]:
+        """Every `Exception` ends the stream here with an error event: one that escaped would be re-raised by
+        Starlette after the request ended, logged as `ok` and with its text. Only stops go on."""
+        decoder = EventDecoder()
+        failed: tuple[ErrorCode, str] | None = None
+        # content-encoding undone, as the non-streaming path reads; an async generator, closed below
+        reads = cast("AsyncGenerator[bytes, None]", self._reply.aiter_bytes())
+        try:
+            while True:
+                try:
+                    raw = await anext(reads)
+                except StopAsyncIteration:
+                    break
+                except httpx.TimeoutException:
+                    failed = ("nona_upstream_timeout", TIMEOUT_MESSAGE)
+                    break
+                except (httpx.RequestError, httpx.StreamError):
+                    failed = ("nona_upstream_unavailable", UNAVAILABLE_MESSAGE)
+                    break
+                arrived = time.perf_counter()
+                for event in self._timed(decoder.feed, raw):
+                    yield self._sent(self._timed(self._rewriter.event, event), arrived)
+            if failed is None:  # an event cut off by a failure is dropped, not guessed at
+                for event in self._timed(decoder.end):
+                    yield self._sent(self._timed(self._rewriter.event, event), time.perf_counter())
+            # What is held is at most a placeholder and what its boundary needs: flushing writes nothing
+            # unsafe.
+            flushed = self._timed(self._rewriter.end)
+            if flushed.data:
+                yield self._sent(flushed, time.perf_counter())
+            if failed is not None:
+                self._record.error_code, self._record.upstream_failed = failed[0], True
+                yield _error_event(*failed)
+        except Exception as exc:  # a bug in Nona: what is held is dropped, a broken rewriter can't be trusted
+            self._record.error_code, self._record.failure = "nona_internal_error", failure_name(exc)
+            yield _error_event("nona_internal_error", "internal error in the proxy")
+        finally:
+            with anyio.CancelScope(shield=True):  # a stop too: it would stop any other `await` here
+                try:
+                    await reads.aclose()
+                finally:
+                    await close_reply(self._reply)
+            self.count()
+
+    def _timed(self, work: Callable[_P, _T], *args: _P.args, **kwargs: _P.kwargs) -> _T:
+        started = time.perf_counter()
+        try:
+            return work(*args, **kwargs)
+        finally:
+            seconds = time.perf_counter() - started
+            self._restore_s += seconds
+            self._record.observer.add(ProxyStage.RESTORE, seconds)
+
+    def _sent(self, out: Rewritten, arrived: float) -> bytes:
+        """`out.data`, timing the first text to go out from the first to come in (TTFT)."""
+        if out.text_in and self._text_in is None:
+            self._text_in = arrived
+        if out.text_out and not self._text_out and self._text_in is not None:
+            self._text_out = True
+            self._metrics.ttft_overhead.observe(time.perf_counter() - self._text_in)
+        return out.data
+
+    def count(self) -> None:
+        """The stream's overhead (request side and restoring) and unknown placeholders, once."""
+        if self._counted:
+            return
+        self._counted = True
+        seconds = self._request_side_s + self._restore_s
+        self._metrics.overhead.observe(seconds)
+        self._record.overhead_ms = round(seconds * 1000)
+        for kind, n in self._rewriter.unknown.items():
+            self._metrics.restore_unknown.labels(kind.value).inc(n)
+
+    async def close(self, events: AsyncGenerator[bytes, None]) -> None:
+        """`events` closed, so its `finally` runs if it was left waiting at a `yield`; the upstream answer
+        closed and the stream counted, if `events` never started."""
+        with anyio.CancelScope(shield=True):
+            try:
+                await events.aclose()
+            finally:
+                await close_reply(self._reply)
+        self.count()
+
+
+class _EventStream(StreamingResponse):
+    """A `_StreamedAnswer`'s events, closed when this response's call ends however it ends: sent, the client
+    gone (the generator may then be left waiting at a `yield`, or never started), or a failure on the way."""
+
+    def __init__(self, answer: _StreamedAnswer, headers: dict[str, str]) -> None:
+        self._events = answer.events()
+        self._answer = answer
+        super().__init__(self._events, media_type="text/event-stream", headers=headers)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self._answer.close(self._events)
+
+
 async def complete(
     request: Request,
     settings: ProxySettings,
@@ -213,7 +368,7 @@ async def complete(
     telemetry: Telemetry,
 ) -> Response:
     record: RequestRecord = request.state.record
-    body = await _body(request, settings.max_body_bytes)
+    body, stream = await _body(request, settings.max_body_bytes)
     dry_run = record.dry_run = _dry_run(request)
     nona = profile(profiles, request.headers.get("x-nona-policy", "default"))
     started = time.perf_counter()  # after the upload: a slow client is not proxy overhead
@@ -229,27 +384,54 @@ async def complete(
     for (kind, found_by), n in mentions(conversation).items():
         telemetry.metrics.entities.labels(kind.value, found_by.value).inc(n)
 
-    def overhead(seconds: float) -> str:
+    if dry_run:  # the JSON preview, `stream` or not: it shows what would be sent, and nothing is
+        seconds = time.perf_counter() - started
         telemetry.metrics.overhead.observe(seconds)
         record.overhead_ms = round(seconds * 1000)
-        return str(record.overhead_ms)
-
-    if dry_run:
-        headers["X-Nona-Overhead-Ms"] = overhead(time.perf_counter() - started)
+        headers["X-Nona-Overhead-Ms"] = str(record.overhead_ms)
         return JSONResponse(outgoing, headers=headers)
 
     sent = time.perf_counter()
     with record.observer.stage(ProxyStage.UPSTREAM):
-        reply = await upstream.post_json("/chat/completions", outgoing, request.headers)
+        if not stream:
+            reply = await upstream.post_json("/chat/completions", outgoing, request.headers)
+        else:
+            reply = await upstream.open_stream("/chat/completions", outgoing, request.headers)
+            stream = reply.is_success and _mime(reply.headers) == "text/event-stream"
+            if not stream:  # an error, or an upstream that ignores `stream`: read whole, relayed as JSON
+                await upstream.read(reply)
     upstream_s = time.perf_counter() - sent
     record.upstream_failed = upstream_failed(reply.status_code)
+    headers.update(relayed_headers(reply.headers))
+    if not stream:
+        return _relay(reply, conversation, headers, record, telemetry.metrics, started, upstream_s)
+    request_side_s = sent - started  # the headers go out before anything is restored
+    headers["X-Nona-Overhead-Ms"] = str(round(request_side_s * 1000))
+    record.stream = True
+    return _EventStream(
+        _StreamedAnswer(reply, conversation, record, telemetry.metrics, request_side_s), headers
+    )
+
+
+def _relay(
+    reply: httpx.Response,
+    conversation: AnonymizedConversation,
+    headers: dict[str, str],
+    record: RequestRecord,
+    metrics: Metrics,
+    started: float,
+    upstream_s: float,
+) -> Response:
+    """A whole upstream answer, restored: JSON string by string, other text as text, binary as is."""
+    unknown: Counter[EntityType] = Counter()
 
     def restore(text: str) -> str:
-        return Nona.restore(text, conversation.mapping)
+        restored = restore_counted(text, conversation.mapping)
+        unknown.update(restored.unknown)
+        return restored.text
 
-    headers.update(relayed_headers(reply.headers))
     content_type = reply.headers.get("content-type")
-    mime = (content_type or "").split(";")[0].strip().lower()
+    mime = _mime(reply.headers)
     with record.observer.stage(ProxyStage.RESTORE):
         try:  # strict JSON only; NaN, 1e999 or nesting deeper than Python's stack go down the text path
             if not _is_json(mime):
@@ -261,5 +443,10 @@ async def complete(
                 content, media_type = restore(reply.text).encode(), f"{mime or 'text/plain'}; charset=utf-8"
             else:  # empty or binary: relayed byte for byte
                 content, media_type = reply.content, content_type
-    headers["X-Nona-Overhead-Ms"] = overhead(max(0.0, time.perf_counter() - started - upstream_s))
+    for kind, n in unknown.items():
+        metrics.restore_unknown.labels(kind.value).inc(n)
+    seconds = max(0.0, time.perf_counter() - started - upstream_s)
+    metrics.overhead.observe(seconds)
+    record.overhead_ms = round(seconds * 1000)
+    headers["X-Nona-Overhead-Ms"] = str(record.overhead_ms)
     return Response(content, status_code=reply.status_code, media_type=media_type, headers=headers)

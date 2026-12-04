@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 
+import httpx
 import openai
 import pytest
 import respx
@@ -13,6 +14,7 @@ from openai import OpenAI
 
 from nona.core.pipeline import DetectorError, Nona
 from nona.proxy.app import ProxySettings, create_app
+from tests.proxy.sse_answers import chunks, sse
 from tests.proxy.test_chat import GOLD, TEXT, UPSTREAM, _Failing, completion
 
 
@@ -51,3 +53,47 @@ def test_openai_sdk_surfaces_fail_closed(upstream: respx.MockRouter) -> None:
     assert caught.value.status_code == 503
     assert caught.value.code == "nona_detector_unavailable"
     assert not route.called
+
+
+def _event_stream(body: bytes, *, then: Exception | None = None) -> httpx.Response:
+    """`body` a byte at a time, then `then` raised if given."""
+
+    class OneByteAtATime(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            for i in range(len(body)):
+                yield body[i : i + 1]
+            if then is not None:
+                raise then
+
+    return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=OneByteAtATime())
+
+
+def test_openai_sdk_streams(upstream: respx.MockRouter) -> None:
+    answer = completion("PERSON_1 confirme.")
+    content = answer["choices"][0]["message"]["content"]  # type: ignore[index]
+    upstream.post("/chat/completions").mock(
+        return_value=_event_stream(sse(chunks(answer, range(1, len(content)))))
+    )
+    client, http = sdk(Nona())
+    with http:
+        stream = client.chat.completions.create(
+            model="gpt-4o-mini", messages=[{"role": "user", "content": TEXT}], stream=True
+        )
+        assert "".join(c.choices[0].delta.content or "" for c in stream if c.choices) == (
+            "Ahmed Ben Salem confirme."
+        )
+
+
+def test_openai_sdk_raises_on_a_mid_stream_error(upstream: respx.MockRouter) -> None:
+    first = chunks(completion("Bonjour PERSON_1"), [8])[:2]
+    upstream.post("/chat/completions").mock(
+        return_value=_event_stream(sse(first, done=False), then=httpx.ReadTimeout("t"))
+    )
+    client, http = sdk(Nona())
+    with http:
+        stream = client.chat.completions.create(
+            model="gpt-4o-mini", messages=[{"role": "user", "content": TEXT}], stream=True
+        )
+        with pytest.raises(openai.APIError) as caught:
+            list(stream)
+    assert caught.value.code == "nona_upstream_timeout"

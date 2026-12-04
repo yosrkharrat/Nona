@@ -126,13 +126,20 @@ def test_dry_run_sends_nothing(upstream: respx.MockRouter) -> None:
     assert not route.called
 
 
-def test_stream_rejected(upstream: respx.MockRouter) -> None:
-    route = upstream.post("/chat/completions").respond(200, json=completion("ok"))
+def test_non_streaming_counts_unknown_placeholders(upstream: respx.MockRouter) -> None:
+    # PERSON_9 wasn't issued: left as written and counted, once per request; EMAIL_7 too (an e-mail was
+    # issued, not that number)
+    answer = completion("PERSON_1, PERSON_9 et EMAIL_7.")
+    upstream.post("/chat/completions").respond(200, json=answer)
     with client() as c:
-        response = c.post("/v1/chat/completions", json=ask(c, TEXT, stream=True))
-    assert response.status_code == 400
-    assert response.json()["error"]["code"] == "nona_stream_not_supported"
-    assert not route.called
+        response = c.post("/v1/chat/completions", json=ask(c, TEXT))
+        registry = c.app.state.telemetry.metrics.registry  # type: ignore[attr-defined]
+        counted = {
+            kind: registry.get_sample_value("nona_restore_unknown_total", {"type": kind})
+            for kind in ("PERSON", "EMAIL", "PHONE")
+        }
+    assert response.json()["choices"][0]["message"]["content"] == "Ahmed Ben Salem, PERSON_9 et EMAIL_7."
+    assert counted == {"PERSON": 1.0, "EMAIL": 1.0, "PHONE": None}
 
 
 @pytest.mark.parametrize("raw", [b"not json", b"[1]", b""])
