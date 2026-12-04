@@ -344,9 +344,22 @@ def restore_response(body: dict[str, JSON], restore: Callable[[str], str]) -> di
             if isinstance(calls, list):
                 for call in calls:
                     if isinstance(call, dict):
-                        _map_tool_call(call, restore, strict=False)
-            _map_call(message, "function_call", "arguments", restore, strict=False)
+                        restore_tool_call(call, restore)
+            restore_function_call(message, restore)
     return out
+
+
+def restore_tool_call(call: dict[str, JSON], restore: Callable[[str], str]) -> None:
+    """`restore` applied in place to one answer tool call's `function.arguments` (as JSON) or `custom.input`,
+    as `restore_response` does; a call of unknown shape is left alone. For a call streamed in fragments, once
+    its arguments are whole."""
+    _map_tool_call(call, restore, strict=False)
+
+
+def restore_function_call(message: dict[str, JSON], restore: Callable[[str], str]) -> None:
+    """`restore` applied in place to `message["function_call"]["arguments"]` (the legacy field) as JSON, as
+    `restore_response` does."""
+    _map_call(message, "function_call", "arguments", restore, strict=False)
 
 
 def restore_strings(value: JSON, restore: Callable[[str], str]) -> JSON:
