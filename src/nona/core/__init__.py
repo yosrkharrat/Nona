@@ -2,7 +2,16 @@
 
 from nona.core.normalize import NormalizedDoc, normalize
 from nona.core.pipeline import DetectorError, Nona
-from nona.core.pseudonymize import Anonymized, AnonymizedConversation, Mapping, Policy, restore
+from nona.core.pseudonymize import (
+    Anonymized,
+    AnonymizedConversation,
+    Mapping,
+    Policy,
+    Restored,
+    StreamRestorer,
+    restore,
+    restore_counted,
+)
 from nona.core.types import Entity, EntityType, Span
 
 __all__ = [
@@ -15,7 +24,10 @@ __all__ = [
     "Nona",
     "NormalizedDoc",
     "Policy",
+    "Restored",
     "Span",
+    "StreamRestorer",
     "normalize",
     "restore",
+    "restore_counted",
 ]

@@ -15,24 +15,30 @@ text, goes upstream as a fresh placeholder (`PHONE_2`) and is restored to exactl
 from __future__ import annotations
 
 import bisect
+import functools
 import itertools
 import re
+import unicodedata
+from collections import Counter
 from collections.abc import Iterable
 from collections.abc import Mapping as AbcMapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
+from types import MappingProxyType
 
 from nona.core.boundaries import (
     ANY_PLACEHOLDER,
     GLUED_PLACEHOLDER,
+    LOOSE_LEFT,
     NAME_TYPES,
+    PROCLITICS,
     composes_after,
     loose_at,
     placeholder_regex,
     strict_at,
 )
 from nona.core.linking import LITERAL_DETECTOR, PIECE_DETECTOR, LinkedEntity, Linker
-from nona.core.normalize import NormalizedDoc, normalize
+from nona.core.normalize import DROPPED, NormalizedDoc, normalize, normalize_cluster
 from nona.core.observe import Stage, observer
 from nona.core.types import Entity, EntityType, Span
 
@@ -106,6 +112,10 @@ class AnonymizedConversation:
     @property
     def texts(self) -> tuple[str, ...]:
         return tuple(m.text for m in self.messages)
+
+    def stream_restorer(self) -> StreamRestorer:
+        """A restorer for an answer to this conversation that arrives in chunks (deep dive D)."""
+        return StreamRestorer(self.mapping)
 
 
 def fold_surface(surface: str) -> str:
@@ -274,36 +284,229 @@ def pseudonymize(
     return pseudonymizer.result().messages[0]
 
 
-def restore(text: str, mapping: Mapping) -> str:
+@dataclass(frozen=True, slots=True)
+class Restored:
+    """A restored text, and per type how many placeholders it held whose number wasn't issued. Its `repr`
+    leaves the text out: it holds personal data (deep dive G)."""
+
+    text: str = field(repr=False)
+    unknown: AbcMapping[EntityType, int]  # read-only; only types with a count; empty when none
+
+    __hash__ = None  # type: ignore[assignment]  # a value, not a key (`unknown` is a dict), like `Mapping`
+
+
+class _Decider:
+    """Restore's decision for one placeholder, shared by the batch and the streaming restorer."""
+
+    def __init__(self, mapping: Mapping) -> None:
+        self._mapping = mapping
+        self.types = frozenset(_canonical_type(p.rsplit("_", 1)[0]) for p in mapping.placeholders)
+        self.regex = placeholder_regex(self.types)
+        self.unknown: Counter[EntityType] = Counter()
+        self._multi_word: dict[str, bool] = {}  # values are personal data: kept no longer than the decider
+
+    def value(self, m: re.Match[str], view: _NormalizedView, *, leave: bool = False) -> str | None:
+        """The value to write for match `m`, or None to leave it as written (always, with `leave`). Counts an
+        issued type's number that wasn't issued as unknown."""
+        etype = _canonical_type(m.group(1))
+        placeholder = f"{etype.value}_{int(m.group(2))}"
+        if placeholder not in self._mapping:
+            self.unknown[etype] += 1
+            return None
+        if leave:
+            return None
+        name = etype in NAME_TYPES
+        if name and not strict_at(m.string, m.start(), m.end()):
+            return None
+        value = self._mapping.value(placeholder)
+        if value not in self._multi_word:
+            self._multi_word[value] = len(normalize(value).text.split()) > 1  # found on the normalized view
+        if self._multi_word[value] and not view.at(m.start(), m.end(), name):
+            return None
+        return value
+
+
+def restore_counted(text: str, mapping: Mapping) -> Restored:
     """Put the original values back for every issued placeholder; leave anything else untouched.
 
     A value is written only where forward propagation would find it again (`core/boundaries.py`): a name at
     strict boundaries (`PERSON_1abc` stays, propagation couldn't catch `Samiabc`), and a multi-word value,
     which propagation looks for on the normalized view, at its boundaries there too (`سَـلPERSON_1` stays:
     normalized, `سل` glues to the name).
+
+    `unknown` counts placeholders of a type present in the mapping whose number wasn't issued: invented by the
+    model (`PERSON_9`), or typed by the user and never issued. A type that isn't in the mapping isn't looked
+    for, so `EMAIL_3` with no e-mail issued isn't counted.
     """
     if not len(mapping):
-        return text
-    types = {_canonical_type(p.rsplit("_", 1)[0]) for p in mapping.placeholders}
+        return Restored(text, MappingProxyType({}))
+    decider = _Decider(mapping)
     view = _NormalizedView(text)
-    multi_word: dict[str, bool] = {}  # per call: values are personal data, never kept across calls
 
     def replace(m: re.Match[str]) -> str:
-        etype = _canonical_type(m.group(1))
-        placeholder = f"{etype.value}_{int(m.group(2))}"
-        if placeholder not in mapping:
-            return m.group(0)
-        name = etype in NAME_TYPES
-        if name and not strict_at(m.string, m.start(), m.end()):
-            return m.group(0)
-        value = mapping.value(placeholder)
-        if value not in multi_word:
-            multi_word[value] = len(normalize(value).text.split()) > 1  # found on the normalized view
-        if multi_word[value] and not view.at(m.start(), m.end(), name):
-            return m.group(0)
-        return value
+        value = decider.value(m, view)
+        return m.group(0) if value is None else value
 
-    return placeholder_regex(types).sub(replace, text)
+    return Restored(decider.regex.sub(replace, text), MappingProxyType(dict(decider.unknown)))
+
+
+def restore(text: str, mapping: Mapping) -> str:
+    """`restore_counted(text, mapping).text`."""
+    return restore_counted(text, mapping).text
+
+
+# A placeholder's boundaries are decided by the first character on each side that isn't soft (`_soft`), on
+# the left also past proclitics: `strict_at` walks back over dropped characters and proclitics, and the
+# normalized view doesn't show what normalizes to nothing. A run of those longer than `_RUN_CAP` next to a
+# placeholder makes the stream leave it as written rather than buffer the run or scan it again on every chunk
+# (the user's choice, 2026-12-03): it never writes a value there, and its time stays linear. Real text never
+# has such runs.
+_RUN_CAP = 256
+# Sent text kept for the left boundary of a later placeholder: a run up to the cap, the character that settles
+# it, and a margin, so the normalized view never starts a grapheme cluster near a placeholder.
+_CONTEXT = _RUN_CAP + 2 + 64
+_SOFT_CATEGORIES = frozenset({"Mn", "Mc", "Me", "Cf"})
+
+
+@functools.lru_cache(maxsize=4096)
+def _soft(c: str) -> bool:
+    """A character that doesn't settle a boundary yet: one that can still join the grapheme cluster before it
+    (marks, joiners), or one the normalized view doesn't show: dropped by normalization, or a letter that
+    normalizes to nothing (`ﹷ`, an Arabic presentation form of a tatweel with a haraka). On the normalized
+    view, where a multi-word value is checked, the boundary is the first character after those."""
+    return c in DROPPED or unicodedata.category(c) in _SOFT_CATEGORIES or not normalize_cluster(c)
+
+
+def _prefix_pattern(etype: EntityType) -> str:
+    """Every prefix of a placeholder of this type, up to a complete one: `P(?:E(?:…(?:[ _]?\\d{0,6})?)?)?`."""
+    rest = r"[ _]?\d{0,6}"
+    for c in reversed(etype.value):
+        rest = ("[ _]" if c == "_" else re.escape(c)) + f"(?:{rest})?"
+    return rest
+
+
+class StreamRestorer:
+    """`restore` for a text that arrives in chunks (deep dive D): for any way of cutting a text into chunks,
+    `feed(c1) + … + feed(cn) + flush()` is `restore(text, mapping)`, and `unknown` counts what
+    `restore_counted` counts. Except next to a run of more than `_RUN_CAP` soft characters (or proclitics, on
+    the left), where it leaves the placeholder as written.
+
+    It holds back only what future text could still change: a tail that could grow into a placeholder (`PER`,
+    `person `, `PHONE_1` before a possible second digit), and a finished placeholder followed only by
+    characters that don't settle its right boundary yet (tatweels, marks, joiners). The last `_CONTEXT`
+    characters already sent are kept for the left boundary of a later placeholder. Its `repr` shows nothing:
+    what it holds is the model's text, and its mapping holds personal data.
+    """
+
+    __slots__ = ("_context", "_decider", "_pending", "_prefix")
+
+    def __init__(self, mapping: Mapping) -> None:
+        self._decider = _Decider(mapping) if len(mapping) else None
+        self._prefix = (
+            re.compile(
+                LOOSE_LEFT
+                + "(?:"
+                + "|".join(_prefix_pattern(t) for t in sorted(self._decider.types))
+                + r")\Z",
+                re.IGNORECASE,  # the same case folding as `placeholder_regex`
+            )
+            if self._decider is not None
+            else None
+        )
+        self._context = ""  # sent, as the model wrote it
+        self._pending = ""  # not sent yet
+
+    def __repr__(self) -> str:
+        return "<StreamRestorer>"
+
+    @property
+    def unknown(self) -> dict[EntityType, int]:
+        """Placeholders of an issued type whose number wasn't issued, per type, counted when sent."""
+        if self._decider is None:
+            return {}
+        return {etype: n for etype, n in self._decider.unknown.items() if n}
+
+    def feed(self, chunk: str) -> str:
+        """The restored text that no later chunk can change, possibly empty."""
+        if self._decider is None or self._prefix is None:
+            return chunk
+        window = self._context + self._pending + chunk
+        base = len(self._context)
+        hold = _hold(self._decider, self._prefix, window, base)
+        sent = _send(self._decider, window, base, hold)
+        self._keep(window, hold)
+        return sent
+
+    def flush(self) -> str:
+        """Everything still held, restored as at the end of the text. The restorer then starts a new text."""
+        if self._decider is None:
+            return ""
+        window = self._context + self._pending
+        sent = _send(self._decider, window, len(self._context), len(window))
+        self._context = self._pending = ""
+        return sent
+
+    def _keep(self, window: str, hold: int) -> None:
+        self._context = window[max(0, hold - _CONTEXT) : hold]
+        self._pending = window[hold:]
+
+
+def _hold(decider: _Decider, prefix: re.Pattern[str], window: str, base: int) -> int:
+    """Where the part of `window[base:]` that future chunks could still change starts."""
+    tail = prefix.search(window, base)
+    hold = len(window) if tail is None else tail.start()
+    for m in decider.regex.finditer(window, base):
+        if m.start() >= hold:
+            break
+        if m.end() > hold:
+            return m.start()
+        after = _run_after(window, m.end())
+        if m.end() + after == len(window) and after <= _RUN_CAP:  # only soft characters follow, so far
+            return m.start()
+    return hold
+
+
+def _run_after(window: str, end: int) -> int:
+    """How many soft characters follow `end`, counted up to `_RUN_CAP + 1`."""
+    n = 0
+    while end + n < len(window) and n <= _RUN_CAP and _soft(window[end + n]):
+        n += 1
+    return n
+
+
+def _run_before(window: str, start: int, *, name: bool) -> int:
+    """How many characters before `start` don't settle its left boundary, counted up to `_RUN_CAP + 1`: soft
+    ones, and for a name up to two proclitics, which `strict_at` walks back over (a third one settles it).
+    Any other placeholder's left boundary is the first character that isn't soft."""
+    n = proclitics = 0
+    while start - n > 0 and n <= _RUN_CAP:
+        c = window[start - n - 1]
+        if c in PROCLITICS and name and proclitics < 2:
+            proclitics += 1
+        elif not _soft(c):
+            break
+        n += 1
+    return n
+
+
+def _send(decider: _Decider, window: str, base: int, hold: int) -> str:
+    """`window[base:hold]` restored, each decision judged on the whole window."""
+    view = _NormalizedView(window)
+    parts: list[str] = []
+    pos = base
+    for m in decider.regex.finditer(window, base):
+        if m.start() >= hold:
+            break
+        name = _canonical_type(m.group(1)) in NAME_TYPES
+        long_run = (
+            _run_before(window, m.start(), name=name) > _RUN_CAP or _run_after(window, m.end()) > _RUN_CAP
+        )
+        value = decider.value(m, view, leave=long_run)
+        if value is not None:
+            parts += [window[pos : m.start()], value]
+            pos = m.end()
+    parts.append(window[pos:hold])
+    return "".join(parts)
 
 
 class _NormalizedView:
