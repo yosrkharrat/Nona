@@ -1,0 +1,227 @@
+"""End to end: the real `nona serve` in front of a real local model (Ollama), streamed and not.
+
+Run by hand, never in CI: see README.md. The tests never start, stop or pull anything in Ollama.
+"""
+
+from __future__ import annotations
+
+import os
+import socket
+import subprocess
+import sys
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+import httpx
+import pytest
+from openai import OpenAI
+
+from nona.config import build, load_config
+from nona.core.pseudonymize import restore
+
+UPSTREAM = os.environ.get("NONA_E2E_UPSTREAM", "")
+MODEL = os.environ.get("NONA_E2E_MODEL", "")
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.skipif(
+        not (UPSTREAM and MODEL), reason="set NONA_E2E_UPSTREAM and NONA_E2E_MODEL (tests/e2e/README.md)"
+    ),
+]
+
+SEED = 20261205
+# Synthetic. "Je m'appelle" is the cue that lets NER-disabled detection find the name; the last sentence makes
+# a small model repeat the three placeholders, so the restorer has something to restore.
+TEXT = (
+    "Je m'appelle Hedi Mzoughi, mon numéro est +216 22 345 678 et mon e-mail hedi.mzoughi@example.tn. "
+    "Recopie ces trois informations telles quelles, sans rien changer."
+)
+VALUES = (
+    "Hedi Mzoughi",
+    "Mzoughi",
+    "Hedi",
+    "+216 22 345 678",
+    "+216 22345678",
+    "+21622345678",
+    "216 22 345 678",
+    "22 345 678",
+    "22345678",
+    "hedi.mzoughi@example.tn",
+)
+STARTUP_S = 30
+
+
+@dataclass(frozen=True)
+class Server:
+    base_url: str
+    log: Path
+    config: Path
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _tail(log: Path, n: int = 20) -> str:
+    return "\n".join(log.read_text(errors="replace").splitlines()[-n:])
+
+
+def _write_config(path: Path, upstream: str) -> Path:
+    path.write_text(
+        f"detection:\n  ner: disabled\nlogging:\n  level: debug\nupstream:\n  base_url: {upstream}\n"
+    )
+    return path
+
+
+def start_server(config: Path, log: Path, port: int) -> subprocess.Popen[bytes]:
+    """`nona serve` as a subprocess, stdout and stderr merged into `log`; returns once `/healthz` answers.
+
+    Raises `RuntimeError` at once, with the exit code and the log's tail, if the process exits first."""
+    with log.open("wb") as sink:
+        proc = subprocess.Popen(  # noqa: S603 - our own interpreter and arguments
+            [sys.executable, "-m", "nona.cli", "serve", "--config", str(config), "--port", str(port)],
+            stdout=sink,
+            stderr=subprocess.STDOUT,
+        )
+    deadline = time.monotonic() + STARTUP_S
+    while time.monotonic() < deadline:
+        code = proc.poll()
+        if code is not None:
+            raise RuntimeError(f"nona serve exited with code {code}:\n{_tail(log)}")
+        try:
+            if httpx.get(f"http://127.0.0.1:{port}/healthz", timeout=1).status_code == 200:
+                return proc
+        except httpx.TransportError:
+            time.sleep(0.2)
+    stop_server(proc)
+    raise RuntimeError(f"nona serve not ready after {STARTUP_S} s:\n{_tail(log)}")
+
+
+def stop_server(proc: subprocess.Popen[bytes]) -> None:
+    """Terminate, kill after 10 s, and check the process is gone."""
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=10)
+    assert proc.returncode is not None
+
+
+def _upstream_ready() -> None:
+    try:
+        listing = httpx.get(f"{UPSTREAM}/models", timeout=5)
+    except httpx.TransportError as e:
+        pytest.fail(f"Ollama not reachable at {UPSTREAM}: start it with `OLLAMA_HOST=… ollama serve` ({e})")
+    names = {m.get("id") for m in listing.json().get("data", [])}
+    if MODEL not in names:
+        pytest.fail(f"model {MODEL!r} not in Ollama's list {sorted(map(str, names))}: pull it first")
+
+
+@pytest.fixture(scope="module")
+def nona_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Server]:
+    _upstream_ready()
+    root = tmp_path_factory.mktemp("e2e")
+    config = _write_config(root / "nona.yaml", UPSTREAM)
+    log = root / "nona.log"
+    port = _free_port()
+    proc = start_server(config, log, port)
+    try:
+        yield Server(base_url=f"http://127.0.0.1:{port}/v1", log=log, config=config)
+    finally:
+        stop_server(proc)
+
+
+def test_stream_and_json_restore_like_the_library(nona_server: Server) -> None:
+    request = {
+        "model": MODEL,
+        "messages": [{"role": "user", "content": TEXT}],
+        "temperature": 0,
+        "seed": SEED,
+        "max_tokens": 120,
+    }
+    # 1. what Nona would send upstream
+    dry = httpx.post(
+        f"{nona_server.base_url}/chat/completions", json=request, headers={"X-Nona-Dry-Run": "true"}
+    )
+    dry.raise_for_status()
+    outgoing = dry.json()
+    sent = outgoing["messages"][0]["content"]
+    for placeholder in ("PERSON_1", "PHONE_1", "EMAIL_1"):
+        assert placeholder in sent
+    assert not [v for v in VALUES if v in sent]
+
+    # 2. the library's own mapping for the same text (Nona is deterministic)
+    profile = build(load_config(nona_server.config)).profiles["default"]
+    conversation = profile.anonymize_messages([TEXT])
+    assert conversation.texts[0] == sent
+    mapping = conversation.mapping
+
+    # 3. what the model really says to that anonymized request
+    def ask() -> str:
+        reply = httpx.post(f"{UPSTREAM}/chat/completions", json=outgoing, timeout=120)
+        reply.raise_for_status()
+        return reply.json()["choices"][0]["message"]["content"]
+
+    raw = ask()
+    # Observed on 2026-12-05 (qwen2.5:0.5b on Ollama 0.40.17): the same request twice at temperature 0 with a
+    # seed gives the same answer, so the strict comparison below holds. If this ever fails, the model is not
+    # deterministic here and the restored text can only be checked loosely.
+    assert ask() == raw, "Ollama is not deterministic at temperature 0 here; see the comment above"
+    expected = restore(raw, mapping)
+    assert expected != raw, "the model's answer holds no placeholder, nothing to restore"
+
+    # 4. the same request through Nona, as a client would send it
+    client = OpenAI(base_url=nona_server.base_url, api_key="unused", max_retries=0)
+    params = {
+        "model": MODEL,
+        "messages": request["messages"],
+        "temperature": 0,
+        "seed": SEED,
+        "max_tokens": 120,
+    }
+    answer = client.chat.completions.create(**params, stream=False)  # type: ignore[call-overload]
+    json_text = answer.choices[0].message.content
+    parts: list[str] = []
+    finish = None
+    with client.chat.completions.create(**params, stream=True) as stream:  # type: ignore[call-overload]
+        for chunk in stream:
+            if chunk.choices:
+                parts.append(chunk.choices[0].delta.content or "")
+                finish = chunk.choices[0].finish_reason or finish
+    stream_text = "".join(parts)
+
+    # 5. strict check
+    assert finish is not None, "no chunk carried a finish_reason"
+    assert json_text == expected
+    assert stream_text == expected
+    assert not [v for v in VALUES if v in raw]
+
+
+def test_logs_hold_no_personal_value(nona_server: Server) -> None:
+    """FR-19. Runs after the main test (file order), so the log holds its requests."""
+    log = nona_server.log.read_text(errors="replace")
+    assert "/v1/chat/completions" in log, "no request line in the log: the check would be vacuous"
+    assert not [v for v in VALUES if v in log]
+
+
+def test_serve_that_exits_is_reported(tmp_path: Path) -> None:
+    config = tmp_path / "bad.yaml"
+    config.write_text("detection:\n  ner: sometimes\n")
+    with pytest.raises(RuntimeError, match=r"exited with code [1-9]"):
+        start_server(config, tmp_path / "bad.log", _free_port())
+
+
+def test_server_is_stopped_after_the_test(tmp_path: Path) -> None:
+    config = _write_config(tmp_path / "nona.yaml", "http://127.0.0.1:9/v1")
+    port = _free_port()
+    proc = start_server(config, tmp_path / "nona.log", port)
+    stop_server(proc)
+    assert proc.returncode is not None
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", port))
