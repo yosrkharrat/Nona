@@ -3,7 +3,7 @@
 **A local proxy that strips personal data before it reaches an LLM, and puts it back in the answer.**
 Built for messy, mixed-language text: French, English, Arabic, Tunisian Darija, Arabizi.
 
-> 🚧 **Status: early development.** The core library, names with GLiNER and the non-streaming OpenAI-compatible proxy are in (S0–S5), and the benchmark measures what leaves the proxy. Streaming is next.
+> 🚧 **Status: early development.** The core library, names with GLiNER and the OpenAI-compatible proxy, streaming included, are in (S0–S5, S6 in progress), and the benchmark measures what leaves the proxy.
 
 ```
 You type:        "3andi rendez-vous m3a Sami Trabelsi ghodwa, a3tih 22 123 456"
