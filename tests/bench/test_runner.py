@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -10,7 +11,8 @@ import pytest
 
 from nona.bench.dataset import Conversation, dumps_jsonl, load_jsonl, parse_conversation
 from nona.bench.metrics import Rate
-from nona.bench.runner import causal_payloads, run, summary
+from nona.bench.restoration import Restoration
+from nona.bench.runner import Run, causal_payloads, format_table, run, summary
 from nona.bench.systems import IdentitySystem, NonaSystem
 from nona.cli import is_frozen, main
 from nona.core import Entity, EntityType, Nona
@@ -79,6 +81,101 @@ def test_bench_prints_a_table_and_writes_results(
     raw = (out / "raw" / "mini-identity.jsonl").read_text(encoding="utf-8").splitlines()
     assert len(raw) == result["dataset"]["mentions"]
     assert {json.loads(line)["outcome"] for line in raw} == {"leaked"}
+
+
+RESTORATION = Restoration(
+    failures=Rate(2, 40),
+    restorable_spelling=1,
+    other_spelling=1,
+    unknown=3,
+    mismatches=(),
+    used=20,
+    recorded=25,
+    conversations=30,
+    stale=("dev-0004",),
+    authors=("agent a", "agent b"),
+)
+
+
+def _with(restoration: Restoration | None) -> Run:
+    return dataclasses.replace(run(IdentitySystem(), "x", FIXTURE), restoration=restoration)
+
+
+def test_summary_restoration_is_null_off_the_wire() -> None:
+    assert summary(run(IdentitySystem(), "dev", DEV))["restoration"] is None
+
+
+def test_summary_restoration_shape() -> None:
+    restoration = dataclasses.replace(RESTORATION, mismatches=("dev-0007",))
+    assert summary(_with(restoration))["restoration"] == {
+        "failure_rate": {"rate": 0.05, "hits": 2, "total": 40},
+        "misses": {"restorable_spelling": 1, "other_spelling": 1},
+        "unknown_placeholders": 3,
+        "stream_mismatches": ["dev-0007"],
+        "coverage": {"used": 20, "recorded": 25, "conversations": 30, "stale": ["dev-0004"]},
+        "answers_by": ["agent a", "agent b"],
+    }
+
+
+def test_table_prints_restoration_or_na() -> None:
+    assert "Restoration failure rate        n/a" in format_table(run(IdentitySystem(), "x", FIXTURE))
+    table = format_table(_with(RESTORATION))
+    assert "Restoration failure rate        5.0% (2/40)" in table
+    assert "  restorable spelling / other   1 / 1" in table
+    assert "Unknown placeholders            3" in table
+    assert "Answers used                    20/25 of 30, by agent a, agent b" in table
+    assert "Stale answers: dev-0004" in table
+    assert "STREAM MISMATCH" not in table
+    mismatched = format_table(_with(dataclasses.replace(RESTORATION, mismatches=("dev-0007", "dev-0009"))))
+    assert "STREAM MISMATCH in 2 conversations: dev-0007, dev-0009" in mismatched
+
+
+def test_table_says_when_there_is_nothing_to_rate() -> None:
+    empty = Restoration(Rate(0, 0), 0, 0, 0, (), 0, 0, 30, (), ())
+    table = format_table(_with(empty))
+    assert "Restoration failure rate        — (no answers)" in table
+    assert "Answers used                    0/0 of 30\n" in table
+    assert "Stale answers" not in table
+    no_placeholder = format_table(_with(dataclasses.replace(empty, used=1, recorded=1, authors=("a",))))
+    assert "Restoration failure rate        — (no placeholders written)" in no_placeholder
+
+
+def test_bench_cli_exits_1_on_a_stream_mismatch(
+    data_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mismatch is a bug: printed loudly, exit 1, but only once every system ran and wrote its outputs."""
+    broken = dataclasses.replace(RESTORATION, mismatches=("dev-0001",))
+    monkeypatch.setattr("nona.bench.runner.restore_pass", lambda *_: broken)
+    out = tmp_path / "results"
+    args = [
+        "bench",
+        "--systems",
+        "nona,identity",
+        "--split",
+        "mini",
+        "--data",
+        str(data_dir),
+        "--out",
+        str(out),
+    ]
+    assert main(args) == 1
+    captured = capsys.readouterr()
+    assert "STREAM MISMATCH in 1 conversations: dev-0001" in captured.err
+    assert "system=identity" in captured.out
+    assert (out / "mini-nona.json").is_file()
+    assert (out / "mini-identity.json").is_file()
+
+
+def test_bench_cli_reads_the_answers_beside_the_split(
+    data_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (data_dir / "answers").mkdir()
+    (data_dir / "answers" / "mini.jsonl").write_text("not json\n", encoding="utf-8")
+    args = ["bench", "--systems", "nona", "--split", "mini", "--data", str(data_dir), "--out", str(tmp_path)]
+    assert main(args) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("error: ")
+    assert "mini.jsonl:1" in err
 
 
 def test_bench_rejects_unknown_systems(capsys: pytest.CaptureFixture[str]) -> None:

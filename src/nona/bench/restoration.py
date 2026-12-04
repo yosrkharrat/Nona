@@ -1,5 +1,6 @@
-"""Helpers for the restoration failure rate (#132): what the model's answer says about placeholders, how a
-mock upstream words it, and how the client's side is read back. Pure: no proxy app stack is imported.
+"""The restoration failure rate (#132): what the model's answer says about placeholders, how a mock upstream
+words it, how the client's side is read back, and the restore pass that replays recorded answers through a
+system on the wire. Pure: no proxy app stack is imported.
 
 A placeholder in an answer is `refers` when it names an issued (type, number). Of those, the ones the
 restorer's own matcher accepts are a `restorable_spelling`; the others (`Person #1`, `PERSON-1`) are an
@@ -15,14 +16,19 @@ import itertools
 import json
 import random
 import re
+import zlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from nona.bench.dataset import Conversation
+from nona.bench.metrics import Rate
 from nona.core.boundaries import TYPED_PLACEHOLDER, placeholder_regex
 from nona.core.types import EntityType
 from nona.proxy.sse import EventDecoder
+
+if TYPE_CHECKING:  # `nona.bench.answers` imports this module
+    from nona.bench.answers import Answer
 
 _NAMES = "|".join(sorted((t.value.replace("_", "[ _-]") for t in EntityType), key=len, reverse=True))
 # No left boundary (glued forms count), case-insensitive, Unicode digits, like the restorer's own `\d`.
@@ -201,3 +207,81 @@ def assembled_content(body: bytes) -> str:
     if not done:
         raise ValueError("the stream ended without [DONE]")
     return "".join(parts)
+
+
+@runtime_checkable
+class Exchanger(Protocol):
+    """A system on the wire: it can send a request and give back what the upstream and the client got."""
+
+    @property
+    def name(self) -> str: ...
+
+    def exchange(self, conversation: Conversation, reply: Reply | None = None) -> Exchange: ...
+
+
+@dataclass(frozen=True, slots=True)
+class Restoration:
+    """`failures`: placeholders still seen by the client / placeholders the answers wrote that refer to an
+    issued one (JSON answers). The misses by spelling and the unknown placeholders come from the same answers.
+    `mismatches`: conversations whose streamed text differs from the JSON one; must be empty."""
+
+    failures: Rate
+    restorable_spelling: int
+    other_spelling: int
+    unknown: int
+    mismatches: tuple[str, ...]
+    used: int
+    recorded: int
+    conversations: int
+    stale: tuple[str, ...]
+    authors: tuple[str, ...]
+
+
+def restore_pass(
+    system: Exchanger, conversations: Sequence[Conversation], answers: Mapping[str, Answer]
+) -> Restoration:
+    """Each answer whose fingerprint matches what `system` sends upstream for its conversation's last request
+    is replayed twice, as a JSON completion and as a stream cut inside its placeholders (seeded by the id). An
+    answer recorded against `system` that no longer matches, or for an id not in `conversations`, is stale."""
+    failures = Rate(0, 0)
+    restorable = other = unknown = 0
+    mismatches: list[str] = []
+    stale: list[str] = []
+    authors: set[str] = set()
+    used = 0
+    for conversation in conversations:
+        answer = answers.get(conversation.id)
+        request = last_request(conversation)
+        if answer is None or request is None:
+            continue
+        j = system.exchange(request, Reply(answer.answer))
+        if fingerprint(j.messages) != answer.fingerprint:
+            if answer.system == system.name:
+                stale.append(conversation.id)
+            continue
+        pieces = stream_pieces(answer.answer, zlib.crc32(conversation.id.encode()))
+        s = system.exchange(request, Reply(answer.answer, pieces))
+        ids = issued(j.messages)
+        written, seen = tally(answer.answer, ids), tally(j.received, ids)
+        failures += Rate(seen.refers, written.refers)
+        restorable += seen.restorable_spelling
+        other += seen.other_spelling
+        unknown += written.unknown
+        if s.received != j.received:
+            mismatches.append(conversation.id)
+        used += 1
+        authors.add(answer.author)
+    known = {c.id for c in conversations}
+    stale += (a.id for a in answers.values() if a.id not in known and a.system == system.name)
+    return Restoration(
+        failures=failures,
+        restorable_spelling=restorable,
+        other_spelling=other,
+        unknown=unknown,
+        mismatches=tuple(mismatches),
+        used=used,
+        recorded=len(answers),
+        conversations=len(conversations),
+        stale=tuple(sorted(stale)),
+        authors=tuple(sorted(authors)),
+    )

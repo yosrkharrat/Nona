@@ -1,27 +1,38 @@
-"""The measuring helpers of the restoration failure rate (#132): placeholder matcher, splitter, SSE bodies."""
+"""The restoration failure rate (#132): placeholder matcher, splitter, SSE bodies, and the restore pass."""
 
 from __future__ import annotations
 
 import dataclasses
 import hashlib
 import itertools
+import zlib
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from nona.bench.answers import Answer
 from nona.bench.dataset import Conversation, Turn, load_jsonl
+from nona.bench.metrics import Rate
 from nona.bench.restoration import (
+    Exchange,
+    Exchanger,
+    Reply,
     Tally,
     assembled_content,
     completion_sse,
     fingerprint,
     issued,
     last_request,
+    restore_pass,
     stream_pieces,
     tally,
 )
+from nona.bench.systems import IdentitySystem
+from nona.bench.systems.proxy import ProxySystem, bench_config
+from nona.config import build
 from nona.core import EntityType
 
 DEV = Path(__file__).resolve().parents[2] / "bench" / "data" / "dev.jsonl"
@@ -143,3 +154,156 @@ def test_assembled_content_reads_the_first_choice_only() -> None:
         '{"choices": [{"delta": {"role": "assistant", "content": null}}]}',
     )
     assert assembled_content(body) == "a"
+
+
+# --------------------------------------------------------------------------- the restore pass
+
+LOADED = build(bench_config("disabled"))
+AUTHOR = "test author"
+
+
+FAKE_MESSAGES = [{"role": "user", "content": "Rappelle PERSON_1"}]
+
+
+class FakeExchanger:
+    """Answers every request with the same messages; the client gets the reply's text as is, or what
+    `received` makes of the reply. Records the replies it got."""
+
+    def __init__(self, name: str = "nona", received: Callable[[Reply | None], str] | None = None) -> None:
+        self._name = name
+        self._received = received
+        self.replies: list[Reply | None] = []
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    def exchange(self, conversation: Conversation, reply: Reply | None = None) -> Exchange:
+        self.replies.append(reply)
+        text = "ok" if reply is None else reply.text
+        if self._received is not None:
+            text = self._received(reply)
+        return Exchange([dict(m) for m in FAKE_MESSAGES], text)
+
+
+def _answer(c: Conversation, text: str, *, system: str = "nona", print_: str | None = None) -> Answer:
+    return Answer(c.id, print_ or fingerprint(FAKE_MESSAGES), system, text, AUTHOR)
+
+
+def _recorded(system: ProxySystem, c: Conversation, text: str) -> Answer:
+    request = last_request(c)
+    assert request is not None
+    return Answer(c.id, fingerprint(system.exchange(request).messages), system.name, text, AUTHOR)
+
+
+def test_systems_on_the_wire_are_exchangers() -> None:
+    assert isinstance(ProxySystem(LOADED, name="nona"), Exchanger)
+    assert isinstance(FakeExchanger(), Exchanger)
+    assert not isinstance(IdentitySystem(), Exchanger)
+
+
+def test_restore_pass_counts_what_the_user_still_sees() -> None:
+    """Exact: restored. Glued to a word: the restorer refuses it on purpose, a restorable spelling. A near
+    miss: a spelling the restorer doesn't read. Both still seen by the user."""
+    system = ProxySystem(LOADED, name="nona")
+    c = _conversation(("user", "Rappelle Sami Trabelsi demain"))
+    a = _recorded(system, c, "Merci PERSON_1, et MonsieurPERSON_1 et Person #1.")
+    r = restore_pass(system, [c], {c.id: a})
+    assert r.failures == Rate(2, 3)
+    assert (r.restorable_spelling, r.other_spelling, r.unknown) == (1, 1, 0)
+    assert r.mismatches == ()
+    assert (r.used, r.recorded, r.conversations, r.stale, r.authors) == (1, 1, 1, (), (AUTHOR,))
+
+
+def test_restore_pass_counts_an_unissued_number_apart() -> None:
+    system = ProxySystem(LOADED, name="nona")
+    c = _conversation(("user", "Rappelle Sami Trabelsi demain"))
+    r = restore_pass(system, [c], {c.id: _recorded(system, c, "PERSON_1 et PERSON_7")})
+    assert (r.failures, r.unknown) == (Rate(0, 1), 1)
+
+
+def test_stream_cut_inside_placeholders_matches_json() -> None:
+    """Twenty dev conversations, each answered with every placeholder its request issued, streamed in pieces
+    cut inside each placeholder: the client gets the same text as from the JSON answer, all restored."""
+    system = ProxySystem(LOADED, name="nona")
+    answers: dict[str, Answer] = {}
+    picked: list[Conversation] = []
+    for c in load_jsonl(DEV):
+        request = last_request(c)
+        if request is None:
+            continue
+        messages = system.exchange(request).messages
+        ids = sorted(issued(messages))
+        if not ids:
+            continue
+        text = "Bien noté : " + ", ".join(f"{t.value}_{n}" for t, n in ids) + "."
+        answers[c.id] = Answer(c.id, fingerprint(messages), system.name, text, AUTHOR)
+        picked.append(c)
+        if len(picked) == 20:
+            break
+    r = restore_pass(system, picked, answers)
+    assert r.used == 20
+    assert r.mismatches == ()
+    assert r.failures.total > 20
+    assert r.failures.hits == 0
+
+
+def test_awkward_answer_streams_like_json() -> None:
+    system = ProxySystem(LOADED, name="nona")
+    c = _conversation(("user", "bonjour"))
+    r = restore_pass(system, [c], {c.id: _recorded(system, c, 'Ligne 1\r\nIl a dit "oui" 🙂')})
+    assert r.used == 1
+    assert r.mismatches == ()
+    assert r.failures == Rate(0, 0)
+
+
+def test_restore_pass_replays_the_answer_as_json_then_seeded_pieces() -> None:
+    fake = FakeExchanger()
+    c = _conversation(("user", "a"), ("assistant", "b"))
+    text = "Merci PERSON_1, à bientôt."
+    restore_pass(fake, [c], {c.id: _answer(c, text)})
+    assert fake.replies == [Reply(text), Reply(text, stream_pieces(text, zlib.crc32(c.id.encode())))]
+
+
+def test_a_stream_that_differs_is_a_mismatch() -> None:
+    fake = FakeExchanger(received=lambda reply: "x" if reply is not None and reply.pieces else "y")
+    convs = load_jsonl(DEV)[:2]
+    r = restore_pass(fake, convs, {c.id: _answer(c, "PERSON_1") for c in convs})
+    assert r.mismatches == tuple(c.id for c in convs)
+
+
+def test_stale_answer_is_listed_for_its_own_system_only() -> None:
+    c = load_jsonl(DEV)[0]
+    answer = _answer(c, "PERSON_1", system="nona-ner", print_="0" * 64)
+    ner = restore_pass(FakeExchanger("nona-ner"), [c], {c.id: answer})
+    assert (ner.stale, ner.used, ner.recorded) == ((c.id,), 0, 1)
+    nona = restore_pass(FakeExchanger("nona"), [c], {c.id: answer})
+    assert (nona.stale, nona.used, nona.recorded) == ((), 0, 1)
+    assert nona.failures == Rate(0, 0)
+
+
+def test_answer_for_an_unknown_id_is_stale() -> None:
+    convs = load_jsonl(DEV)[:1]
+    ghost = dataclasses.replace(convs[0], id="dev-9999")
+    answers = {"dev-9999": _answer(ghost, "PERSON_1")}
+    r = restore_pass(FakeExchanger("nona"), convs, answers)
+    assert (r.stale, r.used, r.recorded, r.conversations) == (("dev-9999",), 0, 1, 1)
+    assert restore_pass(FakeExchanger("nona-ner"), convs, answers).stale == ()
+
+
+def test_no_answers_gives_empty_coverage() -> None:
+    fake = FakeExchanger()
+    conversations: Sequence[Conversation] = load_jsonl(DEV)[:5]
+    r = restore_pass(fake, conversations, {})
+    assert (r.used, r.recorded, r.conversations, r.failures.value) == (0, 0, len(conversations), None)
+    assert (r.mismatches, r.stale, r.authors) == ((), (), ())
+    assert fake.replies == []
+
+
+def test_authors_are_sorted_and_distinct() -> None:
+    convs = load_jsonl(DEV)[:3]
+    answers = {
+        c.id: dataclasses.replace(_answer(c, "PERSON_1"), author=author)
+        for c, author in zip(convs, ("b", "a", "b"), strict=True)
+    }
+    assert restore_pass(FakeExchanger(), convs, answers).authors == ("a", "b")
