@@ -1,8 +1,9 @@
 """FR-19 (ADR-0005, deep dive G): no gold value, nor a hash of one, appears in Nona's telemetry.
 
 Every `dev` conversation goes through the app: answers that echo the masked prompt (so restore runs),
-upstream errors that quote it, dry runs. Then requests built to provoke a leak: personal data in the path, in
-a header, in a body the app refuses, and in the message of a detector's exception. The haystack is every span
+upstream errors that quote it, dry runs; then once more streamed, the echo cut every 3 characters. Then
+requests built to provoke a leak: personal data in the path, in a header, in a body the app refuses, and in
+the message of a detector's exception. The haystack is every span
 (name, attributes, events, status, resource), every log line (Nona's JSON logs, and every stdlib logger at
 DEBUG, httpx's included), and a `/metrics` scrape. uvicorn doesn't run here: its access log prints the path
 and query string, so `nona serve` (#114) must turn it off.
@@ -31,6 +32,7 @@ from nona.core.pipeline import DetectorError, Nona
 from nona.core.pseudonymize import AnonymizedConversation
 from nona.proxy.app import ProxySettings, create_app
 from nona.proxy.telemetry import Telemetry
+from tests.proxy.sse_answers import chunks, sse
 from tests.proxy.test_chat import UPSTREAM, completion
 
 DEV = Path(__file__).resolve().parents[2] / "bench" / "data" / "dev.jsonl"
@@ -70,10 +72,15 @@ class Echo:
         self.errors = False
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
-        sent = json.loads(request.content)["messages"][-1]["content"]
+        body = json.loads(request.content)
+        sent = body["messages"][-1]["content"]
         if self.errors:
             return httpx.Response(400, json={"error": {"message": f"bad prompt: {sent}", "type": "x"}})
-        return httpx.Response(200, json=completion(f"About {sent}: done."))
+        answer = completion(f"About {sent}: done.")
+        if body.get("stream"):  # cut every 3 characters, so placeholders arrive in pieces
+            events = sse(chunks(answer, range(3, len(f"About {sent}: done."), 3)))
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=events)
+        return httpx.Response(200, json=answer)
 
 
 class Leaking:
@@ -118,6 +125,19 @@ def test_no_gold_value_in_telemetry(upstream: respx.MockRouter, caplog: pytest.L
             client.post("/v1/chat/completions", json=body, headers=headers)
             assert client.post("/v1/nona/anonymize", json={"text": c.turns[0].text}).status_code == 200
             requests += 2
+        for i, c in enumerate(conversations):  # once more, streamed
+            body = {
+                "model": "m",
+                "messages": [{"role": t.role, "content": t.text} for t in c.turns],
+                "stream": True,
+            }
+            echo.errors = i % 5 == 0
+            response = client.post("/v1/chat/completions", json=body)
+            assert response.status_code == (400 if echo.errors else 200)
+            assert response.headers["content-type"].startswith(
+                "application/json" if echo.errors else "text/event-stream"
+            )
+            requests += 1
         # ASCII, so it can go in a header as is
         value = next(
             e.value for c in conversations for e in c.entities if "@" in e.value and e.value.isascii()

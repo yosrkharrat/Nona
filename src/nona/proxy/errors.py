@@ -18,7 +18,6 @@ ErrorCode = Literal[
     "nona_invalid_request",
     "nona_method_not_allowed",
     "nona_not_found",
-    "nona_stream_not_supported",
     "nona_unsupported_content",
     "nona_upstream_timeout",
     "nona_upstream_unavailable",
