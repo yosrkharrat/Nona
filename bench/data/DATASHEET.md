@@ -104,7 +104,9 @@ with a user turn. `nona bench` replays them through the proxy to measure the res
   [`answers/PROMPT.md`](answers/PROMPT.md) and the anonymized requests that `nona-ner` sent upstream.
 - **Against which system.** `nona-ner`. Each line carries a fingerprint of the messages the upstream
   received; an answer whose fingerprint no longer matches is stale and is not used.
-- Recorded: (filled in after the first recording: date, model, count)
+- **Recorded.** 2026-12-04, by five Claude Code subagents on `claude-opus-5-5`: 277 answers, one per `dev`
+  conversation, all current. Answers are in the conversation's language or mix (French, English, Arabic,
+  Darija in Arabic script and in Arabizi); 210 of them repeat at least one placeholder.
 - **What they describe.** Claude's answers only. The rate says nothing about how other models write
   placeholders.
 - **`test`.** No answers yet; they wait for S7.
