@@ -96,9 +96,11 @@ jobs:
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           enable-cache: true
-          cache-suffix: bench  # its own uv cache, with the spaCy models (~970 MB)
+          cache-suffix: ner-bench  # its own uv cache, with torch and the spaCy models (~970 MB)
           prune-cache: false  # pruning drops downloaded wheels, so the models would be fetched on every run
-      - run: uv sync --locked --group bench
+      # With the `ner` extra too: the environment the README builds to run Nona and the baselines side by side.
+      - run: uv sync --locked --extra ner --group bench
+      - run: uv run python -c "import gliner, presidio_analyzer, spacy"
       - run: uv run pytest tests/baselines
 
   audit:

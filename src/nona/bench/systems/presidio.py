@@ -1,4 +1,5 @@
-"""Microsoft Presidio, the baseline Nona is compared with (FR-23, 04 §F). Needs `uv sync --group bench`.
+"""Microsoft Presidio, the baseline Nona is compared with (FR-23, 04 §F). Needs the `bench` group
+(`INSTALL_HINT`).
 
 - `presidio`: Presidio as shipped. English spaCy (`en_core_web_lg`), the default recognizers, the default
   anonymizer (each value becomes `<ENTITY_TYPE>`). What most users get from `AnalyzerEngine()`.
@@ -32,8 +33,8 @@ RIB_PATTERN = r"(?<!\d)\d{2}[ -]?\d{3}[ -]?\d{13}[ -]?\d{2}(?!\d)"
 RIB_CONTEXT = ["rib", "compte", "virement", "bancaire"]
 _MODULES = ("presidio_analyzer", "presidio_anonymizer", "en_core_web_lg", "fr_core_news_lg")
 INSTALL_HINT = (
-    "the Presidio baselines need the `bench` group: `uv sync --extra ner --group bench` in a checkout "
-    "(uv sync is exact: leave out `--extra ner` and it removes the NER model's packages)"
+    "the Presidio baselines need the `bench` group: `uv sync --group bench` in a checkout, plus the extras "
+    "you already use (such as `--extra ner`): uv sync removes what it isn't asked for"
 )
 
 

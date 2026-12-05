@@ -1,5 +1,5 @@
-"""The Presidio baselines on real text (#145). Needs `uv sync --group bench`; CI's baseline job sets
-NONA_BASELINE_TESTS=required so a missing group fails instead of skipping."""
+"""The Presidio baselines on real text (#145). Needs the `bench` group (`INSTALL_HINT`); CI's baseline job
+sets NONA_BASELINE_TESTS=required so a missing group fails instead of skipping."""
 
 from __future__ import annotations
 
@@ -7,16 +7,15 @@ import json
 import os
 import shutil
 from pathlib import Path
-from unittest import mock
 
 import pytest
 
-from nona.bench.systems.presidio import missing_group
+from nona.bench.systems.presidio import INSTALL_HINT, missing_group
 
 if (why := missing_group()) is not None:
     if os.environ.get("NONA_BASELINE_TESTS") == "required":
         pytest.fail(f"NONA_BASELINE_TESTS=required, but {why} is not installed", pytrace=False)
-    pytest.skip("needs the `bench` group: uv sync --group bench", allow_module_level=True)
+    pytest.skip(INSTALL_HINT, allow_module_level=True)
 
 from nona.bench.dataset import Conversation, Turn, load_jsonl
 from nona.bench.systems import SYSTEMS, Builds, System
@@ -92,19 +91,21 @@ def test_bench_runs_a_baseline_off_the_wire(tmp_path: Path, capsys: pytest.Captu
     assert summary["restoration"] is None
 
 
-def _refuse(*args: object, **kwargs: object) -> None:
-    raise OSError("the network was used by a Presidio baseline")
-
-
 @pytest.mark.parametrize("name", ["presidio", "presidio-fr"])
-def test_a_baseline_reads_the_bundled_suffix_list_never_the_live_one(name: str) -> None:
-    """Presidio's e-mail check asks tldextract for the domain's suffix; by default tldextract downloads the
-    Public Suffix List and caches it, so two runs could score differently. Built, it uses the snapshot."""
+def test_a_baseline_reads_the_bundled_suffix_list_never_the_live_one(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Presidio's e-mail check calls `tldextract.extract`, whose default extractor downloads the Public Suffix
+    List and caches it, so two runs could score differently. Each baseline, once built, uses the snapshot."""
+    import tldextract
     import tldextract.tldextract as tld
 
-    with mock.patch("socket.socket.connect", _refuse), mock.patch("socket.create_connection", _refuse):
-        system = SYSTEMS[name](Builds())
-        (payload,) = system.payloads(_conv("Mail : ines.ayari@example.tn"))
+    fresh = tldextract.TLDExtract()  # as a fresh process has it: the live list, cached
+    monkeypatch.setattr(tld, "TLD_EXTRACTOR", fresh)
+    system = SYSTEMS[name](Builds())
+    used = tld.TLD_EXTRACTOR  # the global `tldextract.extract`, which Presidio calls, reads on every call
+    assert used is not fresh
+    assert used.suffix_list_urls == ()
+    assert not used._cache.enabled  # pyright: ignore[reportPrivateUsage]
+    (payload,) = system.payloads(_conv("Mail : ines.ayari@example.tn"))
     assert "ines.ayari@example.tn" not in payload
-    assert tld.TLD_EXTRACTOR.suffix_list_urls == ()
-    assert not tld.TLD_EXTRACTOR._cache.enabled  # pyright: ignore[reportPrivateUsage]
