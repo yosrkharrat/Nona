@@ -4,9 +4,8 @@ for an answer set other than Claude's (#143). By default, a local Ollama.
 Each request is sent as exported: the anonymized messages and nothing else, no instructions about
 placeholders, at temperature 0 with a fixed seed and a token cap. Its output is the input of
 `nona.bench.answers import --set <set>`. Answers cut by the cap are kept, and named on stderr. It is all or
-nothing: one reply that can't be used (an error, an empty answer) stops the run and nothing is written, as
-`import` would refuse the file anyway; a deterministic model gives that reply again, so change the request
-or the settings.
+nothing: one reply that can't be used stops the run and nothing is written. After a timeout or a server error,
+run it again; an empty answer from a deterministic model comes back the same, so change the settings.
 
     python -m nona.bench.ask todo.jsonl --out answered.jsonl --model qwen2.5:0.5b
 """
@@ -88,7 +87,10 @@ def ask_one(
 
 
 def _positive(value: str) -> int:
-    number = int(value)
+    try:
+        number = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"must be a whole number, not {value!r}") from None
     if number < 1:
         raise argparse.ArgumentTypeError(f"must be at least 1, not {number}")
     return number
@@ -112,8 +114,8 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None, *, transport: httpx.BaseTransport | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
-        if not args.out.parent.is_dir():  # before the first request: a run can take minutes
-            raise AskError(f"no folder {args.out.parent}")
+        if not args.out.parent.is_dir() or args.out.is_dir():  # before the first request: a run takes minutes
+            raise AskError(f"can't write {args.out}: no such folder, or it is a folder")
         items = read_todo(args.todo)
         lines: list[str] = []
         cut: list[str] = []

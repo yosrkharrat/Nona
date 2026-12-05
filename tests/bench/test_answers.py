@@ -51,7 +51,23 @@ def test_another_answer_set_lives_in_its_own_folder() -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["", "..", "../x", "a/b", "a\\b", ".hidden", "Qwen", "-x", "x" * 65, "q\n", "q.", "q.."]
+    "name",
+    [
+        "",
+        "..",
+        "../x",
+        "a/b",
+        "a\\b",
+        ".hidden",
+        "Qwen",
+        "-x",
+        "x" * 65,
+        "q\n",
+        "q.",
+        "q..",
+        "dev.jsonl",
+        "prompt.md",
+    ],
 )
 def test_a_bad_set_name_is_refused(name: str) -> None:
     with pytest.raises(AnswersError):

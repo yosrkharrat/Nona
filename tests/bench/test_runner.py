@@ -379,6 +379,18 @@ def test_a_set_with_no_file_for_the_split_is_an_error_not_an_empty_run(
     assert "q.5" in err
     assert not out.exists()
     assert main(args) == 0  # the default set may be missing: the run says "no answers"
+    off_wire = [
+        "bench",
+        "--systems",
+        "identity",
+        "--split",
+        "mini",
+        "--data",
+        str(data_dir),
+        "--out",
+        str(out),
+    ]
+    assert main([*off_wire, "--answers", "q.5"]) == 0  # no system replays answers
 
 
 # --------------------------------------------------------------------------- the nona system (S2)

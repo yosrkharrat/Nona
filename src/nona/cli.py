@@ -186,14 +186,8 @@ def _bench(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             "--published only for the run that gives the published numbers"
         )
     answer_set: str = args.answers or DEFAULT_SET
+    # beside the dataset file actually read, so a run from elsewhere in a checkout finds them
     answers_file = answers_path(dataset.parent, dataset.stem, answer_set)
-    if answer_set != DEFAULT_SET and not answers_file.is_file():
-        # A missing default set is "no answers"; a named one is a typo or a set not recorded for this split.
-        print(
-            f"error: the answer set {answer_set!r} has no answers for {args.split}: {answers_file}",
-            file=sys.stderr,
-        )
-        return 1
     from nona.models import ModelError
 
     builds = Builds()  # one model load for nona-ner and nona-ner-lib
@@ -206,7 +200,14 @@ def _bench(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             print(f"error: {exc}", file=sys.stderr)
             return 1
         if answers is None and isinstance(system, Exchanger):
-            try:  # beside the dataset file actually read, so a run from elsewhere in a checkout finds them
+            if answer_set != DEFAULT_SET and not answers_file.is_file():
+                # A missing default set is "no answers"; a named one is a typo or not recorded for this split.
+                print(
+                    f"error: the answer set {answer_set!r} has no answers for {args.split}: {answers_file}",
+                    file=sys.stderr,
+                )
+                return 1
+            try:
                 answers = load_answers(answers_file)
             except (AnswersError, OSError) as exc:
                 print(f"error: {exc}", file=sys.stderr)

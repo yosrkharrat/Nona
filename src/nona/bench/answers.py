@@ -23,7 +23,8 @@ from nona.bench.restoration import Exchanger, fingerprint, last_request
 
 RECORDED_SYSTEM = "nona-ner"
 # One folder name: no separator, never `.` or `..`, no trailing `.` (Windows drops it). Windows device names
-# (`con`, `nul`…) aren't refused: nobody names an answer set that way.
+# (`con`, `nul`…) aren't refused: nobody names an answer set that way. A name ending `.jsonl` or `.md` would
+# sit beside the default set's files (`dev.jsonl`, `PROMPT.md` on a case-insensitive disk), so it is refused.
 _SET_NAME = re.compile(r"[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9_-])?")
 _KEYS = ("id", "fingerprint", "system", "answer", "author")
 
@@ -43,11 +44,11 @@ class AnswersError(ValueError):
 
 def check_set(name: str) -> str:
     """`name` if it can name an answer set: lowercase letters, digits, `.`, `_` and `-`, starting with a
-    letter or a digit, not ending with `.`, at most 64 characters."""
-    if _SET_NAME.fullmatch(name) is None:
+    letter or a digit, not ending with `.`, `.jsonl` or `.md`, at most 64 characters."""
+    if _SET_NAME.fullmatch(name) is None or name.endswith((".jsonl", ".md")):
         raise AnswersError(
             f"{name[:40]!r} can't name an answer set: use lowercase letters, digits, '.', '_' and '-', "
-            "starting with a letter or a digit, not ending with '.', at most 64 characters"
+            "starting with a letter or a digit, not ending with '.', '.jsonl' or '.md', at most 64 characters"
         )
     return name
 
