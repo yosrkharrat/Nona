@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 
 import pytest
 from hypothesis import assume, example, given, settings
@@ -99,17 +100,32 @@ def _glued_to_ascii(result: Anonymized) -> bool:
     """Whether an issued placeholder touches an ASCII letter or digit in the anonymized text, or a character
     that normalizes to one (`٢`, `ﬁ`), past what normalization drops (`aـPHONE_1`): propagation looks for
     multi-word values on the normalized view (#87). A structured value may be followed by a letter (loose
-    boundaries), so only a digit counts after one."""
+    boundaries), so only a digit counts after one.
+
+    Before a placeholder, any Latin letter counts too (`éPHONE_1`), past any run of marks and format
+    characters (`e\u0301PHONE_1`): restore refuses to write a value there since #140 (#148). Judged by Unicode
+    names, not restore's own tables, so a restore regression still fails."""
 
     def ascii_word(c: str, digits_only: bool) -> bool:
         return any(x.isascii() and (x.isdigit() if digits_only else x.isalnum()) for x in normalize(c).text)
 
+    def latin_letter(c: str) -> bool:
+        return c.isalpha() and "LATIN" in unicodedata.name(c, "")
+
+    def unseen(c: str) -> bool:
+        return c in DROPPED or unicodedata.category(c) in {"Mn", "Mc", "Me", "Cf"}
+
     for e in result.entities:
         name = e.type in {EntityType.PERSON, EntityType.LOCATION, EntityType.ORGANIZATION, EntityType.CUSTOM}
         for m in re.finditer(re.escape(e.placeholder) + r"(?!\d)", result.text):
-            before = result.text[: m.start()].rstrip("".join(DROPPED))[-1:]
+            head = result.text[: m.start()]
+            while head and unseen(head[-1]):
+                head = head[:-1]
+            before = head[-1:]
             after = result.text[m.end() :].lstrip("".join(DROPPED))[:1]
-            if any(ascii_word(c, False) for c in before) or any(ascii_word(c, not name) for c in after):
+            if any(ascii_word(c, False) or latin_letter(c) for c in before) or any(
+                ascii_word(c, not name) for c in after
+            ):
                 return True
     return False
 
@@ -129,6 +145,8 @@ def canonical_form(text: str, result: Anonymized) -> str:
 @example("PERSON_1@example.com")  # an email whose local part looks like a placeholder
 @example("M.Saaـ")  # #80: a name glued to a tatweel
 @example("xphone" + "1" * 5000)  # #80: `int()` refuses more than 4300 digits
+@example("é22 123 456")  # #148: glued to an accented Latin letter, which restore refuses since #140
+@example("e\u030122 123 456")  # the same accent as a combining mark
 def test_restore_inverts_anonymize_on_arbitrary_text(text: str) -> None:
     """FR-8: restore(anonymize(x)) == x up to linking. Each mention comes back as its entity's canonical form,
     so x itself comes back when no entity has two forms (`22 123 456` and `22.123.456` are one phone).
