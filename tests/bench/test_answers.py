@@ -321,3 +321,14 @@ def test_a_bad_set_name_is_an_error_line(
     assert main([*args, "--data", str(small), "--set", "../up"]) == 1
     assert capsys.readouterr().err.startswith("error: ")
     assert not (small / "up").exists()
+
+
+@pytest.mark.parametrize("answer_set", ["default", "qwen2.5-0.5b"])
+def test_each_committed_set_answers_every_dev_request_once(answer_set: str) -> None:
+    """The files only: whether they are current needs the NER model (`nona bench --systems nona-ner`)."""
+    data = ROOT / "bench" / "data"
+    answers = load_answers(answers_path(data, "dev", answer_set))
+    asked = [c.id for c in load_jsonl(data / "dev.jsonl") if last_request(c) is not None]
+    assert sorted(answers) == sorted(asked)
+    assert {a.system for a in answers.values()} == {RECORDED_SYSTEM}
+    assert all(a.answer.strip() for a in answers.values())

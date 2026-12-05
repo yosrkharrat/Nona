@@ -96,20 +96,40 @@ generated name or number; no real person's data was used, and no name is tied to
 
 ## Answers
 
-`answers/dev.jsonl` holds one recorded model answer per `dev` conversation, to its last request that ends
-with a user turn. `nona bench` replays them through the proxy to measure the restoration failure rate
-([04 §F](../../docs/design/04-deep-dives.md)).
+Each answer set holds one recorded model answer per `dev` conversation, to its last request that ends with a
+user turn. `nona bench` replays one set through the proxy to measure the restoration failure rate
+([04 §F](../../docs/design/04-deep-dives.md)): the default set, or another with `--answers <set>`. Each line
+carries a fingerprint of the messages `nona-ner` sent upstream; an answer whose fingerprint no longer
+matches is stale and is not used.
+
+**`answers/dev.jsonl`, the default set (Claude).**
 
 - **Who wrote them.** Claude agents (Claude Code subagents on the owner's subscription), each given
   [`answers/PROMPT.md`](answers/PROMPT.md) and the anonymized requests that `nona-ner` sent upstream.
-- **Against which system.** `nona-ner`. Each line carries a fingerprint of the messages the upstream
-  received; an answer whose fingerprint no longer matches is stale and is not used.
 - **Recorded.** 2026-12-04, by five Claude Code subagents on `claude-opus-5-5`: 277 answers, one per `dev`
   conversation, all current. Answers are in the conversation's language or mix (French, English, Arabic,
   Darija in Arabic script and in Arabizi); 210 of them repeat at least one placeholder.
-- **What they describe.** Claude's answers only. The rate says nothing about how other models write
-  placeholders.
-- **`test`.** No answers yet; they wait for S7.
+- **Rate.** `nona-ner` 0.0% (0/427).
+
+**`answers/qwen2.5-0.5b/dev.jsonl` (#143).**
+
+- **Who wrote them.** `qwen2.5:0.5b`, a small local model, on Ollama 0.40.17, through
+  `python -m nona.bench.ask`: the anonymized messages as `nona-ner` sent them, with no instructions about
+  placeholders, at temperature 0, seed 20261205, at most 400 tokens. That is what a client of the proxy sends.
+- **Recorded.** 2026-12-05: 277 answers, all current. 10 were cut by the token cap: 8 because the model loops
+  (a sentence, a list item or digits repeated), 2 long step-by-step answers.
+  Asking the first 30 again gave the same bytes.
+- **What they look like.** A weak model's answers: 48 introduce the model (Qwen, by Alibaba Cloud), some
+  ignore the request or say they can't read it. Only 57 repeat at least one placeholder. Three placeholders are spelled
+  differently (`Email 1` twice, `Person 1`) and restore still finds them; one answer invents a placeholder
+  that was never issued (`EMAIL_2`).
+- **Rate.** `nona-ner` 0.0% (0/104), 1 unknown placeholder.
+
+**What they describe.** The answers each set holds, nothing more. Neither set has a placeholder in a
+spelling restore misses: rarer spellings (`PERSON-1`, a placeholder glued to a word) are covered by the unit
+and property tests only.
+
+**`test`.** No answers yet; they wait for S7.
 
 ## Uses
 
