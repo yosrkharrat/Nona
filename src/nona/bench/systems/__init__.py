@@ -82,12 +82,28 @@ def _library(ner: Literal["required", "disabled"], name: str) -> Callable[[Build
     return make
 
 
+def _presidio(make: str) -> Callable[[Builds], System]:
+    """A Presidio baseline (`systems/presidio.py`, #145): `BenchError` with the install command when the
+    `bench` group is missing, before Presidio could download a model on its own."""
+
+    def build(_: Builds) -> System:
+        from nona.bench.systems import presidio
+
+        if presidio.missing_group() is not None:
+            raise BenchError(presidio.INSTALL_HINT)
+        return presidio.presidio_default() if make == "default" else presidio.presidio_fr()
+
+    return build
+
+
 SYSTEMS: Mapping[str, Callable[[Builds], System]] = {
     "identity": lambda _: IdentitySystem(),
     "nona": _nona,
     "nona-ner": _nona_ner,
     "nona-lib": _library("disabled", "nona-lib"),
     "nona-ner-lib": _library("required", "nona-ner-lib"),
+    "presidio": _presidio("default"),
+    "presidio-fr": _presidio("fr"),
 }
 
 __all__ = [

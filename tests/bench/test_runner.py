@@ -199,9 +199,9 @@ def test_bench_cli_loads_the_answers_only_for_a_system_on_the_wire(
 
 def test_bench_rejects_unknown_systems(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exit_info:
-        main(["bench", "--systems", "identity,presidio"])
+        main(["bench", "--systems", "identity,nope"])
     assert exit_info.value.code == 2
-    assert "unknown system(s) ['presidio']" in capsys.readouterr().err
+    assert "unknown system(s) ['nope']" in capsys.readouterr().err
 
 
 def test_bench_reports_a_missing_split(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

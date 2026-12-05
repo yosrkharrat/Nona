@@ -68,6 +68,17 @@ dev = [
     "respx>=0.21",
     "ruff>=0.6",
 ]
+# The baselines `nona bench` compares against (FR-23, 04 §F), pinned so anyone reruns the same configuration:
+# `uv sync --group bench`. A group, not an extra: it is never published, and the spaCy models are data-only
+# wheels on GitHub, not PyPI (~970 MB), which package metadata can't point to; uv.lock pins their hashes.
+# LLM Guard is not here: it pins transformers 4 and can't share an environment with the `ner` extra (#146).
+bench = [
+    "presidio-analyzer==2.2.366",
+    "presidio-anonymizer==2.2.366",
+    "spacy==3.8.18",
+    "en-core-web-lg @ https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl",
+    "fr-core-news-lg @ https://github.com/explosion/spacy-models/releases/download/fr_core_news_lg-3.8.0/fr_core_news_lg-3.8.0-py3-none-any.whl",
+]
 
 [tool.uv]
 # Dependency age rule (ADR-0008): only releases at least two weeks old at lock time. A fixed date keeps the lock
