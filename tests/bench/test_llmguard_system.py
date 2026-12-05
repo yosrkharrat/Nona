@@ -175,3 +175,17 @@ def test_the_worker_refuses_arguments_it_does_not_know(
 ) -> None:
     assert worker.main(argv) == 2
     assert "usage" in capsys.readouterr().err
+
+
+def test_a_closed_worker_is_reported_as_stopped(tmp_path: Path) -> None:
+    system = _fake(tmp_path)
+    system.close()
+    with pytest.raises(BenchError, match="c-1: the LLM Guard worker stopped"):
+        system.payloads(_conv("c-1", "hi"))
+
+
+def test_a_worker_that_writes_bytes_that_are_not_utf8_is_refused(tmp_path: Path) -> None:
+    script = tmp_path / "latin1_worker.py"
+    script.write_text("import sys\nsys.stdout.buffer.write(b'\\xe9t\\xe9\\n')\nsys.stdout.flush()\n")
+    with pytest.raises(BenchError, match="a line that isn't UTF-8"):
+        LlmGuardSystem([sys.executable, str(script)])

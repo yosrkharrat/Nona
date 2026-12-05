@@ -11,6 +11,7 @@ Vault first). Scored like `nona-lib`: off the wire, no restoration.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -43,7 +44,8 @@ def default_python() -> Path:
 
 def _stop(process: subprocess.Popen[str]) -> None:
     if process.stdin is not None:
-        process.stdin.close()  # the worker ends at end of input
+        with contextlib.suppress(OSError):  # a dead worker: a line left in the buffer can't be flushed
+            process.stdin.close()  # the worker ends at end of input
     try:
         process.wait(timeout=10)
     except subprocess.TimeoutExpired:
@@ -92,8 +94,8 @@ class LlmGuardSystem:
                 json.dumps({"id": conversation.id, "turns": turns}) + "\n"
             )  # ASCII: lone surrogates too
             stdin.flush()
-        except OSError:
-            pass  # a dead worker: reading says so
+        except (OSError, ValueError):  # ValueError: the pipe was closed (`close()`)
+            pass  # a dead or closed worker: reading says so
         reply = self._read()
         if reply is None:
             raise BenchError(
@@ -119,7 +121,10 @@ class LlmGuardSystem:
 
     def _read(self) -> dict[str, object] | None:
         stdout = self._process.stdout
-        line = stdout.readline() if stdout is not None else ""
+        try:
+            line = stdout.readline() if stdout is not None else ""
+        except ValueError:  # UnicodeDecodeError
+            return {"error": "a line that isn't UTF-8"}
         if not line:
             return None
         try:

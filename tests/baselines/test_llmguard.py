@@ -10,6 +10,7 @@ from nona.bench.systems.llmguard import SETUP_HINT, default_python
 if not default_python().is_file():
     pytest.skip(SETUP_HINT, allow_module_level=True)
 
+from collections.abc import Iterator
 from pathlib import Path
 
 from nona.bench.dataset import Conversation, Turn
@@ -21,8 +22,19 @@ def _conv(*texts: str) -> Conversation:
 
 
 @pytest.fixture(scope="module")
-def llmguard() -> System:
-    return SYSTEMS["llmguard"](Builds())
+def suffix_cache(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    """Where tldextract would cache a Public Suffix List it fetched: set before the one worker starts."""
+    cache = tmp_path_factory.mktemp("tldextract") / "cache"
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("TLDEXTRACT_CACHE", str(cache))
+        yield cache
+
+
+@pytest.fixture(scope="module")
+def llmguard(suffix_cache: Path) -> Iterator[System]:
+    system = SYSTEMS["llmguard"](Builds())  # one worker for the module: it holds the model
+    yield system
+    system.close()  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def test_llmguard_replaces_an_email_with_a_numbered_placeholder(llmguard: System) -> None:
@@ -38,14 +50,9 @@ def test_placeholders_are_numbered_per_conversation(llmguard: System) -> None:
     assert "[REDACTED_EMAIL_ADDRESS_1]" in second[0]  # a fresh vault: numbering starts again
 
 
-def test_the_e_mail_check_reads_the_bundled_suffix_list(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_the_e_mail_check_reads_the_bundled_suffix_list(llmguard: System, suffix_cache: Path) -> None:
     """Presidio's e-mail recognizer, inside LLM Guard, would fetch the live Public Suffix List and cache it:
     the run would then depend on the day and the network (#146 review)."""
-    cache = tmp_path / "tldextract"
-    monkeypatch.setenv("TLDEXTRACT_CACHE", str(cache))
-    system = SYSTEMS["llmguard"](Builds())
-    (payload,) = system.payloads(_conv("Write to sami.trabelsi@example.org please."))
+    (payload,) = llmguard.payloads(_conv("Write to sami.trabelsi@example.org please."))
     assert "[REDACTED_EMAIL_ADDRESS_1]" in payload
-    assert not cache.exists()
+    assert not suffix_cache.exists()
