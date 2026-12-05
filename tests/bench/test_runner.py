@@ -367,6 +367,20 @@ def test_bench_refuses_a_bad_answer_set_name(
     assert "argument --answers: " in capsys.readouterr().err
 
 
+def test_a_set_with_no_file_for_the_split_is_an_error_not_an_empty_run(
+    data_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _record(data_dir, "q", "D'accord.")
+    out = tmp_path / "results"
+    args = ["bench", "--systems", "nona", "--split", "mini", "--data", str(data_dir), "--out", str(out)]
+    assert main([*args, "--answers", "q.5"]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("error: ")
+    assert "q.5" in err
+    assert not out.exists()
+    assert main(args) == 0  # the default set may be missing: the run says "no answers"
+
+
 # --------------------------------------------------------------------------- the nona system (S2)
 
 STRUCTURED = {"EMAIL", "PHONE", "IBAN", "RIB", "CARD", "IP_ADDRESS", "NATIONAL_ID"}

@@ -3,7 +3,10 @@ for an answer set other than Claude's (#143). By default, a local Ollama.
 
 Each request is sent as exported: the anonymized messages and nothing else, no instructions about
 placeholders, at temperature 0 with a fixed seed and a token cap. Its output is the input of
-`nona.bench.answers import --set <set>`. Answers cut by the cap are kept, and named on stderr.
+`nona.bench.answers import --set <set>`. Answers cut by the cap are kept, and named on stderr. It is all or
+nothing: one reply that can't be used (an error, an empty answer) stops the run and nothing is written, as
+`import` would refuse the file anyway; a deterministic model gives that reply again, so change the request
+or the settings.
 
     python -m nona.bench.ask todo.jsonl --out answered.jsonl --model qwen2.5:0.5b
 """
@@ -84,6 +87,13 @@ def ask_one(
     return content, choice.get("finish_reason") == "length"
 
 
+def _positive(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, not {number}")
+    return number
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m nona.bench.ask", description=__doc__)
     parser.add_argument("todo", type=Path, help="the file `nona.bench.answers export` wrote")
@@ -94,7 +104,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help=f"(default: {DEFAULT_SEED})")
     parser.add_argument(
-        "--max-tokens", type=int, default=DEFAULT_MAX_TOKENS, help=f"(default: {DEFAULT_MAX_TOKENS})"
+        "--max-tokens", type=_positive, default=DEFAULT_MAX_TOKENS, help=f"(default: {DEFAULT_MAX_TOKENS})"
     )
     return parser
 
@@ -102,6 +112,8 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None, *, transport: httpx.BaseTransport | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
+        if not args.out.parent.is_dir():  # before the first request: a run can take minutes
+            raise AskError(f"no folder {args.out.parent}")
         items = read_todo(args.todo)
         lines: list[str] = []
         cut: list[str] = []

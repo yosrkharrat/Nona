@@ -18,10 +18,13 @@ from pathlib import Path
 from typing import Any
 
 from nona.bench.dataset import Conversation, DatasetError, load_jsonl
-from nona.bench.restoration import DEFAULT_SET, Exchanger, fingerprint, last_request
+from nona.bench.restoration import DEFAULT_SET as DEFAULT_SET
+from nona.bench.restoration import Exchanger, fingerprint, last_request
 
 RECORDED_SYSTEM = "nona-ner"
-_SET_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")  # one folder name: no separator, never `.` or `..`
+# One folder name: no separator, never `.` or `..`, no trailing `.` (Windows drops it). Windows device names
+# (`con`, `nul`…) aren't refused: nobody names an answer set that way.
+_SET_NAME = re.compile(r"[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9_-])?")
 _KEYS = ("id", "fingerprint", "system", "answer", "author")
 
 
@@ -40,11 +43,11 @@ class AnswersError(ValueError):
 
 def check_set(name: str) -> str:
     """`name` if it can name an answer set: lowercase letters, digits, `.`, `_` and `-`, starting with a
-    letter or a digit, at most 64 characters."""
+    letter or a digit, not ending with `.`, at most 64 characters."""
     if _SET_NAME.fullmatch(name) is None:
         raise AnswersError(
             f"{name[:40]!r} can't name an answer set: use lowercase letters, digits, '.', '_' and '-', "
-            "starting with a letter or a digit, at most 64 characters"
+            "starting with a letter or a digit, not ending with '.', at most 64 characters"
         )
     return name
 

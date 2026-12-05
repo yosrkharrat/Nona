@@ -164,3 +164,22 @@ def test_a_bad_input_line_is_an_error_with_its_number(
     assert main([str(todo), "--out", str(out), "--model", "m"], transport=never) == 1
     assert capsys.readouterr().err.startswith(f"error: {todo}:2: ")
     assert not out.exists()
+
+
+def test_a_missing_output_folder_is_an_error_before_any_request(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen: list[httpx.Request] = []
+    server = _server(lambda _: httpx.Response(200, json=_completion("Ok.")), seen)
+    out = tmp_path / "no" / "answered.jsonl"
+    assert main([str(_todo(tmp_path)), "--out", str(out), "--model", "m"], transport=server) == 1
+    assert capsys.readouterr().err.startswith("error: ")
+    assert seen == []
+
+
+@pytest.mark.parametrize("cap", ["0", "-5"])
+def test_the_token_cap_must_be_positive(cap: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        main([str(_todo(tmp_path)), "--out", str(tmp_path / "o.jsonl"), "--model", "m", "--max-tokens", cap])
+    assert exit_info.value.code == 2
+    assert "argument --max-tokens: " in capsys.readouterr().err

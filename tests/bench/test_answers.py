@@ -50,7 +50,9 @@ def test_another_answer_set_lives_in_its_own_folder() -> None:
     assert answers_path(Path("bench/data"), "dev", "default") == Path("bench/data/answers/dev.jsonl")
 
 
-@pytest.mark.parametrize("name", ["", "..", "../x", "a/b", "a\\b", ".hidden", "Qwen", "-x", "x" * 65, "q\n"])
+@pytest.mark.parametrize(
+    "name", ["", "..", "../x", "a/b", "a\\b", ".hidden", "Qwen", "-x", "x" * 65, "q\n", "q.", "q.."]
+)
 def test_a_bad_set_name_is_refused(name: str) -> None:
     with pytest.raises(AnswersError):
         check_set(name)
