@@ -24,6 +24,8 @@ ROOT = Path(__file__).resolve().parents[3]
 DATA = ROOT / "bench" / "data" / "extraction"
 DEV, DEV_GOLD = DATA / "dev.jsonl", DATA / "dev.gold.jsonl"
 DEV_SEED = 20261207
+TEST, TEST_GOLD, TEST_HASH = DATA / "test.jsonl", DATA / "test.gold.jsonl", DATA / "test.sha256"
+TEST_SEED = 20261208
 ALL = [*EXTRACTION_DEV, *EXTRACTION_TEST]
 
 
@@ -132,6 +134,35 @@ def test_the_committed_dev_set_is_the_generated_one() -> None:
     assert dumps_gold([g for _, g in pairs]) == DEV_GOLD.read_text(encoding="utf-8")
     convs: list[Conversation] = load_jsonl(DEV)
     assert [c.id for c in convs] == [f"xdev-{i:04d}" for i in range(1, 61)]
+
+
+def test_the_committed_test_set_is_the_generated_one() -> None:
+    pairs = generate_extraction(90, TEST_SEED, "xtest", EXTRACTION_TEST)
+    assert dumps_jsonl([c for c, _ in pairs]) == TEST.read_text(encoding="utf-8")
+    assert dumps_gold([g for _, g in pairs]) == TEST_GOLD.read_text(encoding="utf-8")
+
+
+def test_the_test_set_is_frozen_with_both_digests() -> None:
+    import hashlib
+
+    from nona.cli import is_frozen
+
+    lines = TEST_HASH.read_text(encoding="utf-8").splitlines()
+    assert lines == [
+        f"{hashlib.sha256(TEST.read_bytes()).hexdigest()}  bench/data/extraction/test.jsonl",
+        f"{hashlib.sha256(TEST_GOLD.read_bytes()).hexdigest()}  bench/data/extraction/test.gold.jsonl",
+    ]
+    assert is_frozen(TEST)
+    assert is_frozen(TEST_GOLD)
+    assert not is_frozen(DEV)
+
+
+def test_scoring_the_test_set_needs_published() -> None:
+    from nona.bench.extraction.__main__ import main
+
+    with pytest.raises(SystemExit) as exited:
+        main(["score", "--split", "test", "--data", str(DATA)])
+    assert exited.value.code == 2
 
 
 def test_generate_writes_the_conversations_and_their_gold(tmp_path: Path) -> None:
