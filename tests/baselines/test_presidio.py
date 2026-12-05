@@ -97,8 +97,8 @@ def test_a_baseline_reads_the_bundled_suffix_list_never_the_live_one(
 ) -> None:
     """Presidio's e-mail check calls `tldextract.extract`, whose default extractor downloads the Public Suffix
     List and caches it, so two runs could score differently. Each baseline, once built, uses the snapshot."""
-    import tldextract
-    import tldextract.tldextract as tld
+    import tldextract  # pyright: ignore[reportMissingImports] - `bench` group
+    import tldextract.tldextract as tld  # pyright: ignore[reportMissingImports]
 
     fresh = tldextract.TLDExtract()  # as a fresh process has it: the live list, cached
     monkeypatch.setattr(tld, "TLD_EXTRACTOR", fresh)
