@@ -546,3 +546,25 @@ def test_bench_lets_go_of_each_system_before_building_the_next(
     args = ["bench", "--systems", "first,second", "--data", str(FIXTURE.parent), "--split", FIXTURE.stem]
     assert main([*args, "--out", str(tmp_path)]) == 0
     assert len(built) == 2
+
+
+def test_a_hash_file_can_freeze_a_pair(tmp_path: Path) -> None:
+    """The extraction test split (#155) freezes its conversations and their gold with one `test.sha256`."""
+    (tmp_path / "test.jsonl").write_text("{}\n", encoding="utf-8")
+    (tmp_path / "test.gold.jsonl").write_text("{}\n", encoding="utf-8")
+    (tmp_path / "dev.jsonl").write_text("{}\n", encoding="utf-8")
+    (tmp_path / "test.sha256").write_text(
+        f"{'a' * 64}  bench/x/test.jsonl\n{'b' * 64}  bench/x/test.gold.jsonl\n", encoding="utf-8"
+    )
+    assert is_frozen(tmp_path / "test.jsonl")
+    assert is_frozen(tmp_path / "test.gold.jsonl")
+    assert not is_frozen(tmp_path / "dev.jsonl")
+
+
+def test_a_copy_of_any_listed_file_is_frozen(tmp_path: Path) -> None:
+    (tmp_path / "frozen").mkdir()
+    gold = b'{"id": "x"}\n'
+    digest = hashlib.sha256(gold).hexdigest()
+    (tmp_path / "frozen" / "test.sha256").write_text(f"{'a' * 64}  test.jsonl\n{digest}  test.gold.jsonl\n")
+    (tmp_path / "frozen" / "elsewhere.jsonl").write_bytes(gold)
+    assert is_frozen(tmp_path / "frozen" / "elsewhere.jsonl")
