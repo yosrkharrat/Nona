@@ -24,7 +24,7 @@ uv run nona bench --systems llmguard --split dev
   Hugging Face cache. Benchmark runs are offline (`HF_HUB_OFFLINE=1`): nothing else is downloaded.
 - `.venv-llmguard` is ignored by git. Elsewhere, point `NONA_LLMGUARD_PYTHON` at that environment's python
   (a git worktree, for example).
-- `uv run pytest tests/baselines/test_llmguard.py` checks it on real text; CI doesn't run it.
+- `uv run pytest -m llmguard` checks it on real text; CI doesn't run it.
 
 ## Update it
 

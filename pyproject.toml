@@ -147,6 +147,7 @@ filterwarnings = [
 ]
 markers = [
     "e2e: end-to-end tests that need a running upstream (Ollama)",
+    "llmguard: tests that start the LLM Guard worker (bench/llmguard/README.md); run with `-m llmguard`",
     "model: tests that load the real NER model (`nona models pull` first); run with `-m model`",
 ]
 

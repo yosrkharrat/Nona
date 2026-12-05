@@ -1,20 +1,21 @@
-"""The LLM Guard baseline on real text (#146). Needs its own environment (`SETUP_HINT`); runs by hand, not
-in CI, which would have to install torch and its model (~1.7 GB) a second time."""
+"""The LLM Guard baseline on real text (#146). Needs its own environment (`SETUP_HINT`); runs by hand
+(`-m llmguard`), not in CI, which would have to install torch and its model (~1.7 GB) a second time."""
 
 from __future__ import annotations
-
-import pytest
-
-from nona.bench.systems.llmguard import SETUP_HINT, default_python
-
-if not default_python().is_file():
-    pytest.skip(SETUP_HINT, allow_module_level=True)
 
 from collections.abc import Iterator
 from pathlib import Path
 
+import pytest
+
 from nona.bench.dataset import Conversation, Turn
 from nona.bench.systems import SYSTEMS, Builds, System
+from nona.bench.systems.llmguard import SETUP_HINT, default_python
+
+pytestmark = pytest.mark.llmguard  # loads torch and a ~740 MB model in a second process: only when asked
+
+if not default_python().is_file():
+    pytest.skip(SETUP_HINT, allow_module_level=True)
 
 
 def _conv(*texts: str) -> Conversation:

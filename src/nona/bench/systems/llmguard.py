@@ -51,6 +51,8 @@ def _stop(process: subprocess.Popen[str]) -> None:
     except subprocess.TimeoutExpired:
         process.kill()
         process.wait()
+    if process.stdout is not None:
+        process.stdout.close()
 
 
 class LlmGuardSystem:
@@ -121,9 +123,11 @@ class LlmGuardSystem:
 
     def _read(self) -> dict[str, object] | None:
         stdout = self._process.stdout
+        if stdout is None or stdout.closed:  # closed by `close()`
+            return None
         try:
-            line = stdout.readline() if stdout is not None else ""
-        except ValueError:  # UnicodeDecodeError
+            line = stdout.readline()
+        except UnicodeDecodeError:
             return {"error": "a line that isn't UTF-8"}
         if not line:
             return None

@@ -7,14 +7,15 @@ import re
 import pytest
 
 # Markers that run only when the marker expression names them.
-_OPT_IN = ("model", "e2e")
+_OPT_IN = ("model", "e2e", "llmguard")
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     """Real-model tests (`model`) and end-to-end tests (`e2e`) run only when the marker expression names them.
 
     `model` tests load ~1.2 GB and switch the process offline for good (ADR-0008); `e2e` tests need a running
-    upstream (Ollama) and start real servers (tests/e2e/README.md).
+    upstream (Ollama) and start real servers (tests/e2e/README.md); `llmguard` tests start the LLM Guard
+    worker, which loads its own model stack (bench/llmguard/README.md).
     So no other selection, such as `-m "not e2e"` or `-m "not model"`, may pull the other kind in by accident.
     """
     named = set(re.findall(r"\w+", config.getoption("markexpr") or ""))
