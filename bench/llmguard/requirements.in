@@ -1,0 +1,7 @@
+# LLM Guard, the third baseline (#146), in its own environment: it pins transformers 4 and Python < 3.13, and
+# Nona's `ner` extra runs transformers 5. Compiled to requirements.txt with hashes (see README.md here).
+llm-guard==0.3.16
+# The spaCy models its Anonymize scanner loads (English and Chinese, its two languages, whatever the text);
+# without them LLM Guard runs `spacy download`, an unpinned install.
+en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
+zh-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/zh_core_web_sm-3.8.0/zh_core_web_sm-3.8.0-py3-none-any.whl

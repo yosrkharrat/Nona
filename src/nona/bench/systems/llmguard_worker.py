@@ -1,0 +1,111 @@
+"""The LLM Guard worker (#146). It runs in LLM Guard's own environment (`bench/llmguard/README.md`), never in
+Nona's: it imports nothing from `nona`, and `nona bench` starts it as `python -I <this file>`.
+
+Protocol, one JSON object per line, UTF-8:
+- on start, `{"ready": true}`, or `{"error": "<type>: <message>"}` and exit 1;
+- then, for each `{"id": ..., "turns": [...]}` read, `{"payloads": [...]}` (one per turn, in order) or
+  `{"error": "<exception type>"}`, never a turn's text.
+
+LLM Guard's `Anonymize` scanner with its default settings, one Vault emptied before each conversation:
+placeholders are numbered per conversation, and turn `i`'s payload depends on turns `0..i` only (ADR-0004).
+
+`--fetch` downloads the scanner's model at the revision LLM Guard pins, safetensors only, into the Hugging
+Face cache. Serving runs offline (`HF_HUB_OFFLINE`), so nothing is downloaded during a benchmark run.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from collections.abc import Callable, Iterable
+from typing import Any, Protocol, TextIO
+
+_SPACY = ("en_core_web_sm", "zh_core_web_sm")  # what Anonymize loads, from requirements.txt
+_FETCHED = [
+    "config.json",
+    "model.safetensors",
+    "added_tokens.json",
+    "special_tokens_map.json",
+    "spm.model",
+    "tokenizer.json",
+    "tokenizer_config.json",
+]
+
+
+class Scanner(Protocol):
+    def scan(self, prompt: str) -> tuple[str, bool, float]: ...
+
+
+def serve(lines: Iterable[str], out: TextIO, scanner: Scanner, reset: Callable[[], Any]) -> None:
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            turns = json.loads(line)["turns"]
+            reset()
+            reply: dict[str, Any] = {"payloads": [scanner.scan(str(turn))[0] for turn in turns]}
+        except Exception as exc:  # reported by type only: a message could quote the text
+            reply = {"error": type(exc).__name__}
+        out.write(json.dumps(reply, ensure_ascii=False) + "\n")
+        out.flush()
+
+
+def _model() -> Any:
+    from llm_guard.input_scanners.anonymize_helpers import (  # pyright: ignore[reportMissingImports]
+        DEBERTA_AI4PRIVACY_v2_CONF,
+    )
+
+    return DEBERTA_AI4PRIVACY_v2_CONF["DEFAULT_MODEL"]
+
+
+def fetch() -> int:
+    from huggingface_hub import snapshot_download  # pyright: ignore[reportMissingImports]
+
+    model = _model()
+    folder = snapshot_download(model.path, revision=model.revision, allow_patterns=_FETCHED)
+    print(f"ok: {model.path}@{model.revision[:12]} in {folder}", file=sys.stderr)
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if argv == ["--fetch"]:
+        return fetch()
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    os.environ["TRANSFORMERS_OFFLINE"] = "1"
+    sys.stdin.reconfigure(encoding="utf-8")  # pyright: ignore[reportAttributeAccessIssue]
+    out = sys.stdout
+    out.reconfigure(encoding="utf-8")  # pyright: ignore[reportAttributeAccessIssue]
+    sys.stdout = sys.stderr  # LLM Guard logs to stdout by default: keep the protocol stream clean
+    try:
+        import spacy  # pyright: ignore[reportMissingImports]
+
+        missing = [m for m in _SPACY if not spacy.util.is_package(m)]
+        if missing:  # LLM Guard would run `spacy download`: an unpinned install
+            raise LookupError(
+                f"spaCy model(s) {', '.join(missing)} not installed (bench/llmguard/requirements.txt)"
+            )
+        from llm_guard.input_scanners import Anonymize  # pyright: ignore[reportMissingImports]
+        from llm_guard.util import configure_logger  # pyright: ignore[reportMissingImports]
+        from llm_guard.vault import Vault  # pyright: ignore[reportMissingImports]
+
+        configure_logger(log_level="ERROR", stream=sys.stderr)
+        vault = Vault()
+        scanner = Anonymize(vault)
+    except Exception as exc:  # at start no turn has been read: the message can be shown
+        out.write(json.dumps({"error": f"{type(exc).__name__}: {exc}"}) + "\n")
+        out.flush()
+        return 1
+    out.write(json.dumps({"ready": True}) + "\n")
+    out.flush()
+
+    def reset() -> None:
+        for item in list(vault.get()):
+            vault.remove(item)
+
+    serve(sys.stdin, out, scanner, reset)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
