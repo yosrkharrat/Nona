@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -89,3 +90,21 @@ def test_bench_runs_a_baseline_off_the_wire(tmp_path: Path, capsys: pytest.Captu
     summary = json.loads((out / "mini-presidio-fr.json").read_text(encoding="utf-8"))
     assert summary["system"] == "presidio-fr"
     assert summary["restoration"] is None
+
+
+def _refuse(*args: object, **kwargs: object) -> None:
+    raise OSError("the network was used by a Presidio baseline")
+
+
+@pytest.mark.parametrize("name", ["presidio", "presidio-fr"])
+def test_a_baseline_reads_the_bundled_suffix_list_never_the_live_one(name: str) -> None:
+    """Presidio's e-mail check asks tldextract for the domain's suffix; by default tldextract downloads the
+    Public Suffix List and caches it, so two runs could score differently. Built, it uses the snapshot."""
+    import tldextract.tldextract as tld
+
+    with mock.patch("socket.socket.connect", _refuse), mock.patch("socket.create_connection", _refuse):
+        system = SYSTEMS[name](Builds())
+        (payload,) = system.payloads(_conv("Mail : ines.ayari@example.tn"))
+    assert "ines.ayari@example.tn" not in payload
+    assert tld.TLD_EXTRACTOR.suffix_list_urls == ()
+    assert not tld.TLD_EXTRACTOR._cache.enabled  # pyright: ignore[reportPrivateUsage]

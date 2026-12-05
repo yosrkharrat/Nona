@@ -72,6 +72,8 @@ dev = [
 # `uv sync --group bench`. A group, not an extra: it is never published, and the spaCy models are data-only
 # wheels on GitHub, not PyPI (~970 MB), which package metadata can't point to; uv.lock pins their hashes.
 # LLM Guard is not here: it pins transformers 4 and can't share an environment with the `ner` extra (#146).
+# uv resolves groups and extras together, so this group holds numpy at 2.4.6 for the `ner` extra too (the spaCy
+# stack wants numpy < 2.5; it was 2.5.4 on Python 3.12+ before, #145).
 bench = [
     "presidio-analyzer==2.2.366",
     "presidio-anonymizer==2.2.366",

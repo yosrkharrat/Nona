@@ -97,6 +97,7 @@ jobs:
         with:
           enable-cache: true
           cache-suffix: bench  # its own uv cache, with the spaCy models (~970 MB)
+          prune-cache: false  # pruning drops downloaded wheels, so the models would be fetched on every run
       - run: uv sync --locked --group bench
       - run: uv run pytest tests/baselines
 

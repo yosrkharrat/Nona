@@ -38,7 +38,7 @@ def test_without_the_group_a_baseline_says_how_to_install_it(
     monkeypatch.setattr("nona.bench.systems.presidio.missing_group", lambda: "presidio_analyzer")
     with pytest.raises(BenchError) as raised:
         SYSTEMS[name](Builds())
-    assert "uv sync --group bench" in str(raised.value)
+    assert "uv sync --extra ner --group bench" in str(raised.value)  # uv sync is exact: keep the extra
 
 
 def test_missing_group_names_a_module_or_nothing() -> None:

@@ -12,6 +12,10 @@ would hand the baseline information that a real deployment doesn't have.
 
 Each turn is anonymized on its own: Presidio keeps no state between calls, so the system is causal
 (ADR-0004), and the same value always gets the same `<TYPE>` tag. Systems off the wire: no restoration.
+
+Nothing is downloaded at run time: the spaCy models come with the group, and Presidio's e-mail check reads
+the Public Suffix List snapshot bundled with `tldextract`, not the live list it would otherwise fetch and
+cache (`_offline_suffixes`), so a rerun scores the same.
 """
 
 from __future__ import annotations
@@ -27,7 +31,10 @@ from nona.bench.dataset import Conversation
 RIB_PATTERN = r"(?<!\d)\d{2}[ -]?\d{3}[ -]?\d{13}[ -]?\d{2}(?!\d)"
 RIB_CONTEXT = ["rib", "compte", "virement", "bancaire"]
 _MODULES = ("presidio_analyzer", "presidio_anonymizer", "en_core_web_lg", "fr_core_news_lg")
-INSTALL_HINT = "the Presidio baselines need the `bench` group: `uv sync --group bench` in a checkout"
+INSTALL_HINT = (
+    "the Presidio baselines need the `bench` group: `uv sync --extra ner --group bench` in a checkout "
+    "(uv sync is exact: leave out `--extra ner` and it removes the NER model's packages)"
+)
 
 
 def missing_group() -> str | None:
@@ -58,7 +65,17 @@ class PresidioSystem:
         return str(self._anonymizer.anonymize(text=text, analyzer_results=found).text)
 
 
+def _offline_suffixes() -> None:
+    """Point `tldextract`'s module-wide extractor, which Presidio's `EmailRecognizer` calls, at its bundled
+    snapshot: no download, no cache in `~/.cache`. Process-wide, as the extractor is."""
+    import tldextract  # pyright: ignore[reportMissingImports] - Presidio's dependency
+    import tldextract.tldextract as module  # pyright: ignore[reportMissingImports]
+
+    module.TLD_EXTRACTOR = tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None)
+
+
 def presidio_default() -> PresidioSystem:
+    _offline_suffixes()
     from presidio_analyzer import AnalyzerEngine  # pyright: ignore[reportMissingImports] - `bench` group
     from presidio_anonymizer import AnonymizerEngine  # pyright: ignore[reportMissingImports]
 
@@ -66,6 +83,7 @@ def presidio_default() -> PresidioSystem:
 
 
 def presidio_fr() -> PresidioSystem:
+    _offline_suffixes()
     from presidio_analyzer import (  # pyright: ignore[reportMissingImports] - `bench` group
         AnalyzerEngine,
         Pattern,

@@ -82,7 +82,7 @@ def _library(ner: Literal["required", "disabled"], name: str) -> Callable[[Build
     return make
 
 
-def _presidio(make: str) -> Callable[[Builds], System]:
+def _presidio(make: Literal["default", "fr"]) -> Callable[[Builds], System]:
     """A Presidio baseline (`systems/presidio.py`, #145): `BenchError` with the install command when the
     `bench` group is missing, before Presidio could download a model on its own."""
 
