@@ -128,7 +128,7 @@ This is the most important deliverable after the proxy itself, so the method has
 
 **Baselines, fairly configured:**
 - Presidio, default (English) **and** with a French spaCy model plus additions for this data, so it gets its best reasonable setup: Tunisia among the phone regions, the credit-card recognizer (shipped for English only) and a Tunisian RIB pattern; IBAN is already recognized. No Tunisian ID card (CIN) recognizer: Presidio has none. Each reads the whole dataset in its one language, without the gold language labels (#145).
-- LLM Guard `Anonymize` scanner, default settings.
+- LLM Guard `Anonymize` scanner, default settings (English; its model at the revision LLM Guard pins), in its own environment because it pins transformers 4 ([bench/llmguard](../../bench/llmguard/README.md), #146).
 - Every configuration lives in `bench/systems/*.py`. Anyone can rerun it with `nona bench`.
 
 **Reporting rules (NFR-11):** results broken down by language and entity type, failures shown next to wins, model revisions and dataset hash printed in the table footer. **No headline number goes in the README before the test split has been run once, cleanly.**

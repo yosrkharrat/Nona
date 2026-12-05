@@ -96,6 +96,14 @@ def _presidio(make: Literal["default", "fr"]) -> Callable[[Builds], System]:
     return build
 
 
+def _llmguard(_: Builds) -> System:
+    """LLM Guard (`systems/llmguard.py`, #146), in its own environment: `BenchError` with the setup steps when
+    it is missing."""
+    from nona.bench.systems.llmguard import llmguard
+
+    return llmguard()
+
+
 SYSTEMS: Mapping[str, Callable[[Builds], System]] = {
     "identity": lambda _: IdentitySystem(),
     "nona": _nona,
@@ -104,6 +112,7 @@ SYSTEMS: Mapping[str, Callable[[Builds], System]] = {
     "nona-ner-lib": _library("required", "nona-ner-lib"),
     "presidio": _presidio("default"),
     "presidio-fr": _presidio("fr"),
+    "llmguard": _llmguard,
 }
 
 __all__ = [

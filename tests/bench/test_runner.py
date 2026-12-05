@@ -523,3 +523,26 @@ def test_the_summary_does_not_depend_on_the_working_directory(
     s = summary(r)
     assert s["dataset"]["path"] == "bench/data/dev.jsonl"
     assert s["python"].count(".") == 1  # major.minor only
+
+
+def test_bench_lets_go_of_each_system_before_building_the_next(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A baseline can hold a model or a worker process (#146): two at once is the peak memory of both."""
+    import weakref
+
+    from nona.bench import systems
+
+    built: list[weakref.ref[IdentitySystem]] = []
+
+    def make(_: systems.Builds) -> IdentitySystem:
+        assert all(ref() is None for ref in built), "the previous system is still alive"
+        system = IdentitySystem()
+        built.append(weakref.ref(system))
+        return system
+
+    monkeypatch.setitem(systems.SYSTEMS, "first", make)
+    monkeypatch.setitem(systems.SYSTEMS, "second", make)
+    args = ["bench", "--systems", "first,second", "--data", str(FIXTURE.parent), "--split", FIXTURE.stem]
+    assert main([*args, "--out", str(tmp_path)]) == 0
+    assert len(built) == 2

@@ -24,3 +24,6 @@ results/raw/
 .DS_Store
 .vscode/
 .idea/
+
+# LLM Guard baseline environment (#146, bench/llmguard)
+.venv-llmguard/
