@@ -1106,6 +1106,12 @@ def _fill(t: Template, rng: random.Random) -> dict[str, _Value]:
 
 def render(t: Template, rng: random.Random, conv_id: str) -> Conversation:
     """Fill one template and return it as a validated conversation."""
+    return render_slots(t, rng, conv_id)[0]
+
+
+def render_slots(t: Template, rng: random.Random, conv_id: str) -> tuple[Conversation, dict[str, str]]:
+    """`render`, and the entity id (`e1`, `e2`…) each slot became: distractor slots have none. The extraction
+    set (#155) reads its gold through it."""
     check_template(t)
     values = _fill(t, rng)
     entity_ids: dict[str, str] = {}  # slot → e1, e2… by first appearance
@@ -1163,7 +1169,7 @@ def render(t: Template, rng: random.Random, conv_id: str) -> Conversation:
         "entities": entities,
         "turns": turns,
     }
-    return parse_conversation(raw, where=f"template {t.name}")
+    return parse_conversation(raw, where=f"template {t.name}"), dict(entity_ids)
 
 
 def generate(

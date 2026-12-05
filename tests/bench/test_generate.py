@@ -430,3 +430,15 @@ def test_test_split_hash_is_committed() -> None:
     assert name == "bench/data/test.jsonl"
     assert hashlib.sha256((DATA / "test.jsonl").read_bytes()).hexdigest() == digest
     assert dataset_hash(load_jsonl(DATA / "test.jsonl")) == digest
+
+
+def test_render_slots_names_the_entity_of_each_slot() -> None:
+    """The extraction set (#155) needs to know which entity a slot became, to write its gold."""
+    from nona.bench.generate import _tpl, render_slots  # pyright: ignore[reportPrivateUsage]
+
+    t = _tpl("x", "fr", {"p1": "person:tn", "ph": "phone:tn@p1"}, "Appelle {p1} au {ph}.")
+    conv, slots = render_slots(t, random.Random(1), "x-1")  # noqa: S311 - synthetic test data
+    by_id = {e.id: e for e in conv.entities}
+    assert by_id[slots["p1"]].type is EntityType.PERSON
+    assert by_id[slots["ph"]].owner == slots["p1"]
+    assert set(slots) == {"p1", "ph"}
