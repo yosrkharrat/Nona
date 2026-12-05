@@ -10,7 +10,6 @@ from hypothesis import strategies as st
 from nona import Nona as TopLevelNona
 from nona.bench.generate import TEMPLATES, generate
 from nona.core import Anonymized, DetectorError, EntityType, Nona, NormalizedDoc, Policy, Span
-from nona.core.boundaries import INVISIBLE_RUN_CAP
 from nona.core.normalize import DROPPED, normalize
 from nona.core.pipeline import _blanked
 from nona.core.pseudonymize import DEFAULT_POLICIES
@@ -90,6 +89,8 @@ PIECES = [
     "ـ",
     "é",
     "ﬁ",
+    "\u0301",  # a combining acute: restore looks past marks and format characters (#140)
+    "\u200d",  # a zero-width joiner
     "22 123 456",
     "22.123.456",
     "@example.com",
@@ -104,9 +105,9 @@ def _glued_to_latin_or_digit(result: Anonymized) -> bool:
     boundaries), so only a digit counts after one.
 
     Before a placeholder, any Latin letter counts too (`éPHONE_1`, `ÅPHONE_1` with the Angstrom sign), past
-    up to `INVISIBLE_RUN_CAP` marks or format characters (`e\u0301PHONE_1`): restore refuses to write a value
-    there since #140 (#148). Judged by Unicode names, not restore's own tables, so a restore regression still
-    fails."""
+    up to three marks or format characters (`e\u0301PHONE_1`), and so does an ASCII letter or digit: restore
+    refuses to write a value there since #140 (#148). Judged by Unicode names and a cap written here, not
+    restore's own tables or `INVISIBLE_RUN_CAP`, so a restore regression still fails."""
 
     def ascii_word(c: str, digits_only: bool) -> bool:
         return any(x.isascii() and (x.isdigit() if digits_only else x.isalnum()) for x in normalize(c).text)
@@ -118,12 +119,12 @@ def _glued_to_latin_or_digit(result: Anonymized) -> bool:
     def unseen(c: str) -> bool:
         return c in DROPPED or unicodedata.category(c) in {"Mn", "Mc", "Me", "Cf"}
 
-    def latin_before(head: str) -> bool:  # the last visible character, at most the cap of unseen ones back
-        for _ in range(INVISIBLE_RUN_CAP + 1):
+    def latin_before(head: str) -> bool:  # the last visible character, at most three unseen ones back
+        for _ in range(3 + 1):
             if not head:
                 return False
             if not unseen(head[-1]):
-                return latin_letter(head[-1])
+                return latin_letter(head[-1]) or ascii_word(head[-1], False)
             head = head[:-1]
         return False
 
@@ -173,7 +174,9 @@ def test_restore_inverts_anonymize_on_arbitrary_text(text: str) -> None:
         assert restored == text
 
 
-@pytest.mark.parametrize("text", ["é22 123 456", "e\u030122 123 456", "\u212b22 123 456"])
+@pytest.mark.parametrize(
+    "text", ["é22 123 456", "e\u030122 123 456", "\u212b22 123 456", "1\u200d22 123 456"]
+)
 def test_a_value_glued_to_a_latin_letter_stays_masked(text: str) -> None:
     """#148: the property test skips these (`_glued_to_latin_or_digit`), so their outcome is pinned here.
     Since #140 restore writes no value right after a Latin letter: the placeholder stays, nothing leaks."""
