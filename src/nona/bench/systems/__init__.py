@@ -72,6 +72,14 @@ def _nona_versions(loaded: Loaded) -> dict[str, str]:
     }
 
 
+@runtime_checkable
+class Restoring(Protocol):
+    """A system that puts back what it masked in a model's answer, as its users get it (a baseline's own
+    restorer, #157). The on-the-wire systems restore through `Exchanger.exchange` instead."""
+
+    def restore(self, conversation: Conversation, answer: str) -> str: ...
+
+
 class BenchError(RuntimeError):
     """A conversation that can't be scored: the proxy refused it (fail closed) or failed (a 500 can be the
     harness's own mock upstream), or the upstream got something else than the conversation. The message
@@ -165,5 +173,6 @@ __all__ = [
     "Described",
     "IdentitySystem",
     "NonaSystem",
+    "Restoring",
     "System",
 ]
