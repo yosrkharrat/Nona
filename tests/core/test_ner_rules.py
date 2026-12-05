@@ -137,6 +137,23 @@ def test_places_and_longer_spans_keep_those_words(text: str, span: str, label: s
     assert found == span
 
 
+@pytest.mark.parametrize(
+    ("text", "span", "found"),
+    [
+        ("The user nomrou Zakaria called.", "user nomrou Zakaria", ["Zakaria"]),
+        ("قال للحريف مع الحداش سامي", "الحداش سامي", ["الحداش سامي"]),
+        ("Appelle M. Personne demain.", "M. Personne", ["Personne"]),
+        ("Ask Dr Who about it.", "Dr Who", ["Who"]),
+    ],
+)
+def test_pieces_of_words_for_people_go_unless_a_title_names_them(
+    text: str, span: str, found: list[str]
+) -> None:
+    """Fourth review of #160: a piece left with only role words after a cut is dropped too; but behind an
+    honorific they are a surname (`M. Personne`), which must stay masked."""
+    assert [f for f, _, _ in detect({span: ("person", 0.9)}, text)] == found
+
+
 def test_a_name_after_a_role_word_is_masked_with_it() -> None:
     found = detect({"user Sami Trabelsi": ("person", 0.9)}, "The user Sami Trabelsi called.")
     assert found == [("user Sami Trabelsi", EntityType.PERSON, 0.9)]
