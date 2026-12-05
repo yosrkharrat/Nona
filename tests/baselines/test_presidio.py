@@ -109,3 +109,15 @@ def test_a_baseline_reads_the_bundled_suffix_list_never_the_live_one(
     assert not used._cache.enabled  # pyright: ignore[reportPrivateUsage]
     (payload,) = system.payloads(_conv("Mail : ines.ayari@example.tn"))
     assert "ines.ayari@example.tn" not in payload
+
+
+@pytest.mark.parametrize(
+    ("name", "model"), [("presidio", "en-core-web-lg"), ("presidio-fr", "fr-core-news-lg")]
+)
+def test_a_baseline_records_its_versions(
+    name: str, model: str, presidio: System, presidio_fr: System
+) -> None:
+    system = presidio if name == "presidio" else presidio_fr
+    versions = system.versions()  # pyright: ignore[reportAttributeAccessIssue]
+    assert set(versions) == {"presidio-analyzer", "presidio-anonymizer", "spacy", model, "tldextract"}
+    assert versions[model] == "3.8.0"

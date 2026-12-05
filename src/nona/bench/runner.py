@@ -24,7 +24,7 @@ from nona import __version__
 from nona.bench.dataset import Conversation, dataset_hash, load_jsonl
 from nona.bench.metrics import DIRECT_IDENTIFIERS, Linking, Outcome, Rate, Report, evaluate
 from nona.bench.restoration import DEFAULT_SET, Exchanger, Restoration, restore_pass
-from nona.bench.systems import System
+from nona.bench.systems import Described, System
 from nona.core import EntityType
 
 if TYPE_CHECKING:
@@ -50,6 +50,9 @@ class Run:
     conversations: Sequence[Conversation]
     report: Report
     restoration: Restoration | None = None  # `None` for a system that isn't on the wire
+    versions: Mapping[str, str] = dataclasses.field(
+        default_factory=dict[str, str]
+    )  # beyond Nona's version (#152)
 
     @property
     def dataset_sha256(self) -> str:
@@ -91,7 +94,9 @@ def run(
         if isinstance(system, Exchanger)
         else None
     )
-    return Run(system.name, split, dataset, conversations, Report.from_results(results), restoration)
+    versions = dict(system.versions()) if isinstance(system, Described) else {}
+    report = Report.from_results(results)
+    return Run(system.name, split, dataset, conversations, report, restoration, versions)
 
 
 def _display_path(path: Path) -> str:
@@ -161,6 +166,7 @@ def summary(r: Run) -> dict[str, Any]:
         },
         "nona_version": __version__,
         "python": ".".join(platform.python_version_tuple()[:2]),
+        "versions": dict(sorted(r.versions.items())),
         "leak_rate": _rate_json(report.headline),
         "obfuscated_rate": _rate_json(report.obfuscated),
         "partial_leak_rate": _rate_json(report.partial),
@@ -242,6 +248,11 @@ def format_table(r: Run) -> str:
     lines = [
         f"system={r.system}  split={r.split}  conversations={len(r.conversations)}  "
         f"dataset sha256={r.dataset_sha256[:12]}",
+        *(
+            [f"ran with: {', '.join(f'{k}={v}' for k, v in sorted(r.versions.items()))}"]
+            if r.versions
+            else []
+        ),
         "",
         "Leak rate by language and type (user/system/tool turns, public figures excluded)",
         fmt(header),

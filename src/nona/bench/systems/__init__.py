@@ -11,8 +11,9 @@ Every configuration lives in this package, so anyone can rerun it with `nona ben
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
-from typing import TYPE_CHECKING, Literal, Protocol
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from importlib import metadata
+from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
 from nona.bench.dataset import Conversation
 from nona.bench.systems.identity import IdentitySystem
@@ -31,6 +32,39 @@ class System(Protocol):
     def payloads(self, conversation: Conversation) -> Sequence[str]:
         """One string per turn, in order: what the upstream LLM receives for that turn."""
         ...
+
+
+@runtime_checkable
+class Described(Protocol):
+    def versions(self) -> Mapping[str, str]:
+        """What produced the payloads beyond Nona's own version, which every result records: model revisions,
+        library versions (NFR-11, #152). Empty when there is nothing more."""
+        ...
+
+
+def installed(packages: Iterable[str]) -> dict[str, str]:
+    """The installed version of each distribution, read from its metadata (nothing is imported)."""
+    found: dict[str, str] = {}
+    for package in packages:
+        try:
+            found[package] = metadata.version(package)
+        except metadata.PackageNotFoundError:
+            found[package] = "not installed"
+    return found
+
+
+def _ner_versions(loaded: Loaded) -> dict[str, str]:
+    """The NER model is always the pinned one (`nona models pull` checks every file by hash), so its revisions
+    are known without asking the loaded model."""
+    if not loaded.ner:
+        return {}
+    from nona.models import PINNED
+
+    return {
+        "ner_model": f"{PINNED.gliner.repo}@{PINNED.gliner.revision}",
+        "ner_encoder": f"{PINNED.encoder.repo}@{PINNED.encoder.revision}",
+        **installed(["gliner", "transformers", "torch"]),
+    }
 
 
 class BenchError(RuntimeError):
@@ -60,7 +94,8 @@ def _nona(builds: Builds) -> System:
     upstream receives (FR-21). Runs without the `ner` extra (#109)."""
     from nona.bench.systems.proxy import ProxySystem
 
-    return ProxySystem(builds.loaded("disabled"), name="nona")
+    loaded = builds.loaded("disabled")
+    return ProxySystem(loaded, name="nona", versions=_ner_versions(loaded))
 
 
 def _nona_ner(builds: Builds) -> System:
@@ -68,7 +103,8 @@ def _nona_ner(builds: Builds) -> System:
     `nona models pull`."""
     from nona.bench.systems.proxy import ProxySystem
 
-    return ProxySystem(builds.loaded("required"), name="nona-ner")
+    loaded = builds.loaded("required")
+    return ProxySystem(loaded, name="nona-ner", versions=_ner_versions(loaded))
 
 
 def _library(ner: Literal["required", "disabled"], name: str) -> Callable[[Builds], System]:
@@ -77,7 +113,9 @@ def _library(ner: Literal["required", "disabled"], name: str) -> Callable[[Build
     back what the proxy run detected."""
 
     def make(builds: Builds) -> System:
-        return NonaSystem(builds.loaded(ner).profiles["default"].with_own_cache(), name=name)
+        loaded = builds.loaded(ner)
+        nona = loaded.profiles["default"].with_own_cache()
+        return NonaSystem(nona, name=name, versions=_ner_versions(loaded))
 
     return make
 
@@ -119,6 +157,7 @@ __all__ = [
     "SYSTEMS",
     "BenchError",
     "Builds",
+    "Described",
     "IdentitySystem",
     "NonaSystem",
     "System",

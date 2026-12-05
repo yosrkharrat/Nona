@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Literal
 
 import anyio
@@ -57,10 +57,12 @@ class ProxySystem:
         *,
         name: str,
         on_upstream: Callable[[dict[str, Any]], None] | None = None,
+        versions: Mapping[str, str] | None = None,
     ) -> None:
         """`loaded` is `nona.config.build(config)`, as `nona serve` makes it. `on_upstream` sees each body
         the upstream receives."""
         self._name = name
+        self._versions = dict(versions or {})
         self._captured: list[dict[str, Any]] = []
         self._reply = _DEFAULT_REPLY
         self._on_upstream = on_upstream
@@ -79,6 +81,9 @@ class ProxySystem:
     @property
     def name(self) -> str:
         return self._name
+
+    def versions(self) -> Mapping[str, str]:
+        return self._versions
 
     def _upstream(self, request: httpx.Request) -> httpx.Response:
         body: dict[str, Any] = json.loads(request.content)

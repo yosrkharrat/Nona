@@ -546,3 +546,25 @@ def test_bench_lets_go_of_each_system_before_building_the_next(
     args = ["bench", "--systems", "first,second", "--data", str(FIXTURE.parent), "--split", FIXTURE.stem]
     assert main([*args, "--out", str(tmp_path)]) == 0
     assert len(built) == 2
+
+
+# --------------------------------------------------------------------------- what each system ran (#152)
+
+
+class _Described(IdentitySystem):
+    def versions(self) -> dict[str, str]:
+        return {"model": "org/m@abc123", "lib": "1.2.3"}
+
+
+def test_a_run_records_what_the_system_ran() -> None:
+    """NFR-11: a number without the model revision and library versions behind it can't be reproduced."""
+    result = run(_Described(), "authoring", FIXTURE)
+    assert result.versions == {"model": "org/m@abc123", "lib": "1.2.3"}
+    assert summary(result)["versions"] == {"model": "org/m@abc123", "lib": "1.2.3"}
+    assert "ran with: lib=1.2.3, model=org/m@abc123" in format_table(result)
+
+
+def test_a_system_with_nothing_beyond_nona_records_no_versions() -> None:
+    result = run(IdentitySystem(), "authoring", FIXTURE)
+    assert summary(result)["versions"] == {}
+    assert "ran with" not in format_table(result)

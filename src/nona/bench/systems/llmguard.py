@@ -16,7 +16,7 @@ import json
 import os
 import subprocess
 import weakref
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from nona.bench.dataset import Conversation
@@ -77,10 +77,25 @@ class LlmGuardSystem:
             why = f"it stopped (exit code {self._exit_code()})" if reply is None else reply.get("error")
             self.close()
             raise BenchError(f"the LLM Guard worker didn't start: {why or 'no ready line'}. {SETUP_HINT}")
+        versions = reply.get("versions")
+        if not isinstance(versions, dict) or not all(
+            isinstance(k, str) and isinstance(v, str)
+            for k, v in versions.items()  # pyright: ignore[reportUnknownVariableType]
+        ):
+            self.close()
+            raise BenchError(
+                "the LLM Guard worker didn't say what it runs (no `versions` in its ready line): "
+                f"is it this checkout's llmguard_worker.py? {SETUP_HINT}"
+            )
+        self._versions: dict[str, str] = dict(versions)  # pyright: ignore[reportUnknownArgumentType]
 
     @property
     def name(self) -> str:
         return self._name
+
+    def versions(self) -> Mapping[str, str]:
+        """What the worker runs, as it said in its ready line (#152)."""
+        return self._versions
 
     def close(self) -> None:
         """Stop the worker now; otherwise it stops when this system is garbage-collected."""
