@@ -1,12 +1,16 @@
 """The recorded answers the restore pass replays (#132, spec §6.1): one per dev conversation, to its last
-request that ends with a user turn, in `<data>/answers/<split>.jsonl`. Each line is a JSON object with `id`,
-`fingerprint` (of the messages the upstream received), `system`, `answer` and `author`, sorted by `id`.
+request that ends with a user turn. Each line is a JSON object with `id`, `fingerprint` (of the messages the
+upstream received), `system`, `answer` and `author`, sorted by `id`.
+
+The default set, written by Claude, is `<data>/answers/<split>.jsonl`; another set, such as one written by a
+small local model (#143), is `<data>/answers/<set>/<split>.jsonl`.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -14,9 +18,10 @@ from pathlib import Path
 from typing import Any
 
 from nona.bench.dataset import Conversation, DatasetError, load_jsonl
-from nona.bench.restoration import Exchanger, fingerprint, last_request
+from nona.bench.restoration import DEFAULT_SET, Exchanger, fingerprint, last_request
 
 RECORDED_SYSTEM = "nona-ner"
+_SET_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")  # one folder name: no separator, never `.` or `..`
 _KEYS = ("id", "fingerprint", "system", "answer", "author")
 
 
@@ -33,8 +38,21 @@ class AnswersError(ValueError):
     """An answers file that can't be read. The message names the file and the line, never an answer."""
 
 
-def answers_path(data: Path, split: str) -> Path:
-    return data / "answers" / f"{split}.jsonl"
+def check_set(name: str) -> str:
+    """`name` if it can name an answer set: lowercase letters, digits, `.`, `_` and `-`, starting with a
+    letter or a digit, at most 64 characters."""
+    if _SET_NAME.fullmatch(name) is None:
+        raise AnswersError(
+            f"{name[:40]!r} can't name an answer set: use lowercase letters, digits, '.', '_' and '-', "
+            "starting with a letter or a digit, at most 64 characters"
+        )
+    return name
+
+
+def answers_path(data: Path, split: str, answer_set: str = DEFAULT_SET) -> Path:
+    if check_set(answer_set) == DEFAULT_SET:
+        return data / "answers" / f"{split}.jsonl"
+    return data / "answers" / answer_set / f"{split}.jsonl"
 
 
 def load_answers(path: Path) -> dict[str, Answer]:
@@ -183,6 +201,7 @@ def _parser() -> argparse.ArgumentParser:
     load.add_argument("--author", required=True)
     for p in (export, load):
         p.add_argument("--split", default="dev")
+        p.add_argument("--set", default=DEFAULT_SET, help="answer set (default: Claude's, the default set)")
         p.add_argument("--data", type=Path, default=Path("bench/data"))
     return parser
 
@@ -210,7 +229,7 @@ def _run(args: argparse.Namespace) -> int:
             f"the {args.split} split is frozen: its answers wait for S7's published run, "
             "so none are exported or imported before"
         )
-    path = answers_path(data, args.split)
+    path = answers_path(data, args.split, args.set)
     new: list[dict[str, Any]] = []
     author = ""
     if args.command == "import":

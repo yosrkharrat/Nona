@@ -13,6 +13,7 @@ from nona.bench.answers import (
     Answer,
     AnswersError,
     answers_path,
+    check_set,
     load_answers,
     main,
     merge,
@@ -40,6 +41,21 @@ def _write(path: Path, *lines: str) -> Path:
 
 def test_answers_live_beside_the_split() -> None:
     assert answers_path(Path("bench/data"), "dev") == Path("bench/data/answers/dev.jsonl")
+
+
+def test_another_answer_set_lives_in_its_own_folder() -> None:
+    assert answers_path(Path("bench/data"), "dev", "qwen2.5-0.5b") == Path(
+        "bench/data/answers/qwen2.5-0.5b/dev.jsonl"
+    )
+    assert answers_path(Path("bench/data"), "dev", "default") == Path("bench/data/answers/dev.jsonl")
+
+
+@pytest.mark.parametrize("name", ["", "..", "../x", "a/b", "a\\b", ".hidden", "Qwen", "-x", "x" * 65, "q\n"])
+def test_a_bad_set_name_is_refused(name: str) -> None:
+    with pytest.raises(AnswersError):
+        check_set(name)
+    with pytest.raises(AnswersError):
+        answers_path(Path("bench/data"), "dev", name)
 
 
 def test_a_missing_file_is_no_answers(tmp_path: Path) -> None:
@@ -274,3 +290,34 @@ def test_the_frozen_split_is_refused_and_nothing_is_written(
     assert "S7" in err
     assert not out.exists()
     assert not (data / "answers").exists()
+
+
+def test_a_set_round_trip_leaves_the_default_answers_alone(small: Path, tmp_path: Path) -> None:
+    out = tmp_path / "todo.jsonl"
+    assert main(["export", "--out", str(out), "--data", str(small), "--set", "q"]) == 0
+    items = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    done = _write(
+        tmp_path / "done.jsonl",
+        *(json.dumps({"id": i["id"], "fingerprint": i["fingerprint"], "answer": "Ok."}) for i in items),
+    )
+    assert main(["import", str(done), "--author", "model", "--data", str(small), "--set", "q"]) == 0
+    assert sorted(load_answers(small / "answers" / "q" / "dev.jsonl")) == ["c-1", "c-2"]
+    assert not (small / "answers" / "dev.jsonl").exists()
+    assert main(["export", "--out", str(out), "--data", str(small), "--set", "q"]) == 0
+    assert out.read_text(encoding="utf-8") == ""
+    assert main(["export", "--out", str(out), "--data", str(small)]) == 0
+    assert len(out.read_text(encoding="utf-8").splitlines()) == 2
+
+
+@pytest.mark.parametrize("command", ["export", "import"])
+def test_a_bad_set_name_is_an_error_line(
+    command: str, small: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    given = _write(tmp_path / "in.jsonl", json.dumps({"id": "c-1", "fingerprint": "f", "answer": "Ok."}))
+    if command == "export":
+        args = ["export", "--out", str(tmp_path / "o.jsonl")]
+    else:
+        args = ["import", str(given), "--author", "x"]
+    assert main([*args, "--data", str(small), "--set", "../up"]) == 1
+    assert capsys.readouterr().err.startswith("error: ")
+    assert not (small / "up").exists()

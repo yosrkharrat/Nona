@@ -85,6 +85,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=f"required for the frozen split ({FROZEN_SPLIT}): this run gives the published numbers",
     )
+    bench.add_argument(
+        "--answers",
+        type=_answer_set,
+        default="default",  # nona.bench.restoration.DEFAULT_SET, not imported: the CLI loads light
+        help="answer set the systems on the wire replay (default: Claude's, in <data>/answers/<split>.jsonl; "
+        "another set is read from <data>/answers/<set>/<split>.jsonl)",
+    )
     bench.add_argument("--data", type=Path, default=Path("bench/data"), help="dataset directory")
     bench.add_argument("--out", type=Path, default=Path("results"), help="output directory")
 
@@ -114,6 +121,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="models folder (default: $NONA_MODELS_DIR or ~/.cache/nona/models)",
     )
     return parser
+
+
+def _answer_set(value: str) -> str:
+    from nona.bench.answers import AnswersError, check_set
+
+    try:
+        return check_set(value)
+    except AnswersError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
 
 
 def shell_quote(value: str, *, windows: bool = os.name == "nt") -> str:
@@ -182,12 +198,12 @@ def _bench(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             return 1
         if answers is None and isinstance(system, Exchanger):
             try:  # beside the dataset file actually read, so a run from elsewhere in a checkout finds them
-                answers = load_answers(answers_path(dataset.parent, dataset.stem))
+                answers = load_answers(answers_path(dataset.parent, dataset.stem, args.answers))
             except (AnswersError, OSError) as exc:
                 print(f"error: {exc}", file=sys.stderr)
                 return 1
         try:
-            result = run(system, args.split, dataset, answers)
+            result = run(system, args.split, dataset, answers, args.answers)
         except (BenchError, DatasetError, ModelError, OSError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
