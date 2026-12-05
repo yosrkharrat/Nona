@@ -82,9 +82,9 @@ def _versions(analyzer: Any) -> dict[str, str]:
     suffix list the e-mail check reads) and `phonenumbers` (the phone check)."""
     from nona.bench.systems import installed
 
-    models = [
-        str(m["model_name"]).replace("_", "-") for m in analyzer.nlp_engine.models
-    ]  # distribution names
+    engine_models = getattr(analyzer.nlp_engine, "models", None) or []  # a spaCy engine's; others have none
+    # As distribution names: en_core_web_lg is installed as en-core-web-lg
+    models = [str(m["model_name"]).replace("_", "-") for m in engine_models if "model_name" in m]
     return installed(
         ["presidio-analyzer", "presidio-anonymizer", "spacy", *models, "tldextract", "phonenumbers"]
     )

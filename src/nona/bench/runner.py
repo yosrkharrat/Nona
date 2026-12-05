@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import platform
 import subprocess
 from collections.abc import Mapping, Sequence
@@ -80,6 +81,7 @@ def run(
     dataset: Path,
     answers: Mapping[str, Answer] | None = None,
     answer_set: str = DEFAULT_SET,
+    commit: str | None = None,
 ) -> Run:
     """Scores what the upstream receives; then, for a system on the wire, replays the recorded `answers`
     (#132), which come from `answer_set` (#143)."""
@@ -97,7 +99,7 @@ def run(
     )
     versions = dict(system.versions()) if isinstance(system, Described) else {}
     report = Report.from_results(results)
-    return Run(system.name, split, dataset, conversations, report, restoration, checkout_commit(), versions)
+    return Run(system.name, split, dataset, conversations, report, restoration, commit, versions)
 
 
 def _git(*args: str) -> str:
@@ -107,18 +109,21 @@ def _git(*args: str) -> str:
         text=True,
         check=True,
         timeout=10,
+        env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},  # `status` mustn't take the index lock
     )
     return done.stdout
 
 
 def checkout_commit() -> str | None:
-    """The commit the bench runs from, `+dirty` if tracked files have uncommitted changes: `nona_version` is
-    the same for every commit. `None` outside a checkout of this repository (an installed package)."""
+    """The commit the bench runs from, `+dirty` if anything under `src/` or `bench/` differs from it, new
+    files included (`results/`, where the bench writes, isn't looked at): `nona_version` is the same for every
+    commit. `None` outside a checkout of this repository (an installed package). `nona bench` reads it once,
+    before building any system."""
     try:
         if Path(_git("rev-parse", "--show-toplevel").strip()).resolve() != REPO_ROOT:
             return None  # a checkout of something else that happens to contain this package
         head = _git("rev-parse", "HEAD").strip()
-        dirty = bool(_git("status", "--porcelain", "--untracked-files=no").strip())
+        dirty = bool(_git("status", "--porcelain", "--", "src", "bench").strip())
     except (OSError, subprocess.SubprocessError):
         return None
     return f"{head}+dirty" if dirty else head
