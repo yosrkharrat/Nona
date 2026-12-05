@@ -106,8 +106,13 @@ def test_a_darija_clock_hour_is_not_a_name() -> None:
     assert found == [("نضال الشتيوي", EntityType.PERSON, 0.9)]
 
 
-@pytest.mark.parametrize("word", ["بالخمسة", "للحداش", "والحداش", "فالطناش", "وبالستة"])
-def test_a_clock_hour_behind_clitics_is_not_a_name(word: str) -> None:
+@pytest.mark.parametrize(
+    "word",
+    ["بالخمسة", "للحداش", "والحداش", "فالطناش", "وبالستة", "الاربعة", "الخمسه", "الوحده", "الإحداش",
+     "user's", "Person\u2019s", "cliente", "assistantes", "utilisatrices", "anybody"],
+)  # fmt: skip
+def test_other_spellings_of_words_for_people_and_hours(word: str) -> None:
+    """Behind clitics, without hamza or with a heh for the taa marbuta; possessive, feminine, plural forms."""
     assert never_name(word)
 
 
@@ -131,6 +136,18 @@ def test_a_place_or_an_organization_keeps_its_words_for_people_and_hours(word: s
 def test_a_place_named_with_those_words_stays_whole(text: str, span: str, label: str) -> None:
     (found,) = detect({span: (label, 0.9)}, text)
     assert found[0] == span
+
+
+def test_a_clock_hour_typed_as_a_place_alone_is_dropped() -> None:
+    """#160 review: with no cue before it, the model may call an hour a place."""
+    assert detect({"الحداش": ("location", 0.8)}, "نتلاقاو الحداش متاع الصباح.") == []
+
+
+def test_every_not_a_person_word_is_one_unlisted_token() -> None:
+    from nona.core.recognizers.gazetteer_data import NOT_A_PERSON
+
+    assert all(len(canonical_tokens(w)) == 1 for w in NOT_A_PERSON)
+    assert [w for w in NOT_A_PERSON if canonical_tokens(w) <= NAMES] == []
 
 
 def test_a_name_after_a_role_word_is_still_found() -> None:

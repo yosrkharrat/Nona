@@ -169,6 +169,21 @@ SPEECH_VERBS: tuple[str, ...] = (
     "قالي", "قال", "قالت", "كلمني", "عيطلي", "بعثلي",
 )  # fmt: skip
 
+# Words that are never a person's name but can be part of a place's or a club's (`حي الوحدة`, `Service
+# Client`): a PERSON span is cut at them, a place or organization span isn't, but one made of them only is
+# dropped (`ner.py`, #158). Matched on canonical tokens, so also without hamza or with a heh for the taa
+# marbuta (`الاربعه`), behind Arabic clitics (`بالخمسة`, `للحداش`) and with a possessive (`user's`).
+NOT_A_PERSON: tuple[str, ...] = (
+    # words for people: an application's system prompt is full of them
+    "user", "users", "who", "whom", "person", "persons", "people", "someone", "somebody", "anyone",
+    "anybody", "customer", "customers", "client", "clients", "cliente", "clientes", "assistant",
+    "assistants", "assistante", "assistantes", "utilisateur", "utilisateurs", "utilisatrice",
+    "utilisatrices", "personne", "personnes", "qui",
+    # clock hours 1 to 12 as said in Tunis (`مع الحداش إلا ربع`), with their other spellings
+    "الوحدة", "الواحدة", "الزوز", "الثلاثة", "التلاتة", "الربعة", "الأربعة", "الخمسة", "الستة", "السبعة",
+    "الثمنية", "الثمانية", "التسعة", "العشرة", "الحداش", "الإحداش", "الطناش",
+)  # fmt: skip
+
 # Darija words that are never a name, in Latin letters and Arabic script (ADR-0008, condition 2). The NER
 # model takes them into names or tags them alone (`nomrou Zakaria`, `Behi`, `Aymen 9alli`), so a model span is
 # cut at them. Pronouns, function and question words, and frequent words of requests and replies. Arabizi
@@ -177,19 +192,6 @@ SPEECH_VERBS: tuple[str, ...] = (
 # French and English stopwords are the gazetteer's `STOPWORDS`. Words that are also given names are left out,
 # since a model span is cut at these whatever its score: `wala` (Walaa), `bahi`, `rani`, `yesser`, `يسر`
 # (Yosr), `ken`, `mel`, `win`, `ama`.
-# Words that are never a person's name but can be part of a place's or a club's (`حي الوحدة`, `Service
-# Client`): a PERSON span is cut at them, a place or organization span isn't (`ner.py`, #158). Also found
-# behind Arabic clitics (`بالخمسة`, `للحداش`).
-NOT_A_PERSON: tuple[str, ...] = (
-    # words for people: an application's system prompt is full of them
-    "user", "users", "who", "whom", "person", "persons", "people", "someone", "somebody", "anyone",
-    "customer", "customers", "client", "clients", "assistant", "utilisateur", "utilisatrice",
-    "utilisateurs", "personne", "personnes", "qui",
-    # clock hours 1 to 12 as said in Tunis (`مع الحداش إلا ربع`), with their other spellings
-    "الوحدة", "الواحدة", "الزوز", "الثلاثة", "التلاتة", "الربعة", "الأربعة", "الخمسة", "الستة", "السبعة",
-    "الثمنية", "الثمانية", "التسعة", "العشرة", "الحداش", "الطناش",
-)  # fmt: skip
-
 NEVER_NAMES: tuple[str, ...] = (
     # pronouns
     "ena", "enti", "enta", "inti", "inta", "houwa", "hiya", "ahna", "a7na", "entouma", "homa",

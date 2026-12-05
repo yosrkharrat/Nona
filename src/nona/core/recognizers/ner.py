@@ -32,7 +32,7 @@ What this layer adds on top of the model:
   of a span are masked again, each on its own and never joined to another span (`Na3ima Ka3bi` → two
   placeholders, a split, never a leak): as a person when the span holds one, else typed like the model's span;
   from a low-score span, only those that look like a name (a capital or a leading Arabizi digit) and that a
-  cue backs. Only the closed lists (`NEVER_NAMES`, stopwords, honorifics) ever unmask a word.
+  cue backs. Only the closed lists (`NEVER_NAMES`, `NOT_A_PERSON`, stopwords, honorifics) ever unmask a word.
 - **Types** (ADR-0008, condition 1). The model often calls a person a place, and an Arabizi chunk a place.
   A LOCATION or ORGANIZATION span with a listed first name that isn't a common word, and isn't a listed city,
   is a PERSON (`Bilel Gharbi`); so is a LOCATION right after a person cue (`m3a Hazem Drira`, `with`, a
@@ -100,7 +100,7 @@ _ARABIZI_LETTER = {"2": "a", "3": "a", "5": "k", "7": "h", "9": "q"}
 _ALNUM_RUN = re.compile(r"[^\W_]+")
 
 _NEVER_NAMES = frozenset(normalize(w).text for w in gazetteer_data.NEVER_NAMES)
-_NOT_A_PERSON = frozenset(normalize(w).text for w in gazetteer_data.NOT_A_PERSON)
+_NOT_A_PERSON = frozenset(t for w in gazetteer_data.NOT_A_PERSON for t in canonical_tokens(w))
 _ALEF = "\u0627"  # `ل` + `الحداش` is written `للحداش`: the article's alef goes
 _CITIES = frozenset(unaccent(normalize(c).text) for c in gazetteer_data.CITIES)
 _NAME_PARTICLES = PARTICLES | ABD_PREFIXES
@@ -348,21 +348,26 @@ def never_name(word: str, *, person: bool = True) -> bool:
     listed = bool(tokens) and tokens <= NAMES
     if word in ARABIC_STOP:
         return True
-    if person and _not_a_person(folded) and not listed:
+    if person and _not_a_person(word) and not listed:
         return True
     return (folded in STOPWORDS or folded in _NEVER_NAMES) and not listed
 
 
-def _not_a_person(folded: str) -> bool:
-    """A word for people or a clock hour (`NOT_A_PERSON`), also behind up to two Arabic clitics: `بالخمسة`,
-    and `للحداش`, where `ل` + `الحداش` drops the alef."""
-    if folded in _NOT_A_PERSON:
+def _not_a_person(word: str) -> bool:
+    """A word for people or a clock hour (`NOT_A_PERSON`), compared as canonical tokens: also without hamza
+    or with a heh for the taa marbuta (`الاربعه`), with a possessive (`user's`), and behind up to two Arabic
+    clitics: `بالخمسة`, and `للحداش`, where `ل` + `الحداش` drops the alef."""
+    tokens = canonical_tokens(word) - {"s"}  # `user's`: the possessive is a token of its own
+    if len(tokens) != 1:
+        return False
+    (key,) = tokens
+    if key in _NOT_A_PERSON:
         return True
     for n in (1, 2):
-        rest = folded[n:]
+        rest = key[n:]
         if (
-            len(folded) > n
-            and all(c in PROCLITICS for c in folded[:n])
+            len(key) > n
+            and all(c in PROCLITICS for c in key[:n])
             and (rest in _NOT_A_PERSON or (rest[:1] == "ل" and _ALEF + rest in _NOT_A_PERSON))
         ):
             return True
@@ -456,6 +461,9 @@ def retype(
     cue_at = start if cue_at is None else cue_at
     if _place(text, start, end, places, cue_at):
         return etype
+    words = _SPAN_WORD.findall(surface)
+    if words and all(_not_a_person(w) for w in words):
+        return None  # an hour or a word for people alone isn't a place (`نتلاقاو الحداش`, #158)
     if _listed_first_name(surface):
         return EntityType.PERSON
     first = _SPAN_WORD.match(surface)
