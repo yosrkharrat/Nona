@@ -77,8 +77,10 @@ def test_the_view_keeps_every_offset(text: str) -> None:
 
 @pytest.mark.parametrize(
     "word",
-    ["I", "Je", "Il", "nomrou", "Behi", "باهي", "نومرو", "9alli", "y3aychek", "chnowa", "بالسيدة", "Mme"],
-)
+    ["I", "Je", "Il", "nomrou", "Behi", "باهي", "نومرو", "9alli", "y3aychek", "chnowa", "بالسيدة", "Mme",
+     "user", "User", "who", "person", "people", "customer", "assistant", "someone", "utilisateur", "personne",
+     "الوحدة", "الخمسة", "الثمنية", "الحداش", "الطناش"],
+)  # fmt: skip
 def test_words_that_are_never_names(word: str) -> None:
     assert never_name(word)
 
@@ -89,6 +91,24 @@ def test_words_that_are_never_names(word: str) -> None:
 )
 def test_names_are_not_never_names(word: str) -> None:
     assert not never_name(word)
+
+
+def test_the_words_of_an_instruction_are_not_names() -> None:
+    """#158: the model tags role words of a system prompt as people (`the user`, `"who"`, `the person's`)."""
+    text = 'Extract the appointment the user is arranging: {"who": <the person\'s name>}.'
+    assert detect({"user": ("person", 0.9), "who": ("person", 0.8), "person": ("person", 0.7)}, text) == []
+
+
+def test_a_darija_clock_hour_is_not_a_name() -> None:
+    """#158: «مع الحداش إلا ربع» (at a quarter to eleven) lost its hour to a PERSON placeholder."""
+    text = "قالتلي نشوف نضال الشتيوي نهار الإربعاء مع الحداش إلا ربع متاع الصباح."
+    found = detect({"نضال الشتيوي": ("person", 0.9), "الحداش": ("person", 0.7)}, text)
+    assert found == [("نضال الشتيوي", EntityType.PERSON, 0.9)]
+
+
+def test_a_name_after_a_role_word_is_still_found() -> None:
+    found = detect({"user Sami Trabelsi": ("person", 0.9)}, "The user Sami Trabelsi called.")
+    assert found == [("Sami Trabelsi", EntityType.PERSON, 0.9)]
 
 
 def test_a_place_keeps_its_honorific() -> None:

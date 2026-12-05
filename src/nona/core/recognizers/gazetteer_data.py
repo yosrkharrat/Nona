@@ -189,6 +189,9 @@ NEVER_NAMES: tuple[str, ...] = (
     # time
     "taw", "tawa", "lyoum", "ghodwa", "ba3d", "9bal", "lbare7", "sbe7", "3asr",
     "توا", "اليوم", "غدوة", "بعد", "قبل",
+    # clock hours 1 to 12 as said in Tunis (`مع الحداش إلا ربع`, #158), with their other spellings
+    "الوحدة", "الواحدة", "الزوز", "الثلاثة", "التلاتة", "الربعة", "الأربعة", "الخمسة", "الستة", "السبعة",
+    "الثمنية", "الثمانية", "التسعة", "العشرة", "الحداش", "الطناش",
     # replies, thanks, blessings
     "behi", "barcha", "yezzi", "zeda", "zada", "ey", "eyh", "iyeh", "aslema", "ahla",
     "marhba", "rabbi", "inchallah", "nchallah", "hamdoulah", "sahit", "y3aychek", "ya3tik", "y5allik",

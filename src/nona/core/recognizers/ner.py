@@ -21,16 +21,18 @@ What this layer adds on top of the model:
   the model's spans on both texts caught one more held-out name on `dev` for a second model call on every
   Arabizi message; ADR-0008 records it, and part 3 decides with the latency numbers.
 - **Spans are cleaned** (ADR-0008, condition 2). A span is cut at words that are never names: honorifics (`Mme
-  Islem` → `Islem`, `بالسيدة` too), the gazetteer's stopwords and pronouns (`I` in `I'll`), Darija words
-  (`NEVER_NAMES`: `nomrou`, `Behi`, `9alli`), and Arabizi words with digits that aren't listed names
-  (`ya5dem`, `Mo3ez`). Each piece left with a word of two letters or more is a span; a trailing particle is
-  dropped. A listed name behind Arabic clitics loses them (`وسامي` → `سامي`), as in the gazetteer. The pieces
-  are what the type, place and cue rules below work on. **But an Arabizi word is no sign of a non-name**
-  (`Mo3ez`, `Na3ima Ka3bi`, `3li`): cleaning must never unmask one (fail closed, ADR-0003). So the Arabizi
-  words cut out of a span are masked again, each on its own and never joined to another span (`Na3ima Ka3bi` →
-  two placeholders, a split, never a leak): as a person when the span holds one, else typed like the model's
-  span; from a low-score span, only those that look like a name (a capital or a leading Arabizi digit) and
-  that a cue backs. Only the closed lists (`NEVER_NAMES`, stopwords, honorifics) ever unmask a word.
+  Islem` → `Islem`, `بالسيدة` too), the gazetteer's stopwords and pronouns (`I` in `I'll`) and words for
+  people that aren't names (`user`, `who`, `personne`: a system prompt is full of them, #158), Darija words
+  (`NEVER_NAMES`: `nomrou`, `Behi`, `9alli`, clock hours like `الحداش`), and Arabizi words with digits that
+  aren't listed names (`ya5dem`, `Mo3ez`). Each piece left with a word of two letters or more is a span; a
+  trailing particle is dropped. A listed name behind Arabic clitics loses them (`وسامي` → `سامي`), as in the
+  gazetteer. The pieces are what the type, place and cue rules below work on. **But an Arabizi word is no sign
+  of a non-name** (`Mo3ez`, `Na3ima Ka3bi`, `3li`): cleaning must never unmask one (fail closed, ADR-0003). So
+  the Arabizi words cut out of a span are masked again, each on its own and never joined to another span
+  (`Na3ima Ka3bi` → two placeholders, a split, never a leak): as a person when the span holds one, else typed
+  like the model's span; from a low-score span, only those that look like a name (a capital or a leading
+  Arabizi digit) and that a cue backs. Only the closed lists (`NEVER_NAMES`, stopwords, honorifics) ever
+  unmask a word.
 - **Types** (ADR-0008, condition 1). The model often calls a person a place, and an Arabizi chunk a place.
   A LOCATION or ORGANIZATION span with a listed first name that isn't a common word, and isn't a listed city,
   is a PERSON (`Bilel Gharbi`); so is a LOCATION right after a person cue (`m3a Hazem Drira`, `with`, a
@@ -128,7 +130,7 @@ _GAP = re.compile(r"[ \t]+")
 # French and English ordinals (`2eme`, `2nd`): cut like Arabizi words, but not masked again. Not `er`, `em`,
 # `rd` or `nd` after a 3, which Darija words are (`5er`, `3em`, `3rd` "offer", `3nd` "at").
 _ORDINAL = re.compile(r"\d+(?:emes?|iemes?|iems?|ndes?)|2nds?|[579]ths?", re.IGNORECASE)
-RULES_VERSION = 16  # part of the fingerprint: bump it when cleaning or typing changes, so cached spans go
+RULES_VERSION = 17  # part of the fingerprint: bump it when cleaning or typing changes, so cached spans go
 
 
 class NerPrediction(NamedTuple):

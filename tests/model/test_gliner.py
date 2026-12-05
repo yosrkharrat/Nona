@@ -97,6 +97,21 @@ def test_in_the_pipeline(recognizer: NerRecognizer) -> None:
     assert conv.texts == ("Rappelle PERSON_1 demain.", "PERSON_1 a confirmé.")
 
 
+def test_an_instruction_and_a_darija_hour_stay_in_clear(recognizer: NerRecognizer) -> None:
+    """#158: the real model tagged `user`, `who` and `person` in a system prompt, and a Darija clock hour."""
+    instruction = (
+        "Today is Monday 7 December 2026. From the conversation, extract the appointment the user is "
+        'arranging. Answer with one JSON object and nothing else: {"who": <the person\'s name as written in '
+        'the conversation>, "when": "YYYY-MM-DDTHH:MM", "phone": <the person\'s phone number as written>}. '
+        "Use null for anything the conversation doesn't give."
+    )
+    darija = "أحلام قالتلي نشوف نضال الشتيوي نهار الإربعاء مع الحداش إلا ربع متاع الصباح."
+    conv = Nona([*default_recognizers(), recognizer]).anonymize_messages([instruction, darija])
+    assert conv.texts[0] == instruction
+    assert "مع الحداش إلا ربع" in conv.texts[1]
+    assert "نضال الشتيوي" not in conv.texts[1]
+
+
 # NFR-7 counts only memory the OS can't reclaim (ADR-0008). This checks peak RSS ≤ 1.5 GB on a fixed workload,
 # which is stricter and portable: it fails if the weights stop being mapped from their file. A fresh process,
 # so the peak is the load's and this workload's, not the test session's. Long messages in each script touch
