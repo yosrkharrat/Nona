@@ -114,6 +114,7 @@ def test_summary_restoration_shape() -> None:
         "stream_mismatches": ["dev-0007"],
         "coverage": {"used": 20, "recorded": 25, "conversations": 30, "stale": ["dev-0004"]},
         "answers_by": ["agent a", "agent b"],
+        "answer_set": "default",
     }
 
 
@@ -124,6 +125,7 @@ def test_table_prints_restoration_or_na() -> None:
     assert "  restorable spelling / other   1 / 1" in table
     assert "Unknown placeholders            3" in table
     assert "Answers used                    20/25 of 30, by agent a, agent b" in table
+    assert "Answer set                      default" in table
     assert "Stale answers: dev-0004" in table
     assert "STREAM MISMATCH" not in table
     mismatched = format_table(_with(dataclasses.replace(RESTORATION, mismatches=("dev-0007", "dev-0009"))))
@@ -316,6 +318,79 @@ def test_bench_passes_the_recorded_answers_into_the_run(data_dir: Path, tmp_path
     coverage = json.loads((out / "mini-nona.json").read_text(encoding="utf-8"))["restoration"]["coverage"]
     assert coverage["recorded"] == 1
     assert coverage["used"] == 1
+
+
+def _record(data_dir: Path, answer_set: str, text: str) -> None:
+    from nona.bench.answers import Answer, answers_path, write_answers
+    from nona.bench.restoration import fingerprint, last_request
+    from nona.bench.systems.proxy import ProxySystem, bench_config
+    from nona.config import build
+
+    system = ProxySystem(build(bench_config("disabled")), name="nona")
+    conversation = next(c for c in load_jsonl(data_dir / "mini.jsonl") if last_request(c) is not None)
+    request = last_request(conversation)
+    assert request is not None
+    digest = fingerprint(system.exchange(request).messages)
+    path = answers_path(data_dir, "mini", answer_set)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_answers(path, {conversation.id: Answer(conversation.id, digest, "nona", text, answer_set)})
+
+
+def test_bench_replays_the_answer_set_it_is_given(
+    data_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _record(data_dir, "default", "Merci, c'est noté.")
+    _record(data_dir, "q", "D'accord.")
+    out = tmp_path / "results"
+    args = ["bench", "--split", "mini", "--data", str(data_dir), "--out", str(out)]
+    assert main([*args, "--systems", "nona,identity", "--answers", "q"]) == 0
+    assert "Answer set                      q" in capsys.readouterr().out
+    restoration = json.loads((out / "mini-nona.q.json").read_text(encoding="utf-8"))["restoration"]
+    assert restoration["answer_set"] == "q"
+    assert restoration["answers_by"] == ["q"]
+    assert not (out / "mini-nona.json").exists()
+    assert (out / "mini-identity.json").is_file()  # off the wire: no answers, so no set in its name
+    assert (out / "raw" / "mini-nona.q.jsonl").is_file()
+    assert main([*args, "--systems", "nona"]) == 0
+    default = json.loads((out / "mini-nona.json").read_text(encoding="utf-8"))["restoration"]
+    assert default["answer_set"] == "default"
+    assert default["answers_by"] == ["default"]
+
+
+def test_bench_refuses_a_bad_answer_set_name(
+    data_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = ["bench", "--systems", "nona", "--split", "mini", "--data", str(data_dir), "--out", str(tmp_path)]
+    with pytest.raises(SystemExit) as exit_info:
+        main([*args, "--answers", "../up"])
+    assert exit_info.value.code == 2
+    assert "argument --answers: " in capsys.readouterr().err
+
+
+def test_a_set_with_no_file_for_the_split_is_an_error_not_an_empty_run(
+    data_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _record(data_dir, "q", "D'accord.")
+    out = tmp_path / "results"
+    args = ["bench", "--systems", "nona", "--split", "mini", "--data", str(data_dir), "--out", str(out)]
+    assert main([*args, "--answers", "q.5"]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("error: ")
+    assert "q.5" in err
+    assert not out.exists()
+    assert main(args) == 0  # the default set may be missing: the run says "no answers"
+    off_wire = [
+        "bench",
+        "--systems",
+        "identity",
+        "--split",
+        "mini",
+        "--data",
+        str(data_dir),
+        "--out",
+        str(out),
+    ]
+    assert main([*off_wire, "--answers", "q.5"]) == 0  # no system replays answers
 
 
 # --------------------------------------------------------------------------- the nona system (S2)

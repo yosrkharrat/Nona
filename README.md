@@ -66,8 +66,10 @@ Benchmark (all data synthetic, see [05](docs/design/05-dataset.md)). `nona` and 
 (FR-21): each request goes through the proxy app, in process, to a mock upstream that captures what it receives,
 and that capture is scored. `nona-lib` and `nona-ner-lib` call the same `Nona` directly; their numbers must match.
 `nona` and `nona-ner` also replay recorded answers through the proxy, as JSON and streamed, and report the
-restoration failure rate: placeholders the end user still sees ([04 §F](docs/design/04-deep-dives.md)). The answers
-were written by Claude, so **the rate describes Claude's answers**, not every model's.
+restoration failure rate: placeholders the end user still sees ([04 §F](docs/design/04-deep-dives.md)). The default
+answers were written by Claude; a second set (`--answers qwen2.5-0.5b`) was written by `qwen2.5:0.5b`, a small local
+model that makes mistakes. **Each rate describes the answers it replays**, not every model's
+([DATASHEET](bench/data/DATASHEET.md#answers)).
 
 ```bash
 uv run nona bench --systems identity --split dev     # table on stdout, JSON in results/
@@ -77,6 +79,8 @@ uv run python -m nona.bench.dataset stats bench/data/dev.jsonl    # size and lan
 uv run python -m nona.bench.review bench/data/dev.jsonl --source llm   # each conversation with its labels
 uv run python -m nona.bench.answers export --split dev --out /tmp/todo.jsonl   # requests that need an answer
 uv run python -m nona.bench.answers import answered.jsonl --author "claude-…" --split dev   # check and merge
+uv run nona bench --systems nona-ner --split dev --answers qwen2.5-0.5b   # replay qwen's answers instead
+uv run python -m nona.bench.ask /tmp/todo.jsonl --out answered.jsonl --model qwen2.5:0.5b   # a local Ollama answers
 uv run python -m nona.bench.generate --seed 20261120 --count 80 --prefix dev   # how dev.jsonl v0 was made
 ```
 

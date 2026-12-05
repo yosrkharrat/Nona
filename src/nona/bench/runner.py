@@ -5,6 +5,9 @@ Outputs, per system:
   and data give the same file, and a diff shows exactly what a change moved.
 - `results/raw/<split>-<system>.jsonl`: one line per gold mention with its outcome, to list failures and
   coincidental matches (05 §6). Ignored by git.
+
+A system on the wire that replayed another answer set than the default writes `<split>-<system>.<set>.json`
+and `.jsonl` instead (#143), so the default set's results stay.
 """
 
 from __future__ import annotations
@@ -20,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 from nona import __version__
 from nona.bench.dataset import Conversation, dataset_hash, load_jsonl
 from nona.bench.metrics import DIRECT_IDENTIFIERS, Linking, Outcome, Rate, Report, evaluate
-from nona.bench.restoration import Exchanger, Restoration, restore_pass
+from nona.bench.restoration import DEFAULT_SET, Exchanger, Restoration, restore_pass
 from nona.bench.systems import System
 from nona.core import EntityType
 
@@ -67,9 +70,15 @@ def causal_payloads(system: System, conversation: Conversation) -> list[str]:
     return [request[k] for k, request in enumerate(requests(system, conversation))]
 
 
-def run(system: System, split: str, dataset: Path, answers: Mapping[str, Answer] | None = None) -> Run:
+def run(
+    system: System,
+    split: str,
+    dataset: Path,
+    answers: Mapping[str, Answer] | None = None,
+    answer_set: str = DEFAULT_SET,
+) -> Run:
     """Scores what the upstream receives; then, for a system on the wire, replays the recorded `answers`
-    (#132)."""
+    (#132), which come from `answer_set` (#143)."""
     conversations = load_jsonl(dataset)
     results = []
     for c in conversations:
@@ -78,7 +87,9 @@ def run(system: System, split: str, dataset: Path, answers: Mapping[str, Answer]
         copies = [[request[i] for request in sent[i:]] for i in range(len(c.turns))]
         results.append(evaluate(c, last, copies))
     restoration = (
-        restore_pass(system, conversations, answers or {}) if isinstance(system, Exchanger) else None
+        dataclasses.replace(restore_pass(system, conversations, answers or {}), answer_set=answer_set)
+        if isinstance(system, Exchanger)
+        else None
     )
     return Run(system.name, split, dataset, conversations, Report.from_results(results), restoration)
 
@@ -124,6 +135,7 @@ def _restoration_json(restoration: Restoration | None) -> dict[str, Any] | None:
             "stale": list(restoration.stale),
         },
         "answers_by": list(restoration.authors),
+        "answer_set": restoration.answer_set,
     }
 
 
@@ -198,6 +210,7 @@ def _restoration_lines(restoration: Restoration | None) -> list[str]:
         f"  restorable spelling / other   {restoration.restorable_spelling} / {restoration.other_spelling}",
         f"Unknown placeholders            {restoration.unknown}",
         f"Answers used                    {used}",
+        f"Answer set                      {restoration.answer_set}",
     ]
     if restoration.stale:
         lines.append(f"Stale answers: {', '.join(restoration.stale)}")
@@ -269,6 +282,8 @@ def write_outputs(r: Run, out_dir: Path) -> Path:
     raw_dir = out_dir / "raw"
     raw_dir.mkdir(parents=True, exist_ok=True)
     stem = f"{r.split}-{r.system}"
+    if r.restoration is not None and r.restoration.answer_set != DEFAULT_SET:
+        stem += f".{r.restoration.answer_set}"
     summary_path = out_dir / f"{stem}.json"
     summary_path.write_text(json.dumps(summary(r), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     raw_lines = [

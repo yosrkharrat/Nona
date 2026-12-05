@@ -85,6 +85,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=f"required for the frozen split ({FROZEN_SPLIT}): this run gives the published numbers",
     )
+    bench.add_argument(
+        "--answers",
+        type=_answer_set,
+        default=None,
+        help="answer set the systems on the wire replay (default: Claude's, in <data>/answers/<split>.jsonl; "
+        "another set is read from <data>/answers/<set>/<split>.jsonl)",
+    )
     bench.add_argument("--data", type=Path, default=Path("bench/data"), help="dataset directory")
     bench.add_argument("--out", type=Path, default=Path("results"), help="output directory")
 
@@ -116,6 +123,15 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _answer_set(value: str) -> str:
+    from nona.bench.answers import AnswersError, check_set
+
+    try:
+        return check_set(value)
+    except AnswersError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
 def shell_quote(value: str, *, windows: bool = os.name == "nt") -> str:
     """Quote a value for the user's shell: double quotes on Windows (cmd keeps single ones as part of the
     value), POSIX quoting elsewhere."""
@@ -140,7 +156,7 @@ def _models_pull(args: argparse.Namespace) -> int:
 
 
 def _bench(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
-    from nona.bench.answers import Answer, AnswersError, answers_path, load_answers
+    from nona.bench.answers import DEFAULT_SET, Answer, AnswersError, answers_path, load_answers
     from nona.bench.dataset import DatasetError
     from nona.bench.restoration import Exchanger
     from nona.bench.runner import format_table, mismatch_line, run, write_outputs
@@ -169,6 +185,9 @@ def _bench(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             f"the {FROZEN_SPLIT} split is frozen: it is never used for tuning (05 §1). Tune on dev; pass "
             "--published only for the run that gives the published numbers"
         )
+    answer_set: str = args.answers or DEFAULT_SET
+    # beside the dataset file actually read, so a run from elsewhere in a checkout finds them
+    answers_file = answers_path(dataset.parent, dataset.stem, answer_set)
     from nona.models import ModelError
 
     builds = Builds()  # one model load for nona-ner and nona-ner-lib
@@ -181,13 +200,20 @@ def _bench(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             print(f"error: {exc}", file=sys.stderr)
             return 1
         if answers is None and isinstance(system, Exchanger):
-            try:  # beside the dataset file actually read, so a run from elsewhere in a checkout finds them
-                answers = load_answers(answers_path(dataset.parent, dataset.stem))
+            if answer_set != DEFAULT_SET and not answers_file.is_file():
+                # A missing default set is "no answers"; a named one is a typo or not recorded for this split.
+                print(
+                    f"error: the answer set {answer_set!r} has no answers for {args.split}: {answers_file}",
+                    file=sys.stderr,
+                )
+                return 1
+            try:
+                answers = load_answers(answers_file)
             except (AnswersError, OSError) as exc:
                 print(f"error: {exc}", file=sys.stderr)
                 return 1
         try:
-            result = run(system, args.split, dataset, answers)
+            result = run(system, args.split, dataset, answers, answer_set)
         except (BenchError, DatasetError, ModelError, OSError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1

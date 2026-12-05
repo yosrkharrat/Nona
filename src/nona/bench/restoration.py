@@ -221,6 +221,9 @@ class Exchanger(Protocol):
     def exchange(self, conversation: Conversation, reply: Reply | None = None) -> Exchange: ...
 
 
+DEFAULT_SET = "default"  # the answers Claude wrote (#132); another set is named after its author (#143)
+
+
 @dataclass(frozen=True, slots=True)
 class Restoration:
     """`failures`: placeholders still seen by the client / placeholders the answers wrote that refer to an
@@ -237,6 +240,7 @@ class Restoration:
     conversations: int
     stale: tuple[str, ...]
     authors: tuple[str, ...]
+    answer_set: str = DEFAULT_SET  # the set the answers came from (`nona.bench.answers`, #143)
 
 
 def restore_pass(
