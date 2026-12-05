@@ -77,10 +77,17 @@ class PresidioSystem:
         return str(self._anonymizer.anonymize(text=text, analyzer_results=found).text)
 
 
-def _versions(spacy_model: str) -> dict[str, str]:
+def _versions(analyzer: Any) -> dict[str, str]:
+    """Presidio, the spaCy models its engine loaded (read from it, not assumed), `tldextract` (whose bundled
+    suffix list the e-mail check reads) and `phonenumbers` (the phone check)."""
     from nona.bench.systems import installed
 
-    return installed(["presidio-analyzer", "presidio-anonymizer", "spacy", spacy_model, "tldextract"])
+    models = [
+        str(m["model_name"]).replace("_", "-") for m in analyzer.nlp_engine.models
+    ]  # distribution names
+    return installed(
+        ["presidio-analyzer", "presidio-anonymizer", "spacy", *models, "tldextract", "phonenumbers"]
+    )
 
 
 def _offline_suffixes() -> None:
@@ -97,7 +104,8 @@ def presidio_default() -> PresidioSystem:
     from presidio_analyzer import AnalyzerEngine  # pyright: ignore[reportMissingImports] - `bench` group
     from presidio_anonymizer import AnonymizerEngine  # pyright: ignore[reportMissingImports]
 
-    return PresidioSystem(AnalyzerEngine(), AnonymizerEngine(), "en", "presidio", _versions("en-core-web-lg"))
+    analyzer = AnalyzerEngine()
+    return PresidioSystem(analyzer, AnonymizerEngine(), "en", "presidio", _versions(analyzer))
 
 
 def presidio_fr() -> PresidioSystem:
@@ -135,4 +143,4 @@ def presidio_fr() -> PresidioSystem:
             context=RIB_CONTEXT,
         )
     )
-    return PresidioSystem(analyzer, AnonymizerEngine(), "fr", "presidio-fr", _versions("fr-core-news-lg"))
+    return PresidioSystem(analyzer, AnonymizerEngine(), "fr", "presidio-fr", _versions(analyzer))

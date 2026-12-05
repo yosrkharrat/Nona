@@ -84,7 +84,8 @@ class LlmGuardSystem:
         ):
             self.close()
             raise BenchError(
-                "the LLM Guard worker didn't say what it runs (no `versions` in its ready line): "
+                "the LLM Guard worker didn't say what it runs (no valid `versions`, an object of strings, in "
+                "its ready line): "
                 f"is it this checkout's llmguard_worker.py? {SETUP_HINT}"
             )
         self._versions: dict[str, str] = dict(versions)  # pyright: ignore[reportUnknownArgumentType]

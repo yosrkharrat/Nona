@@ -66,7 +66,6 @@ def test_the_worker_says_what_it_runs(llmguard: System) -> None:
         versions["model"]
         == "Isotonic/deberta-v3-base_finetuned_ai4privacy_v2@9ea992753ab2686be4a8f64605ccc7be197ad794"
     )
-    assert versions["python"].startswith("3.12.")
-    assert {"transformers", "torch", "presidio-analyzer", "spacy", "en-core-web-sm", "zh-core-web-sm"} <= set(
-        versions
-    )
+    assert versions["worker_python"].startswith("3.12.")  # its own environment, not Nona's `python`
+    expected = {"transformers", "torch", "presidio-analyzer", "spacy", "en-core-web-sm", "zh-core-web-sm"}
+    assert expected | {"phonenumbers"} <= set(versions)

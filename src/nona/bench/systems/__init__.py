@@ -53,17 +53,22 @@ def installed(packages: Iterable[str]) -> dict[str, str]:
     return found
 
 
-def _ner_versions(loaded: Loaded) -> dict[str, str]:
-    """The NER model is always the pinned one (`nona models pull` checks every file by hash), so its revisions
-    are known without asking the loaded model."""
+def _nona_versions(loaded: Loaded) -> dict[str, str]:
+    """Nona's rules are its code (the results record the commit); phone numbers are parsed with
+    `phonenumbers`, which isn't pinned. With NER: the pinned model revisions, the ones `nona models pull`
+    checked by hash (loading checks the weights by size only), and the libraries that tokenize and run it."""
+    versions = installed(["phonenumbers"])
     if not loaded.ner:
-        return {}
+        return versions
     from nona.models import PINNED
 
     return {
+        **versions,
         "ner_model": f"{PINNED.gliner.repo}@{PINNED.gliner.revision}",
         "ner_encoder": f"{PINNED.encoder.repo}@{PINNED.encoder.revision}",
-        **installed(["gliner", "transformers", "torch"]),
+        **installed(
+            ["gliner", "transformers", "torch", "tokenizers", "sentencepiece", "protobuf", "safetensors"]
+        ),
     }
 
 
@@ -95,7 +100,7 @@ def _nona(builds: Builds) -> System:
     from nona.bench.systems.proxy import ProxySystem
 
     loaded = builds.loaded("disabled")
-    return ProxySystem(loaded, name="nona", versions=_ner_versions(loaded))
+    return ProxySystem(loaded, name="nona", versions=_nona_versions(loaded))
 
 
 def _nona_ner(builds: Builds) -> System:
@@ -104,7 +109,7 @@ def _nona_ner(builds: Builds) -> System:
     from nona.bench.systems.proxy import ProxySystem
 
     loaded = builds.loaded("required")
-    return ProxySystem(loaded, name="nona-ner", versions=_ner_versions(loaded))
+    return ProxySystem(loaded, name="nona-ner", versions=_nona_versions(loaded))
 
 
 def _library(ner: Literal["required", "disabled"], name: str) -> Callable[[Builds], System]:
@@ -115,7 +120,7 @@ def _library(ner: Literal["required", "disabled"], name: str) -> Callable[[Build
     def make(builds: Builds) -> System:
         loaded = builds.loaded(ner)
         nona = loaded.profiles["default"].with_own_cache()
-        return NonaSystem(nona, name=name, versions=_ner_versions(loaded))
+        return NonaSystem(nona, name=name, versions=_nona_versions(loaded))
 
     return make
 

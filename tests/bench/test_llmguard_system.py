@@ -200,7 +200,7 @@ def test_the_worker_says_what_it_runs(tmp_path: Path) -> None:
 
 
 def test_a_worker_that_does_not_say_what_it_runs_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(BenchError, match="versions"):
+    with pytest.raises(BenchError, match="no valid `versions`"):
         _fake(tmp_path, "no-versions")
 
 

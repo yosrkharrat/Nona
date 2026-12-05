@@ -40,6 +40,7 @@ _PACKAGES = (
     "en-core-web-sm",
     "zh-core-web-sm",
     "tldextract",
+    "phonenumbers",
 )
 _FETCHED = [
     "config.json",
@@ -137,7 +138,7 @@ def main(argv: list[str]) -> int:
         scanner = Anonymize(vault)
         model = _model()
         versions = {
-            "python": platform.python_version(),
+            "worker_python": platform.python_version(),  # not Nona's: the results' `python` is that one
             **installed(_PACKAGES),
             "model": f"{model.path}@{model.revision}",
         }

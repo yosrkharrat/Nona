@@ -15,6 +15,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import platform
+import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -50,9 +51,9 @@ class Run:
     conversations: Sequence[Conversation]
     report: Report
     restoration: Restoration | None = None  # `None` for a system that isn't on the wire
-    versions: Mapping[str, str] = dataclasses.field(
-        default_factory=dict[str, str]
-    )  # beyond Nona's version (#152)
+    commit: str | None = None  # the checkout's, `+dirty` with uncommitted changes; `None` outside one
+    # What produced the payloads beyond Nona's own code (#152)
+    versions: Mapping[str, str] = dataclasses.field(default_factory=dict[str, str])
 
     @property
     def dataset_sha256(self) -> str:
@@ -96,7 +97,31 @@ def run(
     )
     versions = dict(system.versions()) if isinstance(system, Described) else {}
     report = Report.from_results(results)
-    return Run(system.name, split, dataset, conversations, report, restoration, versions)
+    return Run(system.name, split, dataset, conversations, report, restoration, checkout_commit(), versions)
+
+
+def _git(*args: str) -> str:
+    done = subprocess.run(  # noqa: S603 - fixed arguments, no shell
+        ["git", "-C", str(REPO_ROOT), *args],  # noqa: S607 - git from PATH, as a developer runs it
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+    )
+    return done.stdout
+
+
+def checkout_commit() -> str | None:
+    """The commit the bench runs from, `+dirty` if tracked files have uncommitted changes: `nona_version` is
+    the same for every commit. `None` outside a checkout of this repository (an installed package)."""
+    try:
+        if Path(_git("rev-parse", "--show-toplevel").strip()).resolve() != REPO_ROOT:
+            return None  # a checkout of something else that happens to contain this package
+        head = _git("rev-parse", "HEAD").strip()
+        dirty = bool(_git("status", "--porcelain", "--untracked-files=no").strip())
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return f"{head}+dirty" if dirty else head
 
 
 def _display_path(path: Path) -> str:
@@ -165,6 +190,7 @@ def summary(r: Run) -> dict[str, Any]:
             "mentions": len(report.mentions),
         },
         "nona_version": __version__,
+        "commit": r.commit,
         "python": ".".join(platform.python_version_tuple()[:2]),
         "versions": dict(sorted(r.versions.items())),
         "leak_rate": _rate_json(report.headline),
@@ -248,11 +274,6 @@ def format_table(r: Run) -> str:
     lines = [
         f"system={r.system}  split={r.split}  conversations={len(r.conversations)}  "
         f"dataset sha256={r.dataset_sha256[:12]}",
-        *(
-            [f"ran with: {', '.join(f'{k}={v}' for k, v in sorted(r.versions.items()))}"]
-            if r.versions
-            else []
-        ),
         "",
         "Leak rate by language and type (user/system/tool turns, public figures excluded)",
         fmt(header),
@@ -285,6 +306,8 @@ def format_table(r: Run) -> str:
         lines.append(f"{label:<32}{getattr(linked, field)} / {getattr(people, field)}")
     direct = ", ".join(sorted(_ABBREVIATIONS[t.value] for t in DIRECT_IDENTIFIERS))
     lines.append(f"(direct = {direct})")
+    if r.versions:  # 04 §F: model revisions in the footer
+        lines.append(f"ran with: {', '.join(f'{k}={v}' for k, v in sorted(r.versions.items()))}")
     return "\n".join(lines)
 
 

@@ -226,11 +226,15 @@ def test_the_bench_loads_the_proxy_stack_only_for_a_system_that_needs_it() -> No
     assert out.stdout.strip() == "[]"
 
 
-def test_nona_without_ner_records_nothing_beyond_its_own_version() -> None:
-    """Its rules ship with Nona: `nona_version` in the results says it all (#152)."""
+def test_nona_without_ner_records_the_phone_metadata_it_reads() -> None:
+    """Its rules ship with Nona (the commit in the results), but phone numbers are parsed with
+    `phonenumbers`, whose version isn't pinned (#152)."""
+    from importlib import metadata
+
     builds = Builds()
-    assert SYSTEMS["nona"](builds).versions() == {}  # pyright: ignore[reportAttributeAccessIssue]
-    assert SYSTEMS["nona-lib"](builds).versions() == {}  # pyright: ignore[reportAttributeAccessIssue]
+    for name in ("nona", "nona-lib"):
+        versions = SYSTEMS[name](builds).versions()  # pyright: ignore[reportAttributeAccessIssue]
+        assert versions == {"phonenumbers": metadata.version("phonenumbers")}
 
 
 @pytest.mark.parametrize("name", ["nona-ner", "nona-ner-lib"])
@@ -244,4 +248,5 @@ def test_nona_with_ner_records_the_model_revisions(name: str, monkeypatch: pytes
     versions = SYSTEMS[name](Builds()).versions()  # pyright: ignore[reportAttributeAccessIssue]
     assert versions["ner_model"] == f"{GLINER.repo}@{GLINER.revision}"
     assert versions["ner_encoder"] == f"{ENCODER.repo}@{ENCODER.revision}"
-    assert {"gliner", "transformers", "torch"} <= set(versions)
+    assert {"gliner", "transformers", "torch", "tokenizers", "sentencepiece", "protobuf"} <= set(versions)
+    assert "phonenumbers" in versions

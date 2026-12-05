@@ -564,6 +564,27 @@ def test_a_run_records_what_the_system_ran() -> None:
     assert "ran with: lib=1.2.3, model=org/m@abc123" in format_table(result)
 
 
+def test_the_versions_line_is_in_the_footer() -> None:
+    """04 §F: model revisions and the dataset hash go in the table footer (NFR-11)."""
+    lines = format_table(run(_Described(), "authoring", FIXTURE)).splitlines()
+    assert lines[-1].startswith("ran with: ")
+
+
+def test_a_run_records_the_commit_it_ran_from() -> None:
+    """`nona_version` is the same for every commit: the commit (and whether the tree had changes) says which
+    code produced a number."""
+    import subprocess
+
+    head = subprocess.run(  # noqa: S603
+        ["git", "-C", str(ROOT), "rev-parse", "HEAD"],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    commit = summary(run(IdentitySystem(), "authoring", FIXTURE))["commit"]
+    assert commit in {head, f"{head}+dirty"}
+
+
 def test_a_system_with_nothing_beyond_nona_records_no_versions() -> None:
     result = run(IdentitySystem(), "authoring", FIXTURE)
     assert summary(result)["versions"] == {}

@@ -119,5 +119,12 @@ def test_a_baseline_records_its_versions(
 ) -> None:
     system = presidio if name == "presidio" else presidio_fr
     versions = system.versions()  # pyright: ignore[reportAttributeAccessIssue]
-    assert set(versions) == {"presidio-analyzer", "presidio-anonymizer", "spacy", model, "tldextract"}
+    assert set(versions) == {
+        "presidio-analyzer",
+        "presidio-anonymizer",
+        "spacy",
+        model,
+        "tldextract",
+        "phonenumbers",
+    }
     assert versions[model] == "3.8.0"
