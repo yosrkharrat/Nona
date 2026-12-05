@@ -217,6 +217,7 @@ def _bench(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         except (BenchError, DatasetError, ModelError, OSError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
+        del system  # a baseline can hold a model or a worker process: let it go before the next is built
         if i:
             print()
         print(format_table(result))

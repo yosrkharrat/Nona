@@ -10,7 +10,9 @@ LLM Guard's `Anonymize` scanner with its default settings, one Vault emptied bef
 placeholders are numbered per conversation, and turn `i`'s payload depends on turns `0..i` only (ADR-0004).
 
 `--fetch` downloads the scanner's model at the revision LLM Guard pins, safetensors only, into the Hugging
-Face cache. Serving runs offline (`HF_HUB_OFFLINE`), so nothing is downloaded during a benchmark run.
+Face cache. Serving runs offline: `HF_HUB_OFFLINE` for the model, and Presidio's e-mail check (inside the
+scanner) reads the Public Suffix List snapshot bundled with `tldextract`, not the live list it would otherwise
+fetch and cache. Nothing is downloaded during a benchmark run, and a rerun scores the same.
 """
 
 from __future__ import annotations
@@ -20,6 +22,8 @@ import os
 import sys
 from collections.abc import Callable, Iterable
 from typing import Any, Protocol, TextIO
+
+USAGE = "usage: python -I llmguard_worker.py [--fetch]"
 
 _SPACY = ("en_core_web_sm", "zh_core_web_sm")  # what Anonymize loads, from requirements.txt
 _FETCHED = [
@@ -47,7 +51,7 @@ def serve(lines: Iterable[str], out: TextIO, scanner: Scanner, reset: Callable[[
             reply: dict[str, Any] = {"payloads": [scanner.scan(str(turn))[0] for turn in turns]}
         except Exception as exc:  # reported by type only: a message could quote the text
             reply = {"error": type(exc).__name__}
-        out.write(json.dumps(reply, ensure_ascii=False) + "\n")
+        out.write(json.dumps(reply) + "\n")  # ASCII: a lone surrogate in a turn can't break the stream
         out.flush()
 
 
@@ -68,9 +72,21 @@ def fetch() -> int:
     return 0
 
 
+def _offline_suffixes() -> None:
+    """Point `tldextract`'s module-wide extractor, which Presidio's `EmailRecognizer` calls, at its bundled
+    snapshot: no download, no cache in `~/.cache` (as `presidio.py` does in Nona's environment)."""
+    import tldextract  # pyright: ignore[reportMissingImports] - Presidio's dependency
+    import tldextract.tldextract as module  # pyright: ignore[reportMissingImports]
+
+    module.TLD_EXTRACTOR = tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None)
+
+
 def main(argv: list[str]) -> int:
     if argv == ["--fetch"]:
         return fetch()
+    if argv:
+        print(USAGE, file=sys.stderr)
+        return 2
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
     sys.stdin.reconfigure(encoding="utf-8")  # pyright: ignore[reportAttributeAccessIssue]
@@ -90,6 +106,7 @@ def main(argv: list[str]) -> int:
         from llm_guard.vault import Vault  # pyright: ignore[reportMissingImports]
 
         configure_logger(log_level="ERROR", stream=sys.stderr)
+        _offline_suffixes()
         vault = Vault()
         scanner = Anonymize(vault)
     except Exception as exc:  # at start no turn has been read: the message can be shown

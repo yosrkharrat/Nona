@@ -24,6 +24,11 @@ mode = sys.argv[1]
 if mode == "no-start":
     print(json.dumps({"error": "OSError: no model in the cache"}), flush=True)
     raise SystemExit(1)
+if mode == "not-ready":
+    print("{}", flush=True)
+    for line in sys.stdin:  # alive and waiting, as a real worker would be
+        pass
+    raise SystemExit(0)
 print(json.dumps({"ready": True}), flush=True)
 for line in sys.stdin:
     item = json.loads(line)
@@ -56,6 +61,17 @@ def test_each_conversation_goes_to_the_worker_and_its_payloads_come_back(tmp_pat
     assert list(system.payloads(_conv("c-2", "bye"))) == ["c-2:BYE"]
 
 
+def test_a_worker_whose_first_line_is_not_ready_is_refused_without_waiting(tmp_path: Path) -> None:
+    with pytest.raises(BenchError) as raised:
+        _fake(tmp_path, "not-ready")
+    assert "no ready line" in str(raised.value)
+
+
+def test_a_turn_with_a_lone_surrogate_reaches_the_worker(tmp_path: Path) -> None:
+    """A truncated emoji in a dataset line: escaped on the pipe, never a UnicodeEncodeError."""
+    assert list(_fake(tmp_path).payloads(_conv("c-1", "a\ud83d"))) == ["c-1:A\ud83d"]
+
+
 def test_a_worker_that_can_not_start_says_how_to_set_it_up(tmp_path: Path) -> None:
     with pytest.raises(BenchError) as raised:
         _fake(tmp_path, "no-start")
@@ -67,7 +83,7 @@ def test_a_worker_that_can_not_start_says_how_to_set_it_up(tmp_path: Path) -> No
     ("mode", "needle"),
     [
         ("error", "c-9: LLM Guard failed (ValueError)"),
-        ("die", "c-9: the LLM Guard worker stopped"),
+        ("die", "c-9: the LLM Guard worker stopped (exit code 3)"),
         ("short", "c-9"),
     ],
 )
@@ -138,3 +154,24 @@ def test_a_scanner_error_is_reported_by_type_only() -> None:
         io.StringIO(json.dumps({"id": "a", "turns": ["SECRET"]}) + "\n"), out, Broken(), lambda: None
     )
     assert json.loads(out.getvalue()) == {"error": "ValueError"}
+
+
+def test_the_worker_writes_a_lone_surrogate_escaped() -> None:
+    """Its stdout is strict UTF-8: a surrogate written as is would end the worker."""
+    raw = io.BytesIO()
+    out = io.TextIOWrapper(raw, encoding="utf-8", write_through=True)
+
+    class Echo:
+        def scan(self, prompt: str) -> tuple[str, bool, float]:
+            return prompt, True, 0.0
+
+    worker.serve(io.StringIO(json.dumps({"id": "a", "turns": ["x\ud83d"]}) + "\n"), out, Echo(), lambda: None)
+    assert json.loads(raw.getvalue()) == {"payloads": ["x\ud83d"]}
+
+
+@pytest.mark.parametrize("argv", [["--fetch-model"], ["--fetch", "--verbose"], ["serve"]])
+def test_the_worker_refuses_arguments_it_does_not_know(
+    argv: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert worker.main(argv) == 2
+    assert "usage" in capsys.readouterr().err

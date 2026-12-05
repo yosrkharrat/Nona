@@ -67,15 +67,20 @@ class LlmGuardSystem:
             raise BenchError(
                 f"can't start the LLM Guard worker ({type(exc).__name__}). {SETUP_HINT}"
             ) from None
-        weakref.finalize(self, _stop, self._process)
+        self._stop = weakref.finalize(self, _stop, self._process)
         reply = self._read()
         if reply is None or reply.get("ready") is not True:
-            why = reply.get("error") if reply else f"it stopped (exit code {self._process.wait()})"
-            raise BenchError(f"the LLM Guard worker didn't start: {why}. {SETUP_HINT}")
+            why = f"it stopped (exit code {self._exit_code()})" if reply is None else reply.get("error")
+            self.close()
+            raise BenchError(f"the LLM Guard worker didn't start: {why or 'no ready line'}. {SETUP_HINT}")
 
     @property
     def name(self) -> str:
         return self._name
+
+    def close(self) -> None:
+        """Stop the worker now; otherwise it stops when this system is garbage-collected."""
+        self._stop()
 
     def payloads(self, conversation: Conversation) -> Sequence[str]:
         turns = [turn.text for turn in conversation.turns]
@@ -83,14 +88,16 @@ class LlmGuardSystem:
         try:
             if stdin is None:
                 raise OSError("no pipe")
-            stdin.write(json.dumps({"id": conversation.id, "turns": turns}, ensure_ascii=False) + "\n")
+            stdin.write(
+                json.dumps({"id": conversation.id, "turns": turns}) + "\n"
+            )  # ASCII: lone surrogates too
             stdin.flush()
         except OSError:
             pass  # a dead worker: reading says so
         reply = self._read()
         if reply is None:
             raise BenchError(
-                f"{conversation.id}: the LLM Guard worker stopped (exit code {self._process.poll()})"
+                f"{conversation.id}: the LLM Guard worker stopped (exit code {self._exit_code()})"
             )
         if "error" in reply:
             raise BenchError(f"{conversation.id}: LLM Guard failed ({reply['error']})")
@@ -102,6 +109,13 @@ class LlmGuardSystem:
         ):  # pyright: ignore[reportUnknownVariableType]
             raise BenchError(f"{conversation.id}: the LLM Guard worker answered with the wrong shape")
         return [str(p) for p in payloads]  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+
+    def _exit_code(self) -> int | None:
+        """After end of output: the worker has closed its pipe but may not have been reaped yet."""
+        try:
+            return self._process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            return None
 
     def _read(self) -> dict[str, object] | None:
         stdout = self._process.stdout
