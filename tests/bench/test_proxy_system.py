@@ -224,3 +224,29 @@ def test_the_bench_loads_the_proxy_stack_only_for_a_system_that_needs_it() -> No
     code = "import sys, nona.bench.runner; print(sorted({'fastapi', 'opentelemetry'} & sys.modules.keys()))"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)  # noqa: S603
     assert out.stdout.strip() == "[]"
+
+
+def test_nona_without_ner_records_the_phone_metadata_it_reads() -> None:
+    """Its rules ship with Nona (the commit in the results), but phone numbers are parsed with
+    `phonenumbers`, whose version isn't pinned (#152)."""
+    from importlib import metadata
+
+    builds = Builds()
+    for name in ("nona", "nona-lib"):
+        versions = SYSTEMS[name](builds).versions()  # pyright: ignore[reportAttributeAccessIssue]
+        assert versions == {"phonenumbers": metadata.version("phonenumbers")}
+
+
+@pytest.mark.parametrize("name", ["nona-ner", "nona-ner-lib"])
+def test_nona_with_ner_records_the_model_revisions(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The weights are the pinned ones (`nona models pull` checks them by hash), so their revisions are known
+    without loading them; the libraries that run them are recorded too (#152)."""
+    from nona.models import ENCODER, GLINER
+
+    disabled = Builds().loaded("disabled")
+    monkeypatch.setattr(Builds, "loaded", lambda self, ner: dataclasses.replace(disabled, ner=True))
+    versions = SYSTEMS[name](Builds()).versions()  # pyright: ignore[reportAttributeAccessIssue]
+    assert versions["ner_model"] == f"{GLINER.repo}@{GLINER.revision}"
+    assert versions["ner_encoder"] == f"{ENCODER.repo}@{ENCODER.revision}"
+    assert {"gliner", "transformers", "torch", "tokenizers", "sentencepiece", "protobuf"} <= set(versions)
+    assert "phonenumbers" in versions

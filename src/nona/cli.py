@@ -188,8 +188,10 @@ def _bench(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     answer_set: str = args.answers or DEFAULT_SET
     # beside the dataset file actually read, so a run from elsewhere in a checkout finds them
     answers_file = answers_path(dataset.parent, dataset.stem, answer_set)
+    from nona.bench import runner
     from nona.models import ModelError
 
+    commit = runner.checkout_commit()  # before anything runs or is written (#152)
     builds = Builds()  # one model load for nona-ner and nona-ner-lib
     answers: dict[str, Answer] | None = None  # loaded the first time a system on the wire needs them
     mismatched = False
@@ -213,7 +215,7 @@ def _bench(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
                 print(f"error: {exc}", file=sys.stderr)
                 return 1
         try:
-            result = run(system, args.split, dataset, answers, answer_set)
+            result = run(system, args.split, dataset, answers, answer_set, commit)
         except (BenchError, DatasetError, ModelError, OSError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1

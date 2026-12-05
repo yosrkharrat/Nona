@@ -29,7 +29,10 @@ if mode == "not-ready":
     for line in sys.stdin:  # alive and waiting, as a real worker would be
         pass
     raise SystemExit(0)
-print(json.dumps({"ready": True}), flush=True)
+if mode == "no-versions":
+    print(json.dumps({"ready": True}), flush=True)
+else:
+    print(json.dumps({"ready": True, "versions": {"llm-guard": "0.3.16", "model": "org/m@abc"}}), flush=True)
 for line in sys.stdin:
     item = json.loads(line)
     if mode == "die":
@@ -189,3 +192,20 @@ def test_a_worker_that_writes_bytes_that_are_not_utf8_is_refused(tmp_path: Path)
     script.write_text("import sys\nsys.stdout.buffer.write(b'\\xe9t\\xe9\\n')\nsys.stdout.flush()\n")
     with pytest.raises(BenchError, match="a line that isn't UTF-8"):
         LlmGuardSystem([sys.executable, str(script)])
+
+
+def test_the_worker_says_what_it_runs(tmp_path: Path) -> None:
+    """It runs in another environment: only the worker knows its versions (#152)."""
+    assert _fake(tmp_path).versions() == {"llm-guard": "0.3.16", "model": "org/m@abc"}
+
+
+def test_a_worker_that_does_not_say_what_it_runs_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(BenchError, match="no valid `versions`"):
+        _fake(tmp_path, "no-versions")
+
+
+def test_the_worker_reads_package_versions_without_importing_them() -> None:
+    assert worker.installed(["pytest", "no-such-package-152"]) == {
+        "pytest": pytest.__version__,
+        "no-such-package-152": "not installed",
+    }
