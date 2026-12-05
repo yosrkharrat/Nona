@@ -106,6 +106,33 @@ def test_a_darija_clock_hour_is_not_a_name() -> None:
     assert found == [("نضال الشتيوي", EntityType.PERSON, 0.9)]
 
 
+@pytest.mark.parametrize("word", ["بالخمسة", "للحداش", "والحداش", "فالطناش", "وبالستة"])
+def test_a_clock_hour_behind_clitics_is_not_a_name(word: str) -> None:
+    assert never_name(word)
+
+
+def test_a_clock_hour_behind_a_clitic_is_not_a_person() -> None:
+    assert detect({"بالخمسة": ("person", 0.7)}, "نتلاقاو بالخمسة متاع العشية.") == []
+
+
+@pytest.mark.parametrize("word", ["الوحدة", "الخمسة", "client", "Assistant", "personne"])
+def test_a_place_or_an_organization_keeps_its_words_for_people_and_hours(word: str) -> None:
+    """#160 review: `حي الوحدة` is a neighbourhood, `Service Client` a department: cut, they would leak."""
+    assert not never_name(word, person=False)
+
+
+@pytest.mark.parametrize(
+    ("text", "span", "label"),
+    [
+        ("نسكن في حي الوحدة قدام الجامع.", "حي الوحدة", "location"),
+        ("Appelle le Service Client demain.", "Service Client", "organization"),
+    ],
+)
+def test_a_place_named_with_those_words_stays_whole(text: str, span: str, label: str) -> None:
+    (found,) = detect({span: (label, 0.9)}, text)
+    assert found[0] == span
+
+
 def test_a_name_after_a_role_word_is_still_found() -> None:
     found = detect({"user Sami Trabelsi": ("person", 0.9)}, "The user Sami Trabelsi called.")
     assert found == [("Sami Trabelsi", EntityType.PERSON, 0.9)]
@@ -113,7 +140,7 @@ def test_a_name_after_a_role_word_is_still_found() -> None:
 
 def test_a_place_keeps_its_honorific() -> None:
     assert never_name("Dr")
-    assert not never_name("Dr", honorific=False)
+    assert not never_name("Dr", person=False)
 
 
 def test_no_never_name_word_is_a_listed_name() -> None:

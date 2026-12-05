@@ -184,10 +184,6 @@ STOPWORDS = frozenset(
         "march", "april", "june", "july", "august", "september", "october", "november", "december",
         "today", "tomorrow", "yesterday", "morning", "evening", "aujourd", "demain", "hier", "matin", "soir",
         "grâce", "sms", "cin", "rib", "iban", "tél", "tel", "fax", "dt", "tnd", "email", "mail", "pdf", "id",
-        # words for people that aren't names: an application's system prompt is full of them (#158)
-        "user", "users", "who", "whom", "person", "persons", "people", "someone", "somebody", "anyone",
-        "customer", "customers", "client", "clients", "assistant", "utilisateur", "utilisatrice",
-        "utilisateurs", "personne", "personnes", "qui",
     }
 )  # fmt: skip
 _CLITICS = "وفبلك"

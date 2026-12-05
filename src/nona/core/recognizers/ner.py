@@ -21,18 +21,18 @@ What this layer adds on top of the model:
   the model's spans on both texts caught one more held-out name on `dev` for a second model call on every
   Arabizi message; ADR-0008 records it, and part 3 decides with the latency numbers.
 - **Spans are cleaned** (ADR-0008, condition 2). A span is cut at words that are never names: honorifics (`Mme
-  Islem` → `Islem`, `بالسيدة` too), the gazetteer's stopwords and pronouns (`I` in `I'll`) and words for
-  people that aren't names (`user`, `who`, `personne`: a system prompt is full of them, #158), Darija words
-  (`NEVER_NAMES`: `nomrou`, `Behi`, `9alli`, clock hours like `الحداش`), and Arabizi words with digits that
-  aren't listed names (`ya5dem`, `Mo3ez`). Each piece left with a word of two letters or more is a span; a
-  trailing particle is dropped. A listed name behind Arabic clitics loses them (`وسامي` → `سامي`), as in the
-  gazetteer. The pieces are what the type, place and cue rules below work on. **But an Arabizi word is no sign
-  of a non-name** (`Mo3ez`, `Na3ima Ka3bi`, `3li`): cleaning must never unmask one (fail closed, ADR-0003). So
-  the Arabizi words cut out of a span are masked again, each on its own and never joined to another span
-  (`Na3ima Ka3bi` → two placeholders, a split, never a leak): as a person when the span holds one, else typed
-  like the model's span; from a low-score span, only those that look like a name (a capital or a leading
-  Arabizi digit) and that a cue backs. Only the closed lists (`NEVER_NAMES`, stopwords, honorifics) ever
-  unmask a word.
+  Islem` → `Islem`, `بالسيدة` too), the gazetteer's stopwords and pronouns (`I` in `I'll`), Darija words
+  (`NEVER_NAMES`: `nomrou`, `Behi`, `9alli`), in a person span only, words for people and Darija clock hours
+  (`NOT_A_PERSON`: `user`, `who`, `personne`, `الحداش`, also `بالخمسة`; a system prompt is full of the first,
+  a place name may hold either, #158), and Arabizi words with digits that aren't listed names (`ya5dem`,
+  `Mo3ez`). Each piece left with a word of two letters or more is a span; a trailing particle is dropped. A
+  listed name behind Arabic clitics loses them (`وسامي` → `سامي`), as in the gazetteer. The pieces are what
+  the type, place and cue rules below work on. **But an Arabizi word is no sign of a non-name** (`Mo3ez`,
+  `Na3ima Ka3bi`, `3li`): cleaning must never unmask one (fail closed, ADR-0003). So the Arabizi words cut out
+  of a span are masked again, each on its own and never joined to another span (`Na3ima Ka3bi` → two
+  placeholders, a split, never a leak): as a person when the span holds one, else typed like the model's span;
+  from a low-score span, only those that look like a name (a capital or a leading Arabizi digit) and that a
+  cue backs. Only the closed lists (`NEVER_NAMES`, stopwords, honorifics) ever unmask a word.
 - **Types** (ADR-0008, condition 1). The model often calls a person a place, and an Arabizi chunk a place.
   A LOCATION or ORGANIZATION span with a listed first name that isn't a common word, and isn't a listed city,
   is a PERSON (`Bilel Gharbi`); so is a LOCATION right after a person cue (`m3a Hazem Drira`, `with`, a
@@ -100,6 +100,8 @@ _ARABIZI_LETTER = {"2": "a", "3": "a", "5": "k", "7": "h", "9": "q"}
 _ALNUM_RUN = re.compile(r"[^\W_]+")
 
 _NEVER_NAMES = frozenset(normalize(w).text for w in gazetteer_data.NEVER_NAMES)
+_NOT_A_PERSON = frozenset(normalize(w).text for w in gazetteer_data.NOT_A_PERSON)
+_ALEF = "\u0627"  # `ل` + `الحداش` is written `للحداش`: the article's alef goes
 _CITIES = frozenset(unaccent(normalize(c).text) for c in gazetteer_data.CITIES)
 _NAME_PARTICLES = PARTICLES | ABD_PREFIXES
 # Streets, districts and organizations are named after people (`rue Mohamed Ali`, `Clinique Ahmed Ben Salem`,
@@ -334,18 +336,37 @@ def _latin(c: str) -> bool:
 
 
 @functools.lru_cache(maxsize=8192)
-def never_name(word: str, *, honorific: bool = True) -> bool:
+def never_name(word: str, *, person: bool = True) -> bool:
     """Whether a written word can't be (part of) a name (module docstring), from closed lists: an honorific,
-    also behind Arabic clitics (`بالسيدة`), or a stopword or Darija word that isn't a listed name. With
-    `honorific=False`, honorifics don't count: a place may hold one (`rue Dr Ali Belhouane`)."""
+    also behind Arabic clitics (`بالسيدة`), or a stopword or Darija word that isn't a listed name. In a place
+    or organization span (`person=False`), honorifics, words for people and clock hours don't count: a place
+    may hold them (`rue Dr Ali Belhouane`, `حي الوحدة`, `Service Client`)."""
     folded = normalize(word).text
     if _honorific(word):
-        return honorific
+        return person
     tokens = canonical_tokens(word)
     listed = bool(tokens) and tokens <= NAMES
     if word in ARABIC_STOP:
         return True
+    if person and _not_a_person(folded) and not listed:
+        return True
     return (folded in STOPWORDS or folded in _NEVER_NAMES) and not listed
+
+
+def _not_a_person(folded: str) -> bool:
+    """A word for people or a clock hour (`NOT_A_PERSON`), also behind up to two Arabic clitics: `بالخمسة`,
+    and `للحداش`, where `ل` + `الحداش` drops the alef."""
+    if folded in _NOT_A_PERSON:
+        return True
+    for n in (1, 2):
+        rest = folded[n:]
+        if (
+            len(folded) > n
+            and all(c in PROCLITICS for c in folded[:n])
+            and (rest in _NOT_A_PERSON or (rest[:1] == "ل" and _ALEF + rest in _NOT_A_PERSON))
+        ):
+            return True
+    return False
 
 
 @functools.lru_cache(maxsize=8192)
@@ -390,7 +411,7 @@ def clean(text: str, start: int, end: int, *, person: bool = True) -> list[tuple
     words = [(m.start(), m.end()) for m in _SPAN_WORD.finditer(text, start, end)]
     pieces: list[list[tuple[int, int]]] = [[]]
     for a, b in words:
-        if never_name(text[a:b], honorific=person) or _arabizi_cut(text[a:b]):
+        if never_name(text[a:b], person=person) or _arabizi_cut(text[a:b]):
             pieces.append([])
         else:
             pieces[-1].append((a, b))

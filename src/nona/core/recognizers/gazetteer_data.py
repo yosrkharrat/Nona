@@ -177,6 +177,19 @@ SPEECH_VERBS: tuple[str, ...] = (
 # French and English stopwords are the gazetteer's `STOPWORDS`. Words that are also given names are left out,
 # since a model span is cut at these whatever its score: `wala` (Walaa), `bahi`, `rani`, `yesser`, `يسر`
 # (Yosr), `ken`, `mel`, `win`, `ama`.
+# Words that are never a person's name but can be part of a place's or a club's (`حي الوحدة`, `Service
+# Client`): a PERSON span is cut at them, a place or organization span isn't (`ner.py`, #158). Also found
+# behind Arabic clitics (`بالخمسة`, `للحداش`).
+NOT_A_PERSON: tuple[str, ...] = (
+    # words for people: an application's system prompt is full of them
+    "user", "users", "who", "whom", "person", "persons", "people", "someone", "somebody", "anyone",
+    "customer", "customers", "client", "clients", "assistant", "utilisateur", "utilisatrice",
+    "utilisateurs", "personne", "personnes", "qui",
+    # clock hours 1 to 12 as said in Tunis (`مع الحداش إلا ربع`), with their other spellings
+    "الوحدة", "الواحدة", "الزوز", "الثلاثة", "التلاتة", "الربعة", "الأربعة", "الخمسة", "الستة", "السبعة",
+    "الثمنية", "الثمانية", "التسعة", "العشرة", "الحداش", "الطناش",
+)  # fmt: skip
+
 NEVER_NAMES: tuple[str, ...] = (
     # pronouns
     "ena", "enti", "enta", "inti", "inta", "houwa", "hiya", "ahna", "a7na", "entouma", "homa",
@@ -189,9 +202,6 @@ NEVER_NAMES: tuple[str, ...] = (
     # time
     "taw", "tawa", "lyoum", "ghodwa", "ba3d", "9bal", "lbare7", "sbe7", "3asr",
     "توا", "اليوم", "غدوة", "بعد", "قبل",
-    # clock hours 1 to 12 as said in Tunis (`مع الحداش إلا ربع`, #158), with their other spellings
-    "الوحدة", "الواحدة", "الزوز", "الثلاثة", "التلاتة", "الربعة", "الأربعة", "الخمسة", "الستة", "السبعة",
-    "الثمنية", "الثمانية", "التسعة", "العشرة", "الحداش", "الطناش",
     # replies, thanks, blessings
     "behi", "barcha", "yezzi", "zeda", "zada", "ey", "eyh", "iyeh", "aslema", "ahla",
     "marhba", "rabbi", "inchallah", "nchallah", "hamdoulah", "sahit", "y3aychek", "ya3tik", "y5allik",
