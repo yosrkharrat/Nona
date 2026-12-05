@@ -24,6 +24,10 @@ if TYPE_CHECKING:
 # Frozen at the end of S4 (05 §1, #75): never used for tuning, run once for the release table (06 §1, NFR-11).
 # A guard against accidents, not against someone set on it: see `is_frozen`.
 FROZEN_SPLIT = "test"
+FROZEN_MESSAGE = (
+    f"the {FROZEN_SPLIT} split is frozen: it is never used for tuning (05 §1). Tune on dev; pass "
+    "--published only for the run that gives the published numbers"
+)
 FROZEN_HASH = Path(__file__).resolve().parents[2] / "bench" / "data" / f"{FROZEN_SPLIT}.sha256"
 
 
@@ -184,10 +188,7 @@ def _bench(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         print(f"error: can't read {dataset}: {exc}", file=sys.stderr)
         return 1
     if frozen:
-        parser.error(
-            f"the {FROZEN_SPLIT} split is frozen: it is never used for tuning (05 §1). Tune on dev; pass "
-            "--published only for the run that gives the published numbers"
-        )
+        parser.error(FROZEN_MESSAGE)
     answer_set: str = args.answers or DEFAULT_SET
     # beside the dataset file actually read, so a run from elsewhere in a checkout finds them
     answers_file = answers_path(dataset.parent, dataset.stem, answer_set)

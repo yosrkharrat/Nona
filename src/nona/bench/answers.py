@@ -166,7 +166,8 @@ def _recording_system() -> Exchanger:
     return ProxySystem(Builds().loaded("required"), name=RECORDED_SYSTEM)
 
 
-def _read_new(files: Sequence[Path]) -> list[dict[str, Any]]:
+def read_new(files: Sequence[Path]) -> list[dict[str, Any]]:
+    """Each non-blank line of `files` as a JSON object; `AnswersError` names the file and line, not text."""
     new: list[dict[str, Any]] = []
     for file in files:
         try:
@@ -186,7 +187,8 @@ def _read_new(files: Sequence[Path]) -> list[dict[str, Any]]:
     return new
 
 
-def _data_dir(data: Path, split: str) -> Path:
+def data_dir(data: Path, split: str) -> Path:
+    """`data`, or the same relative folder in this checkout when `data` has no `<split>.jsonl`."""
     if not (data / f"{split}.jsonl").is_file() and not data.is_absolute():
         from nona.bench.runner import REPO_ROOT
 
@@ -224,7 +226,7 @@ def _run(args: argparse.Namespace) -> int:
     from nona.cli import is_frozen
     from nona.models import ModelError
 
-    data = _data_dir(args.data, args.split)
+    data = data_dir(args.data, args.split)
     dataset = data / f"{args.split}.jsonl"
     if not dataset.is_file():
         raise AnswersError(f"no dataset file at {dataset}")
@@ -240,7 +242,7 @@ def _run(args: argparse.Namespace) -> int:
         author = str(args.author).strip()
         if not author:
             raise AnswersError("--author must not be empty")
-        new = _read_new(args.files)
+        new = read_new(args.files)
     elif not args.out.parent.is_dir():
         raise AnswersError(f"no folder {args.out.parent}")
     conversations = load_jsonl(dataset)
