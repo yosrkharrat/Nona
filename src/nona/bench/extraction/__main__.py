@@ -11,7 +11,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from nona.bench.dataset import dumps_jsonl
+from nona.bench.dataset import DatasetError, dumps_jsonl, load_jsonl
 from nona.bench.extraction.data import dumps_gold, generate_extraction
 from nona.bench.extraction.templates import EXTRACTION_DEV, EXTRACTION_TEST
 
@@ -30,18 +30,65 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _generate(args: argparse.Namespace) -> int:
+def _write_both(files: Sequence[tuple[Path, str]]) -> None:
+    """Both files or neither: each is written to a temporary name, then moved into place; if a move fails,
+    the files already moved get their old contents back (or are removed if they didn't exist)."""
+    old = {path: path.read_bytes() if path.is_file() else None for path, _ in files}
+    temps = [(path.with_name(f".{path.name}.tmp"), path, text) for path, text in files]
+    moved: list[Path] = []
+    try:
+        for tmp, _, text in temps:
+            tmp.write_text(text, encoding="utf-8")
+        for tmp, path, _ in temps:
+            tmp.replace(path)
+            moved.append(path)
+    except OSError:
+        for path in moved:
+            before = old[path]
+            if before is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(before)
+        raise
+    finally:
+        for tmp, _, _ in temps:
+            tmp.unlink(missing_ok=True)
+
+
+def _refusal(paths: Sequence[Path], prefix: str) -> str | None:
+    """Why `paths` mustn't be written: a frozen file, or a dataset that isn't this extraction split."""
     from nona.cli import is_frozen
 
+    for path in paths:
+        if path.is_file() and is_frozen(path):
+            return f"{path} is frozen: generate somewhere else"
+    conversations = paths[0]
+    if conversations.is_file():
+        ids = [c.id for c in load_jsonl(conversations)]
+        if any(not i.startswith(f"{prefix}-") for i in ids):
+            return f"{conversations} is not an extraction split ({prefix}-…): generate somewhere else"
+    return None
+
+
+def _generate(args: argparse.Namespace) -> int:
     out: Path = args.out
     conversations, golds = out / f"{args.set}.jsonl", out / f"{args.set}.gold.jsonl"
-    if any(path.is_file() and is_frozen(path) for path in (conversations, golds)):
-        print(f"error: {conversations} is frozen: generate somewhere else", file=sys.stderr)
+    try:
+        refusal = _refusal([conversations, golds], args.prefix)
+        if refusal is not None:
+            print(f"error: {refusal}", file=sys.stderr)
+            return 1
+        pairs = generate_extraction(args.count, args.seed, args.prefix, _SETS[args.set])
+        out.mkdir(parents=True, exist_ok=True)
+        _write_both(
+            [
+                (conversations, dumps_jsonl([c for c, _ in pairs])),
+                (golds, dumps_gold([g for _, g in pairs])),
+            ]
+        )
+    except (OSError, ValueError, DatasetError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
         return 1
-    pairs = generate_extraction(args.count, args.seed, args.prefix, _SETS[args.set])
-    out.mkdir(parents=True, exist_ok=True)
-    conversations.write_text(dumps_jsonl([c for c, _ in pairs]), encoding="utf-8")
-    golds.write_text(dumps_gold([g for _, g in pairs]), encoding="utf-8")
     print(f"wrote {len(pairs)} conversations to {conversations} and their gold to {golds}", file=sys.stderr)
     return 0
 

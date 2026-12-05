@@ -179,3 +179,91 @@ def test_generate_never_overwrites_a_frozen_test_set(
     assert main(args) == 1
     assert "frozen" in capsys.readouterr().err
     assert (tmp_path / "test.jsonl").read_text(encoding="utf-8") == ""
+
+
+def _generate_args(out: Path, *extra: str, split: str = "dev") -> list[str]:
+    return [
+        "generate",
+        "--set",
+        split,
+        "--seed",
+        "3",
+        "--count",
+        "2",
+        "--prefix",
+        f"x{split}",
+        "--out",
+        str(out),
+        *extra,
+    ]
+
+
+def test_generate_names_the_frozen_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from nona.bench.extraction.__main__ import main
+
+    (tmp_path / "test.gold.jsonl").write_text("", encoding="utf-8")
+    (tmp_path / "test.sha256").write_text(f"{'0' * 64}  test.gold.jsonl\n", encoding="utf-8")
+    assert main(_generate_args(tmp_path, split="test")) == 1
+    assert "test.gold.jsonl is frozen" in capsys.readouterr().err
+
+
+def test_generate_never_writes_over_another_dataset(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--out bench/data` by mistake must not replace the leak benchmark's dev split."""
+    from nona.bench.extraction.__main__ import main
+
+    leak = ROOT / "bench" / "data" / "dev.jsonl"
+    (tmp_path / "dev.jsonl").write_bytes(leak.read_bytes())
+    assert main(_generate_args(tmp_path)) == 1
+    assert "not an extraction split" in capsys.readouterr().err
+    assert (tmp_path / "dev.jsonl").read_bytes() == leak.read_bytes()
+
+
+def test_generate_reports_a_bad_count_without_a_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from nona.bench.extraction.__main__ import main
+
+    args = _generate_args(tmp_path)
+    args[args.index("--count") + 1] = "-1"
+    assert main(args) == 1
+    assert capsys.readouterr().err.startswith("error: ")
+
+
+def test_generate_writes_both_files_or_neither(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from nona.bench.extraction import __main__ as cli
+
+    assert cli.main(_generate_args(tmp_path)) == 0
+    before = (tmp_path / "dev.jsonl").read_bytes()
+    real = Path.replace
+
+    def fail_on_gold(self: Path, target: Path) -> Path:
+        if Path(target).name == "dev.gold.jsonl":
+            raise OSError("disk full")
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "replace", fail_on_gold)
+    args = _generate_args(tmp_path)
+    args[args.index("--seed") + 1] = "4"
+    assert cli.main(args) == 1
+    assert (tmp_path / "dev.jsonl").read_bytes() == before
+
+
+def test_a_template_must_name_the_person_in_full_once() -> None:
+    from nona.bench.generate import _tpl  # pyright: ignore[reportPrivateUsage]
+
+    slots = {"p1": "person:tn2", "ph": "phone:tn@p1"}
+    template = ExtractionTemplate(
+        _tpl("x", "fr", slots, "Rappelle {p1.first} {when} au {ph}."), "p1", "ph", "fr"
+    )
+    with pytest.raises(ValueError, match="full name"):
+        generate_extraction(1, 1, "x", [template])
+
+
+def test_gold_keeps_the_conversations_order() -> None:
+    golds = [
+        Gold("x-9999", ("a",), "2026-12-07T08:00", "1"),
+        Gold("x-10000", ("a",), "2026-12-07T08:00", "1"),
+    ]
+    assert [line.split('"')[3] for line in dumps_gold(golds).splitlines()] == ["x-9999", "x-10000"]

@@ -8,7 +8,7 @@ appointment's person and of that person's phone. Generation draws a `Moment`, wr
 - `when`: the moment's canonical `YYYY-MM-DDTHH:MM`;
 - `phone`: the phone entity's value.
 
-Files: `<split>.jsonl` (the dataset format) and `<split>.gold.jsonl` (one `Gold` per line, sorted by id).
+Files: `<split>.jsonl` (the dataset format) and `<split>.gold.jsonl` (one `Gold` per line, in the same order).
 """
 
 from __future__ import annotations
@@ -53,6 +53,8 @@ def check_extraction(x: ExtractionTemplate) -> None:
         raise ValueError(f"{where}: the last turn must be the user's")
     if not t.slots.get(x.who, "").startswith("person:"):
         raise ValueError(f"{where}: who slot {x.who!r} is not a person")
+    if not any(f"{{{x.who}}}" in text for _, text in t.turns):
+        raise ValueError(f"{where}: name the person {{{x.who}}} in full once (the gold's full name)")
     kind = t.slots.get(x.phone, "")
     if not kind.startswith("phone:") or kind.partition("@")[2] != x.who:
         raise ValueError(f"{where}: phone slot {x.phone!r} must be a phone whose owner is {x.who!r}")
@@ -103,9 +105,10 @@ def generate_extraction(
 
 
 def dumps_gold(golds: Sequence[Gold]) -> str:
+    """One line per gold, in the order given: the conversations' order, so the two files line up."""
     lines = (
         json.dumps({"id": g.id, "who": list(g.who), "when": g.when, "phone": g.phone}, ensure_ascii=False)
-        for g in sorted(golds, key=lambda g: g.id)
+        for g in golds
     )
     return "".join(f"{line}\n" for line in lines)
 
