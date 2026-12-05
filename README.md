@@ -85,6 +85,9 @@ uv run python -m nona.bench.answers import answered.jsonl --author "claude-…" 
 uv run nona bench --systems nona-ner --split dev --answers qwen2.5-0.5b   # replay qwen's answers instead
 uv run python -m nona.bench.ask /tmp/todo.jsonl --out answered.jsonl --model qwen2.5:0.5b   # a local Ollama answers
 uv run python -m nona.bench.generate --seed 20261120 --count 80 --prefix dev   # how dev.jsonl v0 was made
+uv run python -m nona.bench.extraction export --split dev --out /tmp/x   # utility loss: each system's requests
+uv run python -m nona.bench.extraction import --split dev --system nona-ner --author "…" answered.jsonl
+uv run python -m nona.bench.extraction score --split dev   # accuracy per field and the loss from raw, with CIs
 ```
 
 CI runs the same checks on Python 3.11, 3.12 and 3.13. `nona.core` must stay free of network and process I/O,
