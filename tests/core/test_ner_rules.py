@@ -77,10 +77,8 @@ def test_the_view_keeps_every_offset(text: str) -> None:
 
 @pytest.mark.parametrize(
     "word",
-    ["I", "Je", "Il", "nomrou", "Behi", "باهي", "نومرو", "9alli", "y3aychek", "chnowa", "بالسيدة", "Mme",
-     "user", "User", "who", "person", "people", "customer", "assistant", "someone", "utilisateur", "personne",
-     "الوحدة", "الخمسة", "الثمنية", "الحداش", "الطناش"],
-)  # fmt: skip
+    ["I", "Je", "Il", "nomrou", "Behi", "باهي", "نومرو", "9alli", "y3aychek", "chnowa", "بالسيدة", "Mme"],
+)
 def test_words_that_are_never_names(word: str) -> None:
     assert never_name(word)
 
@@ -93,54 +91,55 @@ def test_names_are_not_never_names(word: str) -> None:
     assert not never_name(word)
 
 
+# ------------------------------------------------------------------------- words for people and hours (#158)
+
+
 def test_the_words_of_an_instruction_are_not_names() -> None:
-    """#158: the model tags role words of a system prompt as people (`the user`, `"who"`, `the person's`)."""
+    """The model tags role words of a system prompt as people (`the user`, `"who"`, `the person's`)."""
     text = 'Extract the appointment the user is arranging: {"who": <the person\'s name>}.'
     assert detect({"user": ("person", 0.9), "who": ("person", 0.8), "person": ("person", 0.7)}, text) == []
 
 
 def test_a_darija_clock_hour_is_not_a_name() -> None:
-    """#158: «مع الحداش إلا ربع» (at a quarter to eleven) lost its hour to a PERSON placeholder."""
+    """«مع الحداش إلا ربع» (at a quarter to eleven) lost its hour to a PERSON placeholder."""
     text = "قالتلي نشوف نضال الشتيوي نهار الإربعاء مع الحداش إلا ربع متاع الصباح."
-    found = detect({"نضال الشتيوي": ("person", 0.9), "الحداش": ("person", 0.7)}, text)
+    found = detect({"نضال الشتيوي": ("person", 0.9), "مع الحداش": ("person", 0.7)}, text)
     assert found == [("نضال الشتيوي", EntityType.PERSON, 0.9)]
 
 
 @pytest.mark.parametrize(
     "word",
-    ["بالخمسة", "للحداش", "والحداش", "فالطناش", "وبالستة", "الاربعة", "الخمسه", "الوحده", "الإحداش",
-     "user's", "Person\u2019s", "cliente", "assistantes", "utilisatrices", "anybody"],
+    ["user", "User", "who", "people", "customer", "assistant", "someone", "utilisateur", "personne",
+     "الوحدة", "الخمسة", "الثمنية", "الحداش", "الطناش", "بالخمسة", "للحداش", "والحداش", "فالطناش",
+     "وبالستة", "لحداش", "الاربعة", "الخمسه", "الوحده", "الإحداش", "user's", "Person\u2019s", "cliente",
+     "assistantes", "utilisatrices", "anybody", "l'utilisateur", "d'utilisateurs"],
 )  # fmt: skip
-def test_other_spellings_of_words_for_people_and_hours(word: str) -> None:
-    """Behind clitics, without hamza or with a heh for the taa marbuta; possessive, feminine, plural forms."""
-    assert never_name(word)
-
-
-def test_a_clock_hour_behind_a_clitic_is_not_a_person() -> None:
-    assert detect({"بالخمسة": ("person", 0.7)}, "نتلاقاو بالخمسة متاع العشية.") == []
-
-
-@pytest.mark.parametrize("word", ["الوحدة", "الخمسة", "client", "Assistant", "personne"])
-def test_a_place_or_an_organization_keeps_its_words_for_people_and_hours(word: str) -> None:
-    """#160 review: `حي الوحدة` is a neighbourhood, `Service Client` a department: cut, they would leak."""
-    assert not never_name(word, person=False)
+def test_a_person_span_of_a_word_for_people_or_an_hour_is_dropped(word: str) -> None:
+    """Also behind clitics, without hamza or with a heh for the taa marbuta; elided, possessive, feminine and
+    plural forms."""
+    assert detect({word: ("person", 0.9)}, f"On parle de {word} demain.") == []
 
 
 @pytest.mark.parametrize(
     ("text", "span", "label"),
     [
         ("نسكن في حي الوحدة قدام الجامع.", "حي الوحدة", "location"),
+        ("نسكن في حي الوحدة قدام الجامع.", "حي الوحدة", "person"),
         ("Appelle le Service Client demain.", "Service Client", "organization"),
+        ("نلعب في الوحدة كل سبت.", "الوحدة", "location"),
+        ("Le rapport de la WHO est sorti.", "WHO", "organization"),
     ],
 )
-def test_a_place_named_with_those_words_stays_whole(text: str, span: str, label: str) -> None:
-    (found,) = detect({span: (label, 0.9)}, text)
-    assert found[0] == span
+def test_places_and_longer_spans_keep_those_words(text: str, span: str, label: str) -> None:
+    """Reviews of #160: a place or a club may be named with them, so only a person span made of them alone is
+    dropped; nothing is cut out of a longer span, which stays masked whole (fail closed)."""
+    ((found, _, _),) = detect({span: (label, 0.9)}, text)
+    assert found == span
 
 
-def test_a_clock_hour_typed_as_a_place_alone_is_dropped() -> None:
-    """#160 review: with no cue before it, the model may call an hour a place."""
-    assert detect({"الحداش": ("location", 0.8)}, "نتلاقاو الحداش متاع الصباح.") == []
+def test_a_name_after_a_role_word_is_masked_with_it() -> None:
+    found = detect({"user Sami Trabelsi": ("person", 0.9)}, "The user Sami Trabelsi called.")
+    assert found == [("user Sami Trabelsi", EntityType.PERSON, 0.9)]
 
 
 def test_every_not_a_person_word_is_one_unlisted_token() -> None:
@@ -150,14 +149,9 @@ def test_every_not_a_person_word_is_one_unlisted_token() -> None:
     assert [w for w in NOT_A_PERSON if canonical_tokens(w) <= NAMES] == []
 
 
-def test_a_name_after_a_role_word_is_still_found() -> None:
-    found = detect({"user Sami Trabelsi": ("person", 0.9)}, "The user Sami Trabelsi called.")
-    assert found == [("Sami Trabelsi", EntityType.PERSON, 0.9)]
-
-
 def test_a_place_keeps_its_honorific() -> None:
     assert never_name("Dr")
-    assert not never_name("Dr", person=False)
+    assert not never_name("Dr", honorific=False)
 
 
 def test_no_never_name_word_is_a_listed_name() -> None:

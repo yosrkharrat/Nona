@@ -22,10 +22,11 @@ What this layer adds on top of the model:
   Arabizi message; ADR-0008 records it, and part 3 decides with the latency numbers.
 - **Spans are cleaned** (ADR-0008, condition 2). A span is cut at words that are never names: honorifics (`Mme
   Islem` → `Islem`, `بالسيدة` too), the gazetteer's stopwords and pronouns (`I` in `I'll`), Darija words
-  (`NEVER_NAMES`: `nomrou`, `Behi`, `9alli`), in a person span only, words for people and Darija clock hours
-  (`NOT_A_PERSON`: `user`, `who`, `personne`, `الحداش`, also `بالخمسة`; a system prompt is full of the first,
-  a place name may hold either, #158), and Arabizi words with digits that aren't listed names (`ya5dem`,
-  `Mo3ez`). Each piece left with a word of two letters or more is a span; a trailing particle is dropped. A
+  (`NEVER_NAMES`: `nomrou`, `Behi`, `9alli`), and Arabizi words with digits that aren't listed names
+  (`ya5dem`, `Mo3ez`). A PERSON span made only of words for people and Darija clock hours (`NOT_A_PERSON`:
+  `the user`, `who`, `personne`, `مع الحداش`, also `بالخمسة`) and never-names is dropped: a system prompt is
+  full of the first (#158). They never cut a span, since a place or a club may be named with them (`حي
+  الوحدة`). Each piece left with a word of two letters or more is a span; a trailing particle is dropped. A
   listed name behind Arabic clitics loses them (`وسامي` → `سامي`), as in the gazetteer. The pieces are what
   the type, place and cue rules below work on. **But an Arabizi word is no sign of a non-name** (`Mo3ez`,
   `Na3ima Ka3bi`, `3li`): cleaning must never unmask one (fail closed, ADR-0003). So the Arabizi words cut out
@@ -102,6 +103,7 @@ _ALNUM_RUN = re.compile(r"[^\W_]+")
 _NEVER_NAMES = frozenset(normalize(w).text for w in gazetteer_data.NEVER_NAMES)
 _NOT_A_PERSON = frozenset(t for w in gazetteer_data.NOT_A_PERSON for t in canonical_tokens(w))
 _ALEF = "\u0627"  # `ل` + `الحداش` is written `للحداش`: the article's alef goes
+_ELISIONS = frozenset({"l", "d", "qu", "j", "n", "s"})  # `l'utilisateur`, `d'utilisateurs`, `user's`
 _CITIES = frozenset(unaccent(normalize(c).text) for c in gazetteer_data.CITIES)
 _NAME_PARTICLES = PARTICLES | ABD_PREFIXES
 # Streets, districts and organizations are named after people (`rue Mohamed Ali`, `Clinique Ahmed Ben Salem`,
@@ -336,30 +338,42 @@ def _latin(c: str) -> bool:
 
 
 @functools.lru_cache(maxsize=8192)
-def never_name(word: str, *, person: bool = True) -> bool:
+def never_name(word: str, *, honorific: bool = True) -> bool:
     """Whether a written word can't be (part of) a name (module docstring), from closed lists: an honorific,
-    also behind Arabic clitics (`بالسيدة`), or a stopword or Darija word that isn't a listed name. In a place
-    or organization span (`person=False`), honorifics, words for people and clock hours don't count: a place
-    may hold them (`rue Dr Ali Belhouane`, `حي الوحدة`, `Service Client`)."""
+    also behind Arabic clitics (`بالسيدة`), or a stopword or Darija word that isn't a listed name. With
+    `honorific=False`, honorifics don't count: a place may hold one (`rue Dr Ali Belhouane`)."""
     folded = normalize(word).text
     if _honorific(word):
-        return person
+        return honorific
     tokens = canonical_tokens(word)
     listed = bool(tokens) and tokens <= NAMES
     if word in ARABIC_STOP:
         return True
-    if person and _not_a_person(word) and not listed:
-        return True
     return (folded in STOPWORDS or folded in _NEVER_NAMES) and not listed
 
 
+@functools.lru_cache(maxsize=8192)
 def _not_a_person(word: str) -> bool:
-    """A word for people or a clock hour (`NOT_A_PERSON`), compared as canonical tokens: also without hamza
-    or with a heh for the taa marbuta (`الاربعه`), with a possessive (`user's`), and behind up to two Arabic
-    clitics: `بالخمسة`, and `للحداش`, where `ل` + `الحداش` drops the alef."""
-    tokens = canonical_tokens(word) - {"s"}  # `user's`: the possessive is a token of its own
+    """A word for people or a clock hour (`NOT_A_PERSON`) that isn't a listed name, compared as canonical
+    tokens: also without hamza or with a heh for the taa marbuta (`الاربعه`), elided or possessive
+    (`l'utilisateur`, `user's`), and behind up to two Arabic clitics (`بالخمسة`). `لحداش` and `للحداش` are
+    `الحداش` with the article's alef gone."""
+    tokens = canonical_tokens(word)
+    if tokens and tokens <= NAMES:
+        return False
+    tokens -= _ELISIONS
     if len(tokens) != 1:
         return False
+    (key,) = tokens
+    for n in (0, 1, 2):
+        rest = key[n:]
+        if (
+            len(key) > n
+            and all(c in PROCLITICS for c in key[:n])
+            and (rest in _NOT_A_PERSON or (rest[:1] == "ل" and _ALEF + rest in _NOT_A_PERSON))
+        ):
+            return True
+    return False
     (key,) = tokens
     if key in _NOT_A_PERSON:
         return True
@@ -412,11 +426,14 @@ def _clitic_honorific(folded: str) -> bool:
 def clean(text: str, start: int, end: int, *, person: bool = True) -> list[tuple[int, int]]:
     """The pieces of a model span that may be names (module docstring): cut at never-name words, without a
     trailing particle or clitics before a listed Arabic name, each with a word of two letters or more.
-    Honorifics cut only a PERSON span (`person`)."""
+    Honorifics cut only a PERSON span (`person`), and a PERSON span made only of words for people and clock
+    hours (`NOT_A_PERSON`) and never-names is dropped; they never cut one: a place may hold them."""
     words = [(m.start(), m.end()) for m in _SPAN_WORD.finditer(text, start, end)]
+    if person and all(_not_a_person(text[a:b]) or never_name(text[a:b]) for a, b in words):
+        return []  # `the user`, `مع الحداش`: words for people and clock hours alone (#158)
     pieces: list[list[tuple[int, int]]] = [[]]
     for a, b in words:
-        if never_name(text[a:b], person=person) or _arabizi_cut(text[a:b]):
+        if never_name(text[a:b], honorific=person) or _arabizi_cut(text[a:b]):
             pieces.append([])
         else:
             pieces[-1].append((a, b))
@@ -461,9 +478,6 @@ def retype(
     cue_at = start if cue_at is None else cue_at
     if _place(text, start, end, places, cue_at):
         return etype
-    words = _SPAN_WORD.findall(surface)
-    if words and all(_not_a_person(w) for w in words):
-        return None  # an hour or a word for people alone isn't a place (`نتلاقاو الحداش`, #158)
     if _listed_first_name(surface):
         return EntityType.PERSON
     first = _SPAN_WORD.match(surface)

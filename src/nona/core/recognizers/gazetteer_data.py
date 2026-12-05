@@ -170,8 +170,8 @@ SPEECH_VERBS: tuple[str, ...] = (
 )  # fmt: skip
 
 # Words that are never a person's name but can be part of a place's or a club's (`حي الوحدة`, `Service
-# Client`): a PERSON span is cut at them, a place or organization span isn't, but one made of them only is
-# dropped (`ner.py`, #158). Matched on canonical tokens, so also without hamza or with a heh for the taa
+# Client`): a PERSON span made only of them (and never-names) is dropped, but they never cut a span
+# (`ner.py`, #158). Matched on canonical tokens, so also without hamza or with a heh for the taa
 # marbuta (`الاربعه`), behind Arabic clitics (`بالخمسة`, `للحداش`) and with a possessive (`user's`).
 NOT_A_PERSON: tuple[str, ...] = (
     # words for people: an application's system prompt is full of them
