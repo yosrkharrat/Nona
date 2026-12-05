@@ -10,6 +10,7 @@ from hypothesis import strategies as st
 from nona import Nona as TopLevelNona
 from nona.bench.generate import TEMPLATES, generate
 from nona.core import Anonymized, DetectorError, EntityType, Nona, NormalizedDoc, Policy, Span
+from nona.core.boundaries import INVISIBLE_RUN_CAP
 from nona.core.normalize import DROPPED, normalize
 from nona.core.pipeline import _blanked
 from nona.core.pseudonymize import DEFAULT_POLICIES
@@ -96,36 +97,44 @@ PIECES = [
 texts = st.lists(st.sampled_from(PIECES), max_size=40).map("".join)
 
 
-def _glued_to_ascii(result: Anonymized) -> bool:
+def _glued_to_latin_or_digit(result: Anonymized) -> bool:
     """Whether an issued placeholder touches an ASCII letter or digit in the anonymized text, or a character
     that normalizes to one (`٢`, `ﬁ`), past what normalization drops (`aـPHONE_1`): propagation looks for
     multi-word values on the normalized view (#87). A structured value may be followed by a letter (loose
     boundaries), so only a digit counts after one.
 
-    Before a placeholder, any Latin letter counts too (`éPHONE_1`), past any run of marks and format
-    characters (`e\u0301PHONE_1`): restore refuses to write a value there since #140 (#148). Judged by Unicode
-    names, not restore's own tables, so a restore regression still fails."""
+    Before a placeholder, any Latin letter counts too (`éPHONE_1`, `ÅPHONE_1` with the Angstrom sign), past
+    up to `INVISIBLE_RUN_CAP` marks or format characters (`e\u0301PHONE_1`): restore refuses to write a value
+    there since #140 (#148). Judged by Unicode names, not restore's own tables, so a restore regression still
+    fails."""
 
     def ascii_word(c: str, digits_only: bool) -> bool:
         return any(x.isascii() and (x.isdigit() if digits_only else x.isalnum()) for x in normalize(c).text)
 
     def latin_letter(c: str) -> bool:
-        return c.isalpha() and "LATIN" in unicodedata.name(c, "")
+        folded = [x for x in unicodedata.normalize("NFKC", c) if x.isalpha()]
+        return bool(folded) and all("LATIN" in unicodedata.name(x, "") for x in folded)
 
     def unseen(c: str) -> bool:
         return c in DROPPED or unicodedata.category(c) in {"Mn", "Mc", "Me", "Cf"}
 
+    def latin_before(head: str) -> bool:  # the last visible character, at most the cap of unseen ones back
+        for _ in range(INVISIBLE_RUN_CAP + 1):
+            if not head:
+                return False
+            if not unseen(head[-1]):
+                return latin_letter(head[-1])
+            head = head[:-1]
+        return False
+
     for e in result.entities:
         name = e.type in {EntityType.PERSON, EntityType.LOCATION, EntityType.ORGANIZATION, EntityType.CUSTOM}
         for m in re.finditer(re.escape(e.placeholder) + r"(?!\d)", result.text):
-            head = result.text[: m.start()]
-            while head and unseen(head[-1]):
-                head = head[:-1]
-            before = head[-1:]
+            before = result.text[: m.start()].rstrip("".join(DROPPED))[-1:]
             after = result.text[m.end() :].lstrip("".join(DROPPED))[:1]
-            if any(ascii_word(c, False) or latin_letter(c) for c in before) or any(
-                ascii_word(c, not name) for c in after
-            ):
+            if any(ascii_word(c, False) for c in before) or any(ascii_word(c, not name) for c in after):
+                return True
+            if latin_before(result.text[: m.start()]):
                 return True
     return False
 
@@ -145,24 +154,34 @@ def canonical_form(text: str, result: Anonymized) -> str:
 @example("PERSON_1@example.com")  # an email whose local part looks like a placeholder
 @example("M.Saaـ")  # #80: a name glued to a tatweel
 @example("xphone" + "1" * 5000)  # #80: `int()` refuses more than 4300 digits
-@example("é22 123 456")  # #148: glued to an accented Latin letter, which restore refuses since #140
-@example("e\u030122 123 456")  # the same accent as a combining mark
+@example("é" + "ـ" * 4 + "22 123 456")  # past restore's invisible-run cap: it writes the value (#140)
 def test_restore_inverts_anonymize_on_arbitrary_text(text: str) -> None:
     """FR-8: restore(anonymize(x)) == x up to linking. Each mention comes back as its entity's canonical form,
     so x itself comes back when no entity has two forms (`22 123 456` and `22.123.456` are one phone).
 
     Except where detection leaves a placeholder glued to an ASCII letter or digit, also once normalized
-    (`M.٢PERSON_1` → `M.PERSON_2PERSON_1`, `aPHONE_1`, `٢PHONE_1`): restore doesn't write a value there, so
-    it stays masked (#87). That is judged on the anonymized text, without the boundaries restore uses, so a
-    restore regression still fails.
+    (`M.٢PERSON_1` → `M.PERSON_2PERSON_1`, `aPHONE_1`, `٢PHONE_1`), or after any Latin letter (`éPHONE_1`,
+    #140): restore doesn't write a value there, so it stays masked (#87, #148). That is judged on the
+    anonymized text, without the boundaries restore uses, so a restore regression still fails.
     """
     nona = Nona(policies=ALL_REVERSIBLE)
     result = nona.anonymize(text)
-    assume(not _glued_to_ascii(result))
+    assume(not _glued_to_latin_or_digit(result))
     restored = nona.restore(result.text, result.mapping)
     assert restored == canonical_form(text, result)
     if all(len({m.text_in(text) for m in e.mentions}) == 1 for e in result.entities):
         assert restored == text
+
+
+@pytest.mark.parametrize("text", ["é22 123 456", "e\u030122 123 456", "\u212b22 123 456"])
+def test_a_value_glued_to_a_latin_letter_stays_masked(text: str) -> None:
+    """#148: the property test skips these (`_glued_to_latin_or_digit`), so their outcome is pinned here.
+    Since #140 restore writes no value right after a Latin letter: the placeholder stays, nothing leaks."""
+    nona = Nona(policies=ALL_REVERSIBLE)
+    result = nona.anonymize(text)
+    assert result.text == text[: -len("22 123 456")] + "PHONE_1"
+    assert _glued_to_latin_or_digit(result)
+    assert nona.restore(result.text, result.mapping) == result.text
 
 
 @given(texts)
