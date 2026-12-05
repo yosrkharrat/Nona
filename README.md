@@ -74,6 +74,8 @@ model that makes mistakes. **Each rate describes the answers it replays**, not e
 ```bash
 uv run nona bench --systems identity --split dev     # table on stdout, JSON in results/
 uv run nona bench --systems nona,nona-lib --split dev   # through the proxy vs. the same Nona called directly
+uv sync --extra ner --group bench   # + the Presidio baselines and their spaCy models (~970 MB); keep your extras
+uv run nona bench --systems presidio,presidio-fr --split dev   # Presidio as shipped, and set up for this data
 uv run python -m nona.bench.dataset check bench/data/dev.jsonl bench/data/test.jsonl
 uv run python -m nona.bench.dataset stats bench/data/dev.jsonl    # size and language balance (05 §7)
 uv run python -m nona.bench.review bench/data/dev.jsonl --source llm   # each conversation with its labels

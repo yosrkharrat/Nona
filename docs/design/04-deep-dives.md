@@ -127,7 +127,7 @@ This is the most important deliverable after the proxy itself, so the method has
 **The answers behind the restoration rate:** the model's answers are recorded once, not asked for at each run. Claude agents in a session answer the last request that ends with a user turn of each dev conversation, as anonymized text only, with the instructions in `bench/data/answers/PROMPT.md`. They are recorded against `nona-ner`, the shipping configuration. Each answer carries the fingerprint of the messages it answers, so `nona` uses the ones that still match and an answer whose request changed shows as stale. Nothing in this calls an API. `test` answers wait for S7's published run: recording them would mean running `nona-ner` on the frozen split first.
 
 **Baselines, fairly configured:**
-- Presidio, default (English) **and** with a French spaCy model plus extra pattern recognizers for phone/IBAN, so it gets its best reasonable setup.
+- Presidio, default (English) **and** with a French spaCy model plus additions for this data, so it gets its best reasonable setup: Tunisia among the phone regions, the credit-card recognizer (shipped for English only) and a Tunisian RIB pattern; IBAN is already recognized. No Tunisian ID card (CIN) recognizer: Presidio has none. Each reads the whole dataset in its one language, without the gold language labels (#145).
 - LLM Guard `Anonymize` scanner, default settings.
 - Every configuration lives in `bench/systems/*.py`. Anyone can rerun it with `nona bench`.
 

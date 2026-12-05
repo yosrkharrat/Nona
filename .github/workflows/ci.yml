@@ -83,6 +83,26 @@ jobs:
           key: ${{ steps.pins.outputs.key }}
       - run: uv run pytest -m model
 
+  baselines:
+    name: Baseline tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      NONA_BASELINE_TESTS: required  # fail instead of skipping when the `bench` group is missing (tests/baselines)
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          enable-cache: true
+          cache-suffix: ner-bench  # its own uv cache, with torch and the spaCy models (~970 MB)
+          prune-cache: false  # pruning drops downloaded wheels, so the models would be fetched on every run
+      # With the `ner` extra too: the environment the README builds to run Nona and the baselines side by side.
+      - run: uv sync --locked --extra ner --group bench
+      - run: uv run python -c "import gliner, presidio_analyzer, spacy"
+      - run: uv run pytest tests/baselines
+
   audit:
     name: Dependency audit
     runs-on: ubuntu-latest
@@ -93,11 +113,14 @@ jobs:
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       # Audit exactly what uv.lock pins (with hashes), without letting pip resolve anything.
       # --all-extras: the optional `ner` extra (torch, transformers) runs on every prompt too.
+      # --all-groups: the `bench` baselines (Presidio, spaCy) too. Its two spaCy models are data-only wheels from
+      # GitHub that no advisory database lists, so they are left out; uv.lock pins their hashes.
       # On Linux, torch comes from the PyTorch CPU index as `2.15.0+cpu`, a local build of the public release
       # that PyPI doesn't list. Strip the local label so it's audited under its public version.
       - run: |
           set -o pipefail
-          uv export --locked --all-extras --format requirements-txt --no-emit-project \
+          uv export --locked --all-extras --all-groups --format requirements-txt --no-emit-project \
+            --no-emit-package en-core-web-lg --no-emit-package fr-core-news-lg \
             | sed -E 's/^([A-Za-z0-9_.-]+==[^ ;+]+)\+[A-Za-z0-9.]+/\1/' > requirements-audit.txt
           grep -q '^torch==' requirements-audit.txt
       - run: uvx pip-audit==2.10.1 --strict --disable-pip -r requirements-audit.txt
