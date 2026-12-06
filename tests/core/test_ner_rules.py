@@ -97,7 +97,7 @@ def test_names_are_not_never_names(word: str) -> None:
 def test_the_words_of_an_instruction_are_not_names() -> None:
     """The model tags role words of a system prompt as people (`the user`, `"who"`, `the person's`)."""
     text = 'Extract the appointment the user is arranging: {"who": <the person\'s name>}.'
-    assert detect({"user": ("person", 0.9), "who": ("person", 0.8), "person": ("person", 0.7)}, text) == []
+    assert detect({"user": ("person", 0.9), "who": ("person", 0.8), "person's": ("person", 0.7)}, text) == []
 
 
 def test_a_darija_clock_hour_is_not_a_name() -> None:
@@ -109,61 +109,65 @@ def test_a_darija_clock_hour_is_not_a_name() -> None:
 
 @pytest.mark.parametrize(
     "word",
-    ["user", "User", "who", "people", "customer", "assistant", "someone", "utilisateur", "personne",
-     "الوحدة", "الخمسة", "الثمنية", "الحداش", "الطناش", "بالخمسة", "للحداش", "والحداش", "فالطناش",
-     "وبالستة", "لحداش", "الاربعة", "الخمسه", "الوحده", "الإحداش", "user's", "Person\u2019s", "cliente",
-     "assistantes", "utilisatrices", "anybody", "l'utilisateur", "d'utilisateurs"],
+    ["user", "who", "people", "customer", "assistant", "someone", "utilisateur", "personne", "user's",
+     "person\u2019s", "cliente", "assistantes", "utilisatrices", "anybody", "l'utilisateur",
+     "d'utilisateurs"],
 )  # fmt: skip
-def test_a_person_span_of_a_word_for_people_or_an_hour_is_dropped(word: str) -> None:
-    """Also behind clitics, without hamza or with a heh for the taa marbuta; elided, possessive, feminine and
-    plural forms."""
+def test_a_word_for_people_in_lowercase_is_no_one(word: str) -> None:
     assert detect({word: ("person", 0.9)}, f"On parle de {word} demain.") == []
+
+
+@pytest.mark.parametrize(
+    ("hour", "after"),
+    [
+        ("الحداش", "إلا ربع"), ("الحداش", "الا ربع"), ("الخمسة", "و نص"), ("الخمسة", "ونص"),
+        ("الطناش", "و ربع"), ("السبعة", "و درجين"), ("الثمنية", "متاع الصباح"), ("الوحدة", "متاع العشية"),
+        ("الوحدة", "متاع العشيه"), ("العشرة", "متاع الليل"), ("الزوز", "متاع الظهر"), ("الستة", "بالضبط"),
+        ("بالخمسة", "متاع العشية"), ("للحداش", "إلا ربع"), ("لحداش", "و نص"), ("الاربعة", "و ربع"),
+        ("الخمسه", "و نص"), ("الإحداش", "إلا ربع"),
+    ],
+)  # fmt: skip
+def test_a_clock_hour_followed_by_a_time_word_is_no_one(hour: str, after: str) -> None:
+    assert detect({hour: ("person", 0.9)}, f"نتلاقاو مع {hour} {after}.") == []
 
 
 @pytest.mark.parametrize(
     ("text", "span", "label"),
     [
-        ("نسكن في حي الوحدة قدام الجامع.", "حي الوحدة", "location"),
+        # a capital, or an honorific before it: a surname
+        ("Appelle M. Personne demain.", "Personne", "person"),
+        ("Appelle M. Personne demain.", "M. Personne", "person"),
+        ("Ask Dr Who about it.", "Who", "person"),
+        ("Rappelle Mme client demain.", "client", "person"),
+        ("The User wrote back.", "User", "person"),
+        # an hour without a time word after it: maybe a club or a place
+        ("نلعب مع الوحدة كل سبت.", "الوحدة", "person"),
+        ("نلعب مع الوحدة كل سبت.", "الوحدة", "location"),
         ("نسكن في حي الوحدة قدام الجامع.", "حي الوحدة", "person"),
+        ("نسكن في حي الوحدة قدام الجامع.", "حي الوحدة", "location"),
         ("Appelle le Service Client demain.", "Service Client", "organization"),
-        ("نلعب في الوحدة كل سبت.", "الوحدة", "location"),
         ("Le rapport de la WHO est sorti.", "WHO", "organization"),
+        # a word for people next to a name: masked with it
+        ("The user Sami Trabelsi called.", "user Sami Trabelsi", "person"),
     ],
 )
-def test_places_and_longer_spans_keep_those_words(text: str, span: str, label: str) -> None:
-    """Reviews of #160: a place or a club may be named with them, so only a person span made of them alone is
-    dropped; nothing is cut out of a longer span, which stays masked whole (fail closed)."""
-    ((found, _, _),) = detect({span: (label, 0.9)}, text)
-    assert found == span
+def test_otherwise_it_stays_masked(text: str, span: str, label: str) -> None:
+    """Five reviews of #160: anything the two rules above don't cover stays masked whole (fail closed)."""
+    found = [f for f, _, _ in detect({span: (label, 0.9)}, text)]
+    assert found == [span.removeprefix("M. ")]
 
 
-@pytest.mark.parametrize(
-    ("text", "span", "found"),
-    [
-        ("The user nomrou Zakaria called.", "user nomrou Zakaria", ["Zakaria"]),
-        ("قال للحريف مع الحداش سامي", "الحداش سامي", ["الحداش سامي"]),
-        ("Appelle M. Personne demain.", "M. Personne", ["Personne"]),
-        ("Ask Dr Who about it.", "Dr Who", ["Who"]),
-    ],
-)
-def test_pieces_of_words_for_people_go_unless_a_title_names_them(
-    text: str, span: str, found: list[str]
-) -> None:
-    """Fourth review of #160: a piece left with only role words after a cut is dropped too; but behind an
-    honorific they are a surname (`M. Personne`), which must stay masked."""
-    assert [f for f, _, _ in detect({span: ("person", 0.9)}, text)] == found
+def test_a_word_for_people_cut_from_a_name_goes() -> None:
+    found = detect({"user nomrou Zakaria": ("person", 0.9)}, "The user nomrou Zakaria called.")
+    assert [f for f, _, _ in found] == ["Zakaria"]
 
 
-def test_a_name_after_a_role_word_is_masked_with_it() -> None:
-    found = detect({"user Sami Trabelsi": ("person", 0.9)}, "The user Sami Trabelsi called.")
-    assert found == [("user Sami Trabelsi", EntityType.PERSON, 0.9)]
+def test_every_listed_word_is_one_unlisted_token() -> None:
+    from nona.core.recognizers.gazetteer_data import CLOCK_HOURS, WORDS_FOR_PEOPLE
 
-
-def test_every_not_a_person_word_is_one_unlisted_token() -> None:
-    from nona.core.recognizers.gazetteer_data import NOT_A_PERSON
-
-    assert all(len(canonical_tokens(w)) == 1 for w in NOT_A_PERSON)
-    assert [w for w in NOT_A_PERSON if canonical_tokens(w) <= NAMES] == []
+    for word in (*WORDS_FOR_PEOPLE, *CLOCK_HOURS):
+        assert len(canonical_tokens(word)) == 1, word
+        assert not canonical_tokens(word) <= NAMES, word
 
 
 def test_a_place_keeps_its_honorific() -> None:

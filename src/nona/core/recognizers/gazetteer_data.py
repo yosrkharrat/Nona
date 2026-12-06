@@ -169,19 +169,29 @@ SPEECH_VERBS: tuple[str, ...] = (
     "قالي", "قال", "قالت", "كلمني", "عيطلي", "بعثلي",
 )  # fmt: skip
 
-# Words that are never a person's name but can be part of a place's or a club's (`حي الوحدة`, `Service
-# Client`): a PERSON span made only of them (and never-names) is dropped, but they never cut a span
-# (`ner.py`, #158). Matched on canonical tokens, so also without hamza or with a heh for the taa
-# marbuta (`الاربعه`), behind Arabic clitics (`بالخمسة`, `للحداش`) and with a possessive (`user's`).
-NOT_A_PERSON: tuple[str, ...] = (
-    # words for people: an application's system prompt is full of them
+# Words for people that aren't names: an application's system prompt is full of them (`the user`, `"who"`,
+# `the person's`, #158). In a PERSON span, a piece made only of them goes when it is written in lowercase and
+# no honorific comes right before it (`ner.py`): `M. Personne`, `Dr Who` and `Service Client` stay masked.
+WORDS_FOR_PEOPLE: tuple[str, ...] = (
     "user", "users", "who", "whom", "person", "persons", "people", "someone", "somebody", "anyone",
     "anybody", "customer", "customers", "client", "clients", "cliente", "clientes", "assistant",
     "assistants", "assistante", "assistantes", "utilisateur", "utilisateurs", "utilisatrice",
     "utilisatrices", "personne", "personnes", "qui",
-    # clock hours 1 to 12 as said in Tunis (`مع الحداش إلا ربع`), with their other spellings
+)  # fmt: skip
+
+# Clock hours 1 to 12 as said in Tunis, with their other spellings (#158). The model takes one for a person
+# (`مع الحداش إلا ربع`), but a club or a neighbourhood can be named with one (`مع الوحدة`, `حي الوحدة`): a
+# PERSON piece of one hour only goes when a time word follows it (`TIME_AFTER_HOUR`, `ner.py`). Also found
+# without hamza or with a heh for the taa marbuta, and behind Arabic clitics (`بالخمسة`, `للحداش`).
+CLOCK_HOURS: tuple[str, ...] = (
     "الوحدة", "الواحدة", "الزوز", "الثلاثة", "التلاتة", "الربعة", "الأربعة", "الخمسة", "الستة", "السبعة",
     "الثمنية", "الثمانية", "التسعة", "العشرة", "الحداش", "الإحداش", "الطناش",
+)  # fmt: skip
+
+# What follows a Darija clock hour, and only an hour (#158; checked by a native speaker).
+TIME_AFTER_HOUR: tuple[str, ...] = (
+    "إلا ربع", "و نص", "و ربع", "و درجين", "متاع الصباح", "متاع العشية", "متاع الليل", "متاع الظهر",
+    "بالضبط",
 )  # fmt: skip
 
 # Darija words that are never a name, in Latin letters and Arabic script (ADR-0008, condition 2). The NER
