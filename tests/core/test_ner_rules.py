@@ -157,6 +157,21 @@ def test_otherwise_it_stays_masked(text: str, span: str, label: str) -> None:
     assert found == [span.removeprefix("M. ")]
 
 
+@pytest.mark.parametrize(
+    ("text", "span", "kept"),
+    [
+        ("Appelle M.client demain.", "client", "client"),
+        ("Appelle Mme\nclient demain.", "client", "client"),
+        ("Appelle «Mme» client demain.", "client", "client"),
+        ("شفت السيد الوحدة و نص.", "السيد الوحدة", "الوحدة"),
+        ("شفت السيد الوحدة و نص.", "الوحدة", "الوحدة"),
+    ],
+)
+def test_behind_an_honorific_it_is_a_surname_however_written(text: str, span: str, kept: str) -> None:
+    """Sixth review of #160: a dot, a newline or quotes between the honorific and the word, and an hour."""
+    assert [f for f, _, _ in detect({span: ("person", 0.9)}, text)] == [kept]
+
+
 def test_a_word_for_people_cut_from_a_name_goes() -> None:
     found = detect({"user nomrou Zakaria": ("person", 0.9)}, "The user nomrou Zakaria called.")
     assert [f for f, _, _ in found] == ["Zakaria"]

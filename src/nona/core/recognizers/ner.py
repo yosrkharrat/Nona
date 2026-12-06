@@ -114,6 +114,7 @@ _TIME_AFTER_HOUR = re.compile(
     + r")(?!\w)"
 )
 _ALEF = "\u0627"  # `ل` + `الحداش` is written `للحداش`: the article's alef goes
+_TITLE_GAP = re.compile(r"[\s.\"'«»“”()\[\]]*")  # between an honorific and the name it titles
 _ELISIONS = frozenset({"l", "d", "qu", "j", "n", "s"})  # `l'utilisateur`, `d'utilisateurs`, `user's`
 _CITIES = frozenset(unaccent(normalize(c).text) for c in gazetteer_data.CITIES)
 _NAME_PARTICLES = PARTICLES | ABD_PREFIXES
@@ -398,14 +399,27 @@ def _clock_hour(word: str) -> bool:
     return False
 
 
+def _titled(text: str, start: int) -> bool:
+    """An honorific is the word right before `start`, with only spaces, line breaks, dots, quotes or brackets
+    between them (`M. Personne`, `M.client`, `«Mme» client`, `السيد الوحدة`)."""
+    before = text[max(0, start - 30) : start]
+    words = list(_SPAN_WORD.finditer(before))
+    return (
+        bool(words)
+        and _TITLE_GAP.fullmatch(before, words[-1].end()) is not None
+        and _honorific(words[-1].group())
+    )
+
+
 def _not_a_person(text: str, piece: Sequence[tuple[int, int]]) -> bool:
-    """A piece of a PERSON span that is no one (#158): words for people in lowercase, with no honorific right
-    before them (`the user`, not `M. personne`), or one Darija clock hour that a time word follows (`مع
-    الحداش إلا ربع`, not `مع الوحدة`). Anything else stays masked (fail closed)."""
+    """A piece of a PERSON span that is no one (#158), with no honorific right before it (`M. personne` is a
+    surname): words for people in lowercase (`the user`), or one Darija clock hour that a time word follows
+    (`مع الحداش إلا ربع`, not `مع الوحدة`). Anything else stays masked (fail closed)."""
     a, b = piece[0][0], piece[-1][1]
+    if _titled(text, a):
+        return False
     if all(_word_for_people(text[s:e]) for s, e in piece):
-        before = text[max(0, a - 30) : a].split()
-        return not (before and _honorific(before[-1]) and text[a - 1 : a] in " \t")
+        return True
     return (
         len(piece) == 1
         and _clock_hour(text[a:b])
