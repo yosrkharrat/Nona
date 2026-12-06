@@ -91,6 +91,108 @@ def test_names_are_not_never_names(word: str) -> None:
     assert not never_name(word)
 
 
+# ------------------------------------------------------------------------- words for people and hours (#158)
+
+
+def test_the_words_of_an_instruction_are_not_names() -> None:
+    """The model tags role words of a system prompt as people (`the user`, `"who"`, `the person's`)."""
+    text = 'Extract the appointment the user is arranging: {"who": <the person\'s name>}.'
+    assert detect({"user": ("person", 0.9), "who": ("person", 0.8), "person's": ("person", 0.7)}, text) == []
+
+
+def test_a_darija_clock_hour_is_not_a_name() -> None:
+    """«مع الحداش إلا ربع» (at a quarter to eleven) lost its hour to a PERSON placeholder."""
+    text = "قالتلي نشوف نضال الشتيوي نهار الإربعاء مع الحداش إلا ربع متاع الصباح."
+    found = detect({"نضال الشتيوي": ("person", 0.9), "مع الحداش": ("person", 0.7)}, text)
+    assert found == [("نضال الشتيوي", EntityType.PERSON, 0.9)]
+
+
+@pytest.mark.parametrize(
+    "word",
+    ["user", "who", "people", "customer", "assistant", "someone", "utilisateur", "personne", "user's",
+     "person\u2019s", "cliente", "assistantes", "utilisatrices", "anybody", "l'utilisateur",
+     "d'utilisateurs"],
+)  # fmt: skip
+def test_a_word_for_people_in_lowercase_is_no_one(word: str) -> None:
+    assert detect({word: ("person", 0.9)}, f"On parle de {word} demain.") == []
+
+
+@pytest.mark.parametrize(
+    ("hour", "after"),
+    [
+        ("الحداش", "إلا ربع"), ("الحداش", "الا ربع"), ("الخمسة", "و نص"), ("الخمسة", "ونص"),
+        ("الطناش", "و ربع"), ("السبعة", "و درجين"), ("الثمنية", "متاع الصباح"), ("الوحدة", "متاع العشية"),
+        ("الوحدة", "متاع العشيه"), ("العشرة", "متاع الليل"), ("الزوز", "متاع الظهر"), ("الستة", "بالضبط"),
+        ("بالخمسة", "متاع العشية"), ("للحداش", "إلا ربع"), ("لحداش", "و نص"), ("الاربعة", "و ربع"),
+        ("الخمسه", "و نص"), ("الإحداش", "إلا ربع"),
+    ],
+)  # fmt: skip
+def test_a_clock_hour_followed_by_a_time_word_is_no_one(hour: str, after: str) -> None:
+    assert detect({hour: ("person", 0.9)}, f"نتلاقاو مع {hour} {after}.") == []
+
+
+@pytest.mark.parametrize(
+    ("text", "span", "label"),
+    [
+        # a capital, or an honorific before it: a surname
+        ("Appelle M. Personne demain.", "Personne", "person"),
+        ("Appelle M. Personne demain.", "M. Personne", "person"),
+        ("Ask Dr Who about it.", "Who", "person"),
+        ("Rappelle Mme client demain.", "client", "person"),
+        ("The User wrote back.", "User", "person"),
+        # an hour without a time word after it: maybe a club or a place
+        ("نلعب مع الوحدة كل سبت.", "الوحدة", "person"),
+        ("نلعب مع الوحدة كل سبت.", "الوحدة", "location"),
+        ("نسكن في حي الوحدة قدام الجامع.", "حي الوحدة", "person"),
+        ("نسكن في حي الوحدة قدام الجامع.", "حي الوحدة", "location"),
+        ("Appelle le Service Client demain.", "Service Client", "organization"),
+        ("Le rapport de la WHO est sorti.", "WHO", "organization"),
+        # a word for people next to a name: masked with it
+        ("The user Sami Trabelsi called.", "user Sami Trabelsi", "person"),
+    ],
+)
+def test_otherwise_it_stays_masked(text: str, span: str, label: str) -> None:
+    """Five reviews of #160: anything the two rules above don't cover stays masked whole (fail closed)."""
+    found = [f for f, _, _ in detect({span: (label, 0.9)}, text)]
+    assert found == [span.removeprefix("M. ")]
+
+
+@pytest.mark.parametrize(
+    ("text", "span", "kept"),
+    [
+        ("Appelle M.client demain.", "client", "client"),
+        ("Appelle Mme\nclient demain.", "client", "client"),
+        ("Appelle «Mme» client demain.", "client", "client"),
+        ("شفت السيد الوحدة و نص.", "السيد الوحدة", "الوحدة"),
+        ("شفت السيد الوحدة و نص.", "الوحدة", "الوحدة"),
+    ],
+)
+def test_behind_an_honorific_it_is_a_surname_however_written(text: str, span: str, kept: str) -> None:
+    """Sixth review of #160: a dot, a newline or quotes between the honorific and the word, and an hour."""
+    assert [f for f, _, _ in detect({span: ("person", 0.9)}, text)] == [kept]
+
+
+@pytest.mark.parametrize(
+    ("text", "word"), [("Si personne ne répond, rappelle.", "personne"), ("Tell me who called.", "who")]
+)
+def test_si_and_me_are_everyday_words_before_a_word_for_people(text: str, word: str) -> None:
+    """Seventh review of #160: `si` (Si Mohamed) and `me` (Maître) are honorifics, but not in these."""
+    assert detect({word: ("person", 0.9)}, text) == []
+
+
+def test_a_word_for_people_cut_from_a_name_goes() -> None:
+    found = detect({"user nomrou Zakaria": ("person", 0.9)}, "The user nomrou Zakaria called.")
+    assert [f for f, _, _ in found] == ["Zakaria"]
+
+
+def test_every_listed_word_is_one_unlisted_token() -> None:
+    from nona.core.recognizers.gazetteer_data import CLOCK_HOURS, WORDS_FOR_PEOPLE
+
+    for word in (*WORDS_FOR_PEOPLE, *CLOCK_HOURS):
+        assert len(canonical_tokens(word)) == 1, word
+        assert not canonical_tokens(word) <= NAMES, word
+
+
 def test_a_place_keeps_its_honorific() -> None:
     assert never_name("Dr")
     assert not never_name("Dr", honorific=False)
