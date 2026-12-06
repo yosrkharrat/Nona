@@ -114,6 +114,8 @@ _TIME_AFTER_HOUR = re.compile(
     + r")(?!\w)"
 )
 _ALEF = "\u0627"  # `ل` + `الحداش` is written `للحداش`: the article's alef goes
+# Honorifics that are also everyday words: `si personne ne répond`, `tell me who` aren't titles (#158).
+_EVERYDAY_TITLES = frozenset({"si", "me"})
 _TITLE_GAP = re.compile(r"[\s.\"'«»“”()\[\]]*")  # between an honorific and the name it titles
 _ELISIONS = frozenset({"l", "d", "qu", "j", "n", "s"})  # `l'utilisateur`, `d'utilisateurs`, `user's`
 _CITIES = frozenset(unaccent(normalize(c).text) for c in gazetteer_data.CITIES)
@@ -404,11 +406,10 @@ def _titled(text: str, start: int) -> bool:
     between them (`M. Personne`, `M.client`, `«Mme» client`, `السيد الوحدة`)."""
     before = text[max(0, start - 30) : start]
     words = list(_SPAN_WORD.finditer(before))
-    return (
-        bool(words)
-        and _TITLE_GAP.fullmatch(before, words[-1].end()) is not None
-        and _honorific(words[-1].group())
-    )
+    if not words or _TITLE_GAP.fullmatch(before, words[-1].end()) is None:
+        return False
+    word = words[-1].group()
+    return _honorific(word) and normalize(word).text not in _EVERYDAY_TITLES
 
 
 def _not_a_person(text: str, piece: Sequence[tuple[int, int]]) -> bool:

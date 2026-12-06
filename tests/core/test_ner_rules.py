@@ -172,6 +172,14 @@ def test_behind_an_honorific_it_is_a_surname_however_written(text: str, span: st
     assert [f for f, _, _ in detect({span: ("person", 0.9)}, text)] == [kept]
 
 
+@pytest.mark.parametrize(
+    ("text", "word"), [("Si personne ne répond, rappelle.", "personne"), ("Tell me who called.", "who")]
+)
+def test_si_and_me_are_everyday_words_before_a_word_for_people(text: str, word: str) -> None:
+    """Seventh review of #160: `si` (Si Mohamed) and `me` (Maître) are honorifics, but not in these."""
+    assert detect({word: ("person", 0.9)}, text) == []
+
+
 def test_a_word_for_people_cut_from_a_name_goes() -> None:
     found = detect({"user nomrou Zakaria": ("person", 0.9)}, "The user nomrou Zakaria called.")
     assert [f for f, _, _ in found] == ["Zakaria"]
