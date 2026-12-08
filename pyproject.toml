@@ -86,6 +86,9 @@ bench = [
 # Dependency age rule (ADR-0008): only releases at least two weeks old at lock time. A fixed date keeps the lock
 # reproducible; move it forward on purpose when updating dependencies.
 exclude-newer = "2026-11-09T00:00:00Z"
+# filelock 4.3.0 (uploaded 2026-11-22T02:15Z, two weeks old on 2026-12-06) fixes 30 advisories against 4.2.9
+# (#154); 4.3.1 and later stay out.
+exclude-newer-package = { filelock = "2026-11-22T02:16:00Z" }
 
 # CPU-only torch on Linux (NFR-8): the default wheels pull in several GB of CUDA libraries.
 [tool.uv.sources]

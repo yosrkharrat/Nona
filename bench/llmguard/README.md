@@ -28,9 +28,11 @@ uv run nona bench --systems llmguard --split dev
 
 ## Update it
 
-Edit `requirements.in`, then regenerate with the same cutoff as `pyproject.toml`'s `exclude-newer`:
+Edit `requirements.in`, then regenerate with the same cutoffs as `pyproject.toml`'s `exclude-newer` and
+`exclude-newer-package`:
 
 ```bash
 uv pip compile bench/llmguard/requirements.in --universal --python-version 3.12 \
-  --exclude-newer 2026-11-09T00:00:00Z --generate-hashes --torch-backend cpu -o bench/llmguard/requirements.txt
+  --exclude-newer 2026-11-09T00:00:00Z --exclude-newer-package filelock=2026-11-22T02:16:00Z \
+  --generate-hashes --torch-backend cpu -o bench/llmguard/requirements.txt
 ```
