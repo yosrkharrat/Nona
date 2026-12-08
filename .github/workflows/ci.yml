@@ -103,6 +103,22 @@ jobs:
       - run: uv run python -c "import gliner, presidio_analyzer, spacy"
       - run: uv run pytest tests/baselines
 
+  load-smoke:
+    name: Load smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      # Downloads k6 (load/k6.sha256 checks the archive before extraction), then 20 requests straight to the mock
+      # and through `nona serve` without NER. Exits 1 on any failed request. Checks the script, not the numbers.
+      - run: uv run python -m nona.bench.load --smoke --out "$RUNNER_TEMP/load"
+
   audit:
     name: Dependency audit
     runs-on: ubuntu-latest

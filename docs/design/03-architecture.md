@@ -116,7 +116,7 @@ whole history on every request and keeps nothing between requests (ADR-0002).
   measured in #72 part 3 (ADR-0008), everything but the model takes 2.5–4 ms at p95 and the model ~200 ms at p50, 214–245 ms at p95 on a quiet machine, so NFR-6 was amended for the model path. Under a heavy CPU job it reaches 770–840 ms. ONNX Runtime fp32 is 1.5× faster but keeps a second copy of the weights (2.4–2.6 GB); its int8 quantization breaks detection.
 - Streaming: restoration holds back only what could still become a placeholder (at most the longest placeholder shape, ≤ 19 chars), and a finished one until the next character that isn't dropped by normalization or a combining mark or joiner, so the added time-to-first-token stays small.
 - Every stage emits an OpenTelemetry span and feeds `nona_stage_duration_seconds`, so this budget is checked against real traces ([ADR-0005](../adr/0005-observability.md)).
-- A k6 script (`load/`) drives the proxy against a mock upstream at 1, 8 and 32 concurrent clients and reports p50/p95 overhead and throughput (NFR-15).
+- A k6 script (`load/script.js`, run by `python -m nona.bench.load`) drives `nona serve`, without and with the model, against a mock upstream at 1, 8 and 32 concurrent clients and reports requests per second and p50/p95 latency and overhead (NFR-15). The traffic is real chat: each request carries its chat's history, and the new user message and the reply before it are new to the detection cache ([load/README.md](../../load/README.md)).
 
 ## 6. Repository layout
 
@@ -137,7 +137,7 @@ nona/
 │  ├─ metrics.py       # leak rate, over-masking, utility, latency
 │  └─ report.py        # → results/README table
 ├─ demo/               # split-screen page
-├─ load/               # k6 load-test scripts and mock upstream
+├─ load/               # the k6 script and its pinned checksum (driver and mock: nona.bench.load)
 ├─ deploy/
 │  ├─ compose/         # nona + Grafana LGTM observability demo, nona + Valkey
 │  └─ helm/nona/       # Helm chart (sidecar or gateway)
