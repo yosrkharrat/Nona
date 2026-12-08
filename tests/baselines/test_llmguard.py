@@ -69,3 +69,10 @@ def test_the_worker_says_what_it_runs(llmguard: System) -> None:
     assert versions["worker_python"].startswith("3.12.")  # its own environment, not Nona's `python`
     expected = {"transformers", "torch", "presidio-analyzer", "spacy", "en-core-web-sm", "zh-core-web-sm"}
     assert expected | {"phonenumbers"} <= set(versions)
+
+
+def test_llmguard_restores_its_own_placeholders(llmguard: System) -> None:
+    conv = _conv("Write to sami.trabelsi@example.org please.")
+    (payload,) = llmguard.payloads(conv)
+    restored = llmguard.restore(conv, f"I will write to {payload.split()[2]}.")  # pyright: ignore[reportAttributeAccessIssue]
+    assert restored == "I will write to sami.trabelsi@example.org."

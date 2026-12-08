@@ -5,7 +5,9 @@ Protocol, one JSON object per line, UTF-8:
 - on start, `{"ready": true, "versions": {...}}` (what it runs: its Python, the packages, the model revision,
   #152), or `{"error": "<type>: <message>"}` and exit 1;
 - then, for each `{"id": ..., "turns": [...]}` read, `{"payloads": [...]}` (one per turn, in order) or
-  `{"error": "<exception type>"}`, never a turn's text.
+  `{"error": "<exception type>"}`, never a turn's text. A request may carry `"reply"`, a model's answer: the
+  reply then has `"restored"` too, the answer through LLM Guard's `Deanonymize` with this conversation's vault
+  (#157).
 
 LLM Guard's `Anonymize` scanner with its default settings, one Vault emptied before each conversation:
 placeholders are numbered per conversation, and turn `i`'s payload depends on turns `0..i` only (ADR-0004).
@@ -57,14 +59,25 @@ class Scanner(Protocol):
     def scan(self, prompt: str) -> tuple[str, bool, float]: ...
 
 
-def serve(lines: Iterable[str], out: TextIO, scanner: Scanner, reset: Callable[[], Any]) -> None:
+def serve(
+    lines: Iterable[str],
+    out: TextIO,
+    scanner: Scanner,
+    reset: Callable[[], Any],
+    deanonymize: Callable[[str, str], str] | None = None,
+) -> None:
     for line in lines:
         if not line.strip():
             continue
         try:
-            turns = json.loads(line)["turns"]
+            request = json.loads(line)
             reset()
-            reply: dict[str, Any] = {"payloads": [scanner.scan(str(turn))[0] for turn in turns]}
+            payloads = [scanner.scan(str(turn))[0] for turn in request["turns"]]
+            reply: dict[str, Any] = {"payloads": payloads}
+            if "reply" in request:
+                if deanonymize is None:
+                    raise LookupError("no deanonymizer")
+                reply["restored"] = deanonymize(payloads[-1] if payloads else "", str(request["reply"]))
         except Exception as exc:  # reported by type only: a message could quote the text
             reply = {"error": type(exc).__name__}
         out.write(json.dumps(reply) + "\n")  # ASCII: a lone surrogate in a turn can't break the stream
@@ -129,6 +142,7 @@ def main(argv: list[str]) -> int:
                 f"spaCy model(s) {', '.join(missing)} not installed (bench/llmguard/requirements.txt)"
             )
         from llm_guard.input_scanners import Anonymize  # pyright: ignore[reportMissingImports]
+        from llm_guard.output_scanners import Deanonymize  # pyright: ignore[reportMissingImports]
         from llm_guard.util import configure_logger  # pyright: ignore[reportMissingImports]
         from llm_guard.vault import Vault  # pyright: ignore[reportMissingImports]
 
@@ -142,6 +156,7 @@ def main(argv: list[str]) -> int:
             **installed(_PACKAGES),
             "model": f"{model.path}@{model.revision}",
         }
+        restorer = Deanonymize(vault)  # default settings: exact matching
     except Exception as exc:  # at start no turn has been read: the message can be shown
         out.write(json.dumps({"error": f"{type(exc).__name__}: {exc}"}) + "\n")
         out.flush()
@@ -153,7 +168,10 @@ def main(argv: list[str]) -> int:
         for item in list(vault.get()):
             vault.remove(item)
 
-    serve(sys.stdin, out, scanner, reset)
+    def deanonymize(prompt: str, output: str) -> str:
+        return str(restorer.scan(prompt, output)[0])
+
+    serve(sys.stdin, out, scanner, reset, deanonymize)
     return 0
 
 

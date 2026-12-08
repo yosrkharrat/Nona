@@ -6,7 +6,9 @@ its own environment, set up from `bench/llmguard/requirements.txt` (hash-pinned)
 `$NONA_LLMGUARD_PYTHON`, or `.venv-llmguard` at the repository root.
 
 Each conversation is sent whole and answered with one payload per turn, causally (the worker empties its
-Vault first). Scored like `nona-lib`: off the wire, no restoration.
+Vault first). The leak bench scores it like `nona-lib`: its payloads, off the wire. The extraction task
+(#157) also restores a model's answer with LLM Guard's own `Deanonymize` and that conversation's vault
+(`restore`), as its users would get it.
 """
 
 from __future__ import annotations
@@ -103,14 +105,27 @@ class LlmGuardSystem:
         self._stop()
 
     def payloads(self, conversation: Conversation) -> Sequence[str]:
+        return self._ask(conversation)[0]
+
+    def restore(self, conversation: Conversation, answer: str) -> str:
+        """`answer` as an LLM Guard user sees it: its `Deanonymize` scanner, default settings, with the vault
+        `conversation` filled (#157)."""
+        restored = self._ask(conversation, answer)[1]
+        if restored is None:
+            raise BenchError(f"{conversation.id}: the LLM Guard worker answered with the wrong shape")
+        return restored
+
+    def _ask(self, conversation: Conversation, answer: str | None = None) -> tuple[list[str], str | None]:
+        """The payloads of `conversation`'s turns, and `answer` restored when one is given."""
         turns = [turn.text for turn in conversation.turns]
+        request: dict[str, object] = {"id": conversation.id, "turns": turns}
+        if answer is not None:
+            request["reply"] = answer
         stdin = self._process.stdin
         try:
             if stdin is None:
                 raise OSError("no pipe")
-            stdin.write(
-                json.dumps({"id": conversation.id, "turns": turns}) + "\n"
-            )  # ASCII: lone surrogates too
+            stdin.write(json.dumps(request) + "\n")  # ASCII: lone surrogates too
             stdin.flush()
         except (OSError, ValueError):  # ValueError: the pipe was closed (`close()`)
             pass  # a dead or closed worker: reading says so
@@ -128,7 +143,11 @@ class LlmGuardSystem:
             or not all(isinstance(p, str) for p in payloads)
         ):  # pyright: ignore[reportUnknownVariableType]
             raise BenchError(f"{conversation.id}: the LLM Guard worker answered with the wrong shape")
-        return [str(p) for p in payloads]  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+        restored = reply.get("restored")
+        return (
+            [str(p) for p in payloads],  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+            restored if isinstance(restored, str) else None,
+        )
 
     def _exit_code(self) -> int | None:
         """After end of output: the worker has closed its pipe but may not have been reaped yet."""

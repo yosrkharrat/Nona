@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from nona.bench.dataset import Conversation, Turn, load_jsonl
-from nona.bench.systems import SYSTEMS, BenchError, Builds
+from nona.bench.systems import SYSTEMS, BenchError, Builds, Restoring
 from nona.bench.systems import llmguard_worker as worker
 from nona.bench.systems.llmguard import SETUP_HINT, WORKER, LlmGuardSystem
 
@@ -42,7 +42,10 @@ for line in sys.stdin:
     elif mode == "short":
         print(json.dumps({"payloads": []}), flush=True)
     else:
-        print(json.dumps({"payloads": [f"{item['id']}:" + t.upper() for t in item["turns"]]}), flush=True)
+        reply = {"payloads": [f"{item['id']}:" + t.upper() for t in item["turns"]]}
+        if "reply" in item and mode != "no-restored":
+            reply["restored"] = item["reply"].replace("[X]", "Sami")
+        print(json.dumps(reply), flush=True)
 """
 
 
@@ -209,3 +212,37 @@ def test_the_worker_reads_package_versions_without_importing_them() -> None:
         "pytest": pytest.__version__,
         "no-such-package-152": "not installed",
     }
+
+
+# --------------------------------------------------------------------------- restore (#157)
+
+
+def test_llmguard_restores_an_answer_with_the_conversations_vault(tmp_path: Path) -> None:
+    system = _fake(tmp_path)
+    assert isinstance(system, Restoring)
+    assert system.restore(_conv("c-1", "hi"), "hi [X]") == "hi Sami"
+    assert list(system.payloads(_conv("c-2", "bye"))) == ["c-2:BYE"]  # the next request is plain again
+
+
+def test_a_restore_without_restored_text_is_the_wrong_shape(tmp_path: Path) -> None:
+    with pytest.raises(BenchError, match="c-1: the LLM Guard worker answered with the wrong shape"):
+        _fake(tmp_path, "no-restored").restore(_conv("c-1", "hi"), "hi [X]")
+
+
+def test_the_worker_restores_from_the_vault_of_that_conversation_only() -> None:
+    vault: list[tuple[str, str]] = []
+
+    def deanonymize(prompt: str, output: str) -> str:
+        for placeholder, value in vault:
+            output = output.replace(placeholder, value)
+        return output
+
+    lines = [
+        json.dumps({"id": "a", "turns": ["hi @x"]}),
+        json.dumps({"id": "b", "turns": ["@y here"], "reply": "ok [REDACTED_1], not [REDACTED_2]"}),
+    ]
+    out = io.StringIO()
+    worker.serve(io.StringIO("\n".join(lines) + "\n"), out, FakeScanner(vault), vault.clear, deanonymize)
+    replies = [json.loads(line) for line in out.getvalue().splitlines()]
+    assert replies[1] == {"payloads": ["[REDACTED_1] here"], "restored": "ok @y, not [REDACTED_2]"}
+    assert "restored" not in replies[0]
