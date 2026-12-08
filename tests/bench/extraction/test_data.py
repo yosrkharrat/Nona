@@ -157,7 +157,9 @@ def test_the_test_set_is_frozen_with_both_digests() -> None:
     assert not is_frozen(DEV)
 
 
-def test_a_copy_of_the_test_pair_elsewhere_is_frozen(tmp_path: Path) -> None:
+def test_a_copy_of_the_test_pair_elsewhere_is_frozen(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     """Review of #163: like `nona bench`'s test set, a byte-for-byte copy in another folder is refused."""
     from nona.bench.extraction.__main__ import main
     from nona.cli import is_frozen
@@ -180,14 +182,16 @@ def test_a_copy_of_the_test_pair_elsewhere_is_frozen(tmp_path: Path) -> None:
             ]
         )
     assert exited.value.code == 2
+    assert "the test split is frozen" in capsys.readouterr().err
 
 
-def test_scoring_the_test_set_needs_published() -> None:
+def test_scoring_the_test_set_needs_published(capsys: pytest.CaptureFixture[str]) -> None:
     from nona.bench.extraction.__main__ import main
 
     with pytest.raises(SystemExit) as exited:
         main(["score", "--split", "test", "--data", str(DATA)])
     assert exited.value.code == 2
+    assert "the test split is frozen" in capsys.readouterr().err
 
 
 def test_generate_writes_the_conversations_and_their_gold(tmp_path: Path) -> None:

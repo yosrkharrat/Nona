@@ -236,6 +236,7 @@ def frozen_mini(data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     elsewhere.mkdir()
     (elsewhere / "test.sha256").write_text(f"{digest}  bench/data/test.jsonl\n", encoding="utf-8")
     monkeypatch.setattr("nona.cli.FROZEN_HASH", elsewhere / "test.sha256")
+    monkeypatch.setattr("nona.cli.FROZEN_EXTRACTION_HASH", tmp_path / "missing.sha256")
     return data_dir
 
 
@@ -274,6 +275,7 @@ def test_bench_reports_an_unreadable_dataset(
 ) -> None:
     if not hash_file:  # as in an install from a wheel: the dataset is first read by the run itself
         monkeypatch.setattr("nona.cli.FROZEN_HASH", tmp_path / "missing.sha256")
+        monkeypatch.setattr("nona.cli.FROZEN_EXTRACTION_HASH", tmp_path / "missing.sha256")
     dataset = tmp_path / "x.jsonl"
     shutil.copy(FIXTURE, dataset)
     dataset.chmod(0)
