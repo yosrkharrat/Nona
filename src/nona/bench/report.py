@@ -9,6 +9,7 @@ for. It never refuses a number for being bad: a bad number is a result.
 It writes the headline table into `README.md`, between the `nona:results` markers, and the whole page to
 `results/README.md`; `--check` only compares (a test runs it against the committed evidence).
 """
+
 from __future__ import annotations
 
 import json
@@ -121,3 +122,393 @@ def load_run(folder: Path, split: str = "test") -> Run:
         raise ReportError(f"{extraction_path.name}: no result for {', '.join(missing)}")
 
     return Run(split, bench, extraction, load, str(first), load_path.name)
+
+
+# --------------------------------------------------------------------------- rendering
+
+LABELS = {
+    "identity": "No protection (raw)",
+    "nona-ner": "**Nona** (with NER, as shipped)",
+    "nona": "Nona without NER",
+    "presidio": "Presidio (English, as shipped)",
+    "presidio-fr": "Presidio (French, tuned)",
+    "llmguard": "LLM Guard (defaults)",
+}
+_EXTRACTION_NAME = {
+    "identity": "raw",
+    "nona-ner": "nona-ner",
+    "presidio-fr": "presidio-fr",
+    "llmguard": "llmguard",
+}
+_PROXIES = ("nona-ner", "nona")
+_HEADER = (
+    "System",
+    "Leak rate",
+    "Held-out names",
+    "Over-masking",
+    "Utility loss [95% CI]",
+    "Restoration failures",
+    "Overhead p50 / p95",
+)
+NOTES = {
+    "restore": "Only a proxy puts the values back in the answer, so only Nona has a restoration rate. "
+    "Presidio's default anonymizer can't be reversed; LLM Guard's `Deanonymize` is scored in the utility "
+    "column.",
+    "overhead": "Overhead is measured on the proxy with k6, 1 client, against a mock upstream (full load "
+    "table below). The baselines are libraries called in-process, not proxies.",
+    "utility": "Utility (extracting who, when and phone, scored exactly) was recorded for raw, Nona with "
+    "NER, Presidio French and LLM Guard only.",
+}
+
+
+def escape(text: str) -> str:
+    return text.replace("|", "\\|")
+
+
+def rate_cell(rate: Mapping[str, Any] | None) -> str:
+    if not rate:
+        return "n/a"
+    value = rate.get("rate")
+    shown = "n/a" if value is None else f"{100 * value:.1f}%"
+    return f"{shown} ({rate.get('hits')}/{rate.get('total')})"
+
+
+def loss_cell(loss: Mapping[str, Any] | None) -> str:
+    if not loss:
+        return "n/a"
+    return f"{100 * loss['loss']:.1f} [{100 * loss['low']:.1f}, {100 * loss['high']:.1f}]"
+
+
+def ms(value: float | None) -> str:
+    return "n/a" if value is None else f"{value:.1f}"
+
+
+def _table(header: tuple[str, ...], rows: list[tuple[str, ...]]) -> str:
+    lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
+    lines += ["| " + " | ".join(row) + " |" for row in rows]
+    return "\n".join(lines)
+
+
+def _extraction(run: Run) -> dict[str, dict[str, Any]]:
+    return {str(obj(s).get("system")): obj(s) for s in run.extraction.get("systems") or []}
+
+
+def _load_runs(run: Run) -> list[dict[str, Any]]:
+    return [obj(r) for r in run.load.get("runs") or []]
+
+
+def _overhead(run: Run, target: str) -> str:
+    for r in _load_runs(run):
+        if r.get("target") == target and r.get("clients") == 1:
+            if r.get("overhead_p50_ms") is None or r.get("overhead_p95_ms") is None:
+                return "n/a (no successful request)"
+            return f"{ms(r['overhead_p50_ms'])} / {ms(r['overhead_p95_ms'])} ms"
+    return "n/a (not run)"
+
+
+def _headline_rows(run: Run) -> tuple[list[tuple[str, ...]], dict[str, str]]:
+    notes = {
+        "restore": NOTES["restore"],
+        "overhead": NOTES["overhead"],
+        "utility": NOTES["utility"],
+    }
+    nona = obj(obj(run.bench["nona"].get("restoration")).get("coverage"))
+    notes["subset"] = (
+        f"Over the {nona.get('used')} of {nona.get('recorded')} recorded answers whose request Nona without "
+        "NER sends unchanged: the answers were recorded once, against Nona with NER."
+    )
+    extraction = _extraction(run)
+    rows: list[tuple[str, ...]] = []
+    for system in ROWS:
+        b = run.bench[system]
+        if system == "identity":
+            utility = "baseline"
+        elif system in _EXTRACTION_NAME:
+            utility = loss_cell(obj(extraction.get(_EXTRACTION_NAME[system], {}).get("loss")).get("all"))
+        else:
+            utility = "not measured[^utility]"
+        if system in _PROXIES:
+            restoration = rate_cell(obj(b.get("restoration")).get("failure_rate"))
+            if system == "nona":
+                restoration += "[^subset]"
+            overhead = _overhead(run, system)
+        else:
+            restoration = "n/a[^restore]"
+            overhead = "n/a[^overhead]"
+        rows.append(
+            (
+                LABELS[system],
+                rate_cell(b.get("leak_rate")),
+                rate_cell(b.get("held_out_person_leak_rate")),
+                rate_cell(obj(b.get("over_masking")).get("tokens")),
+                utility,
+                restoration,
+                overhead,
+            )
+        )
+    return rows, notes
+
+
+def _versions(run: Run) -> str:
+    parts: list[str] = []
+    for system in ROWS:
+        for key, value in sorted(obj(run.bench[system].get("versions")).items()):
+            shown = str(value) if key.startswith("ner_") else f"{key} {value}"
+            if shown not in parts:
+                parts.append(shown)
+    return ", ".join(escape(p) for p in parts)
+
+
+def _footer(run: Run) -> str:
+    dataset = obj(run.bench[ROWS[0]].get("dataset"))
+    meta = obj(run.load.get("meta"))
+    return (
+        f"<sub>Commit `{run.commit[:12]}`, `{run.split}` dataset sha256 `{str(dataset.get('sha256'))[:12]}`. "
+        f"Versions: {_versions(run)}. Load measured on {escape(str(meta.get('cpu')))}, "
+        f"{meta.get('ram_gb')} GB, with {escape(str(meta.get('k6')))} on the same machine.</sub>"
+    )
+
+
+def render_headline(run: Run) -> str:
+    """The README block: what was measured, the headline table, its notes and its footer."""
+    rows, notes = _headline_rows(run)
+    dataset = obj(run.bench[ROWS[0]].get("dataset"))
+    intro = (
+        f"Measured once on the frozen `{run.split}` split: {dataset.get('conversations')} synthetic "
+        f"conversations, {dataset.get('mentions')} labelled mentions. Leak rate counts direct identifiers "
+        "only (names, e-mails, phones, IBAN, RIB, cards, national IDs, IPs) found in what reaches the model; "
+        "lower is better in every column."
+    )
+    lines = [
+        intro,
+        "",
+        _table(_HEADER, [tuple(escape(c) if i == 0 else c for i, c in enumerate(r)) for r in rows]),
+    ]
+    lines += ["", "Full results, by language and entity type: [results/README.md](results/README.md).", ""]
+    lines += [f"[^{key}]: {text}" for key, text in notes.items()]
+    lines += ["", _footer(run)]
+    return "\n".join(lines) + "\n"
+
+
+def _by_language(run: Run) -> str:
+    out: list[str] = []
+    for system in ROWS:
+        table = obj(run.bench[system].get("leak_rate_by_language_and_type"))
+        types = sorted({t for row in table.values() for t in obj(row)})
+        rows = [
+            (
+                escape(lang),
+                *(rate_cell(obj(obj(row).get(t)) or None) if t in obj(row) else "—" for t in types),
+            )
+            for lang, row in sorted(table.items())
+        ]
+        out += [f"### {escape(LABELS[system])}", "", _table(("Language", *types), rows), ""]
+    return "\n".join(out)
+
+
+def render_page(run: Run) -> str:
+    """`results/README.md`: everything the run measured, failures next to wins (NFR-11)."""
+    rows, notes = _headline_rows(run)
+    sections: list[str] = [
+        "# Results",
+        "",
+        f"Generated by `python -m nona.bench.report` from the files in this folder: one run on the frozen "
+        f"`{run.split}` split, commit `{run.commit}`. Do not edit by hand.",
+        "",
+        "## Headline",
+        "",
+        _table(_HEADER, rows),
+        "",
+        *[f"[^{key}]: {text}" for key, text in notes.items()],
+        "",
+        "## Leak rate by language and entity type",
+        "",
+        _by_language(run),
+        "## Other leak rates",
+        "",
+        _table(
+            (
+                "System",
+                "Partial",
+                "Obfuscated",
+                "Deleted",
+                "Held-out names",
+                "Re-sent assistant turns",
+                "Locations and organizations",
+            ),
+            [
+                (
+                    escape(LABELS[s]),
+                    *(
+                        rate_cell(run.bench[s].get(k))
+                        for k in (
+                            "partial_leak_rate",
+                            "obfuscated_rate",
+                            "deleted_rate",
+                            "held_out_person_leak_rate",
+                            "assistant_turn_leak_rate",
+                            "location_organization_leak_rate",
+                        )
+                    ),
+                )
+                for s in ROWS
+            ],
+        ),
+        "",
+        "## Over-masking",
+        "",
+        _table(
+            ("System", "Tokens replaced", "Distractors masked"),
+            [
+                (
+                    escape(LABELS[s]),
+                    rate_cell(obj(run.bench[s].get("over_masking")).get("tokens")),
+                    rate_cell(obj(run.bench[s].get("over_masking")).get("distractors")),
+                )
+                for s in ROWS
+            ],
+        ),
+        "",
+        "## Linking",
+        "",
+    ]
+    for scope in ("all", "PERSON"):
+        keys = ("mentions_with_placeholder", "partly_leaking", "wrong_merge", "wrong_split", "ambiguity")
+        sections += [
+            f"### {'All types' if scope == 'all' else 'PERSON'}",
+            "",
+            _table(
+                ("System", "With a placeholder", "Partly leaking", "Wrong merge", "Wrong split", "Ambiguity"),
+                [
+                    (
+                        escape(LABELS[s]),
+                        *(rate_cell(obj(obj(run.bench[s].get("linking")).get(scope)).get(k)) for k in keys),
+                    )
+                    for s in ROWS
+                ],
+            ),
+            "",
+        ]
+    restoration_rows: list[tuple[str, ...]] = []
+    for s in _PROXIES:
+        r = obj(run.bench[s].get("restoration"))
+        coverage = obj(r.get("coverage"))
+        misses = obj(r.get("misses"))
+        mismatches = [str(m) for m in r.get("stream_mismatches") or []]
+        restoration_rows.append(
+            (
+                escape(LABELS[s]),
+                rate_cell(obj(r.get("failure_rate"))),
+                str(misses.get("restorable_spelling")),
+                str(misses.get("other_spelling")),
+                str(r.get("unknown_placeholders")),
+                escape(", ".join(mismatches)) or "0",
+                f"{coverage.get('used')} / {coverage.get('recorded')} / {coverage.get('conversations')}",
+                escape("; ".join(str(a) for a in r.get("answers_by") or [])),
+            )
+        )
+    sections += [
+        "## Restoration",
+        "",
+        _table(
+            (
+                "System",
+                "Failure rate",
+                "Restorable spelling",
+                "Other spelling",
+                "Unknown placeholders",
+                "Stream mismatches",
+                "Answers used / recorded / conversations",
+                "Answers by",
+            ),
+            restoration_rows,
+        ),
+        "",
+    ]
+    extraction = _extraction(run)
+    utility_rows: list[tuple[str, ...]] = []
+    for s in ROWS:
+        name = _EXTRACTION_NAME.get(s)
+        if name is None:
+            continue
+        e = extraction.get(name, {})
+        fields = obj(e.get("fields"))
+        loss = obj(e.get("loss"))
+        utility_rows.append(
+            (
+                escape(LABELS[s]),
+                *(rate_cell(obj(fields.get(f))) for f in ("who", "when", "phone", "all")),
+                "baseline" if s == "identity" else loss_cell(obj(loss.get("all")) or None),
+                str(e.get("unparseable")),
+            )
+        )
+    sections += [
+        "## Utility",
+        "",
+        f"Task 1, extraction: {run.extraction.get('conversations')} conversations; accuracy per field, and "
+        "the loss against raw in points with a 95% paired bootstrap interval.",
+        "",
+        _table(
+            ("System", "Who", "When", "Phone", "All three", "Loss (all) [95% CI]", "Unparseable"),
+            utility_rows,
+        ),
+        "",
+    ]
+    meta = obj(run.load.get("meta"))
+    load_rows = [
+        (
+            escape(str(r.get("target"))),
+            str(r.get("clients")),
+            f"{r.get('ok')} / {r.get('requests')}",
+            f"{r.get('rps')}",
+            ms(r.get("p50_ms")),
+            ms(r.get("p95_ms")),
+            ms(r.get("overhead_p50_ms")),
+            ms(r.get("overhead_p95_ms")),
+            ", ".join(f"{code}: {n}" for code, n in obj(r.get("errors")).items() if n) or "0",
+        )
+        for r in _load_runs(run)
+    ]
+    sections += [
+        "## Load",
+        "",
+        f"k6 against a mock upstream ([load/README.md](../load/README.md)): {meta.get('chats')} chats of "
+        f"{meta.get('user_messages_per_chat')} user messages (median {meta.get('median_chars_per_message')} "
+        "characters), every message new to the proxy, replies kept in the history. Latency in ms over "
+        "successful requests; overhead = the target's percentile minus `direct`'s at the same client count.",
+        "",
+        _table(
+            (
+                "Target",
+                "Clients",
+                "OK / sent",
+                "Requests/s",
+                "p50",
+                "p95",
+                "Overhead p50",
+                "Overhead p95",
+                "Errors",
+            ),
+            load_rows,
+        ),
+        "",
+    ]
+    provenance = [
+        f"- Commit `{run.commit}`; Nona {run.bench[ROWS[0]].get('nona_version')}, "
+        f"Python {run.bench[ROWS[0]].get('python')}.",
+        f"- `{run.split}` dataset sha256 `{obj(run.bench[ROWS[0]].get('dataset')).get('sha256')}`.",
+        f"- Versions: {_versions(run)}.",
+        "- Extraction data sha256: "
+        + ", ".join(
+            f"`{escape(k)}` `{str(v)[:12]}`" for k, v in sorted(obj(run.extraction.get("sha256")).items())
+        )
+        + ".",
+        "- Extraction answers by: "
+        + escape("; ".join(sorted({str(a) for e in extraction.values() for a in e.get("authors") or []})))
+        + ".",
+        f"- Load: `{escape(run.load_name)}`, {escape(str(meta.get('k6')))}, script sha256 "
+        f"`{str(meta.get('k6_script_sha256'))[:12]}`, on {escape(str(meta.get('cpu')))}, {meta.get('cores')} "
+        f"cores, {meta.get('ram_gb')} GB, {escape(str(meta.get('os')))}.",
+    ]
+    sections += ["## Provenance", "", *provenance, ""]
+    return "\n".join(sections)

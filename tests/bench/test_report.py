@@ -9,7 +9,16 @@ from typing import Any
 
 import pytest
 
-from nona.bench.report import ROWS, ReportError, load_run
+from nona.bench.report import (
+    ROWS,
+    ReportError,
+    escape,
+    load_run,
+    loss_cell,
+    rate_cell,
+    render_headline,
+    render_page,
+)
 
 COMMIT = "a" * 40
 DATASET = "d" * 64
@@ -309,3 +318,128 @@ def test_smoke_load_file_is_ignored(tmp_path: Path) -> None:
 
 def test_dev_rehearsal_loads(tmp_path: Path) -> None:
     assert load_run(write_run(tmp_path / "r", split="dev"), split="dev").split == "dev"
+
+
+# --------------------------------------------------------------------------- rendering
+
+
+def _table_rows(markdown: str) -> list[list[str]]:
+    """The first table's body rows, split into cells."""
+    lines = [line for line in markdown.splitlines() if line.startswith("|")]
+    return [[c.strip() for c in re.split(r"(?<!\\)\|", line)[1:-1]] for line in lines[2:]]
+
+
+def _headline(tmp_path: Path) -> str:
+    return render_headline(load_run(write_run(tmp_path / "r")))
+
+
+def test_headline_rows_in_order(tmp_path: Path) -> None:
+    rows = _table_rows(_headline(tmp_path))
+    names = [r[0] for r in rows]
+    assert names == [
+        "No protection (raw)",
+        "**Nona** (with NER, as shipped)",
+        "Nona without NER",
+        "Presidio (English, as shipped)",
+        "Presidio (French, tuned)",
+        "LLM Guard (defaults)",
+    ]
+    assert all(len(r) == 7 for r in rows)
+
+
+def test_rate_cell_shows_counts() -> None:
+    assert rate_cell({"rate": 0.0409, "hits": 21, "total": 514}) == "4.1% (21/514)"
+    assert rate_cell({"rate": None, "hits": 0, "total": 0}) == "n/a (0/0)"
+    assert rate_cell(None) == "n/a"
+
+
+def test_loss_cell() -> None:
+    assert loss_cell({"loss": 0.0667, "low": 0.0167, "high": 0.1333}) == "6.7 [1.7, 13.3]"
+    assert loss_cell(None) == "n/a"
+
+
+def test_utility_not_measured_for_nona_and_presidio(tmp_path: Path) -> None:
+    rows = {r[0]: r for r in _table_rows(_headline(tmp_path))}
+    assert rows["No protection (raw)"][4] == "baseline"
+    assert rows["Nona without NER"][4].startswith("not measured")
+    assert rows["Presidio (English, as shipped)"][4].startswith("not measured")
+    assert rows["Presidio (French, tuned)"][4].startswith("100.0 [")
+
+
+def test_overhead_from_one_client_run(tmp_path: Path) -> None:
+    rows = {r[0]: r for r in _table_rows(_headline(tmp_path))}
+    assert rows["**Nona** (with NER, as shipped)"][6] == "116.0 / 125.8 ms"
+    assert rows["Nona without NER"][6] == "3.3 / 13.1 ms"
+    assert rows["LLM Guard (defaults)"][6].startswith("n/a")
+
+
+def test_footnotes_explain_every_na(tmp_path: Path) -> None:
+    headline = _headline(tmp_path)
+    marks = set(re.findall(r"(?:n/a|not measured)(\[\^\w+\])", headline)) | set(
+        re.findall(r"%\s\(\d+/\d+\)(\[\^\w+\])", headline)
+    )
+    assert marks
+    for mark in marks:
+        assert f"\n{mark}:" in headline
+
+
+def test_nona_restoration_footnote_gives_the_subset(tmp_path: Path) -> None:
+    folder = write_run(tmp_path / "r")
+    _edit(folder, "test-nona.json", restoration=_restoration(used=153, recorded=277, conversations=277))
+    assert "153 of 277" in render_headline(load_run(folder))
+
+
+def test_footer_has_commit_dataset_models_machine(tmp_path: Path) -> None:
+    headline = _headline(tmp_path)
+    for needle in (
+        COMMIT[:12],
+        DATASET[:12],
+        "urchade/gliner_multi-v2.1@443d",
+        "presidio-analyzer 2.2.360",
+        "llm-guard 0.3.16",
+        "Apple M4",
+        "16",
+        "k6 v2.4.0",
+        "results/README.md",
+    ):
+        assert needle in headline, needle
+
+
+def test_bad_numbers_render(tmp_path: Path) -> None:
+    folder = write_run(tmp_path / "r")
+    bad = _restoration()
+    bad["stream_mismatches"] = ["t-1", "t-2", "t-3"]
+    _edit(folder, "test-nona-ner.json", restoration=bad, leak_rate=_rate(500, 500))
+    run = load_run(folder)
+    headline, page = render_headline(run), render_page(run)
+    assert "100.0% (500/500)" in headline
+    assert "580" in page  # the 504s at 32 clients
+    assert "t-3" in page
+
+
+def test_cells_escape_pipes_and_handle_missing(tmp_path: Path) -> None:
+    assert escape("a|b") == "a\\|b"
+    folder = write_run(tmp_path / "r")
+    _edit(folder, "test-presidio.json", versions={"presidio|analyzer": "2|2"}, held_out_person_leak_rate=None)
+    run = load_run(folder)
+    rows = _table_rows(render_headline(run))
+    assert all(len(r) == 7 for r in rows)
+    assert dict((r[0], r) for r in rows)["Presidio (English, as shipped)"][2] == "n/a"
+    render_page(run)
+
+
+def test_page_has_every_section(tmp_path: Path) -> None:
+    page = render_page(load_run(write_run(tmp_path / "r")))
+    for heading in (
+        "## Headline",
+        "## Leak rate by language and entity type",
+        "## Other leak rates",
+        "## Over-masking",
+        "## Linking",
+        "## Restoration",
+        "## Utility",
+        "## Load",
+        "## Provenance",
+    ):
+        assert heading in page, heading
+    assert "| fr |" in page or "fr" in page
