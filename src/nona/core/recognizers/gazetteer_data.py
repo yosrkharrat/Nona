@@ -190,8 +190,8 @@ CLOCK_HOURS: tuple[str, ...] = (
 
 # What follows a Darija clock hour, and only an hour (#158; checked by a native speaker).
 TIME_AFTER_HOUR: tuple[str, ...] = (
-    "إلا ربع", "و نص", "و ربع", "و درجين", "متاع الصباح", "متاع العشية", "متاع الليل", "متاع الظهر",
-    "بالضبط",
+    "إلا ربع", "غير ربع", "و نص", "و ربع", "و درجين", "و درج", "و عشرة", "و خمسة", "متاع الصباح",
+    "متاع العشية", "متاع الليل", "متاع الظهر", "بالضبط",
 )  # fmt: skip
 
 # Darija words that are never a name, in Latin letters and Arabic script (ADR-0008, condition 2). The NER
