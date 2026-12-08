@@ -28,6 +28,14 @@ Runtime dependencies, including the ones the NER model needs directly. Everythin
 | [`sentencepiece`](https://pypi.org/project/sentencepiece/) (via `gliner`) | The mDeBERTa tokenizer | Apache-2.0 |
 | [`protobuf`](https://pypi.org/project/protobuf/) (`ner` extra: `gliner` doesn't pull it in) | Reading the mDeBERTa tokenizer with transformers 5 | BSD-3-Clause |
 
+## Tools downloaded at run time
+
+Not a dependency and never distributed with Nona: the benchmark downloads it when it runs.
+
+| Tool | Used for | License | Pinned |
+|---|---|---|---|
+| [k6](https://github.com/grafana/k6) v2.4.0 | The load test, `python -m nona.bench.load` (NFR-15) | AGPL-3.0 | Release archives checked against [`load/k6.sha256`](load/k6.sha256) before extraction |
+
 ## Data
 
 The gazetteer lists (`src/nona/core/recognizers/gazetteer_data.py`) and the benchmark data (`bench/data`) are written for this project and are synthetic: no scraped or third-party data.
