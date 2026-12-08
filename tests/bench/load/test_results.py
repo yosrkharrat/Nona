@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import date
 from pathlib import Path
 
 from nona.bench.load.chats import Chats
-from nona.bench.load.k6 import Measured
+from nona.bench.load.k6 import PIN_FILE, SCRIPT, Measured
 from nona.bench.load.results import format_table, provenance, write
 from nona.bench.load.run import RunResult
 
@@ -63,3 +64,11 @@ def test_provenance_records_machine_and_chats() -> None:
     assert "same machine" in meta["note"]
     assert "ner_model" not in provenance("k6", False, chats, 7, ["direct", "nona"])
     assert provenance("k6", False, chats, 7, ["direct"])["k6_source"] == "--k6"
+
+
+def test_provenance_records_the_script_and_pin_digests() -> None:
+    """`commit` only goes `+dirty` for `src/` and `bench/`: the k6 script and its pin go in by digest."""
+    chats = Chats(chats=(("ab",),), used=(), left_out=(), dropped=(), redrawn=0)
+    meta = provenance("k6", True, chats, 1, ["direct"])
+    assert meta["k6_script_sha256"] == hashlib.sha256(SCRIPT.read_bytes()).hexdigest()
+    assert meta["k6_pin_sha256"] == hashlib.sha256(PIN_FILE.read_bytes()).hexdigest()

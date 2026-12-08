@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +64,7 @@ class _Fakes:
         self.stopped: list[str] = []
         self.received = 0
         self.extra_received = 0
+        self.requests = 20
         self.k6_error = k6_error
         monkeypatch.setattr(run, "start_mock", self.start_mock)
         monkeypatch.setattr(run, "start_proxy", self.start_proxy)
@@ -87,14 +89,14 @@ class _Fakes:
     ) -> Measured:
         if self.k6_error is not None:
             raise self.k6_error
-        measured = _measured()
+        measured = dataclasses.replace(_measured(), requests=self.requests)
         self.received += measured.ok + self.extra_received
         return measured
 
 
 @pytest.fixture
 def chats() -> list[list[str]]:
-    return [[f"c{c} m{k}" for k in range(10)] for c in range(8)]
+    return [[f"c{c} m{k}" for k in range(10)] for c in range(2)]  # 20 requests, as `_measured` counts
 
 
 @pytest.mark.parametrize("error", [LoadError("k6 failed"), KeyboardInterrupt()])
@@ -122,11 +124,23 @@ def test_measure_fresh_proxy_per_run(
 ) -> None:
     fakes = _Fakes(monkeypatch)
     rows = measure(
-        chats, ["w"], ["direct", "nona", "nona-ner"], [1, 8], Path("k6"), tmp_path, log=lambda s: None
+        chats, ["w"], ["direct", "nona", "nona-ner"], [1, 2], Path("k6"), tmp_path, log=lambda s: None
     )
     assert fakes.started == ["mock", "proxy-disabled", "proxy-disabled", "proxy-required", "proxy-required"]
     assert sorted(fakes.stopped) == sorted(fakes.started)
     assert [(r.target, r.clients) for r in rows] == [
-        ("direct", 1), ("direct", 8), ("nona", 1), ("nona", 8), ("nona-ner", 1), ("nona-ner", 8)
+        ("direct", 1), ("direct", 2), ("nona", 1), ("nona", 2), ("nona-ner", 1), ("nona-ner", 2)
     ]  # fmt: skip
     assert rows[2].overhead_p50_ms == 0.0
+
+
+def test_measure_rejects_a_run_that_ended_early(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, chats: list[list[str]]
+) -> None:
+    """k6 exits 0 when a VU's iteration dies on an exception or the run hits maxDuration: fewer requests than
+    the chats hold must not pass as a complete run."""
+    fakes = _Fakes(monkeypatch)
+    fakes.requests = 15
+    with pytest.raises(LoadError, match=r"15.*20"):
+        measure(chats, ["w"], ["direct"], [1], Path("k6"), tmp_path, log=lambda s: None)
+    assert fakes.stopped == ["mock"]

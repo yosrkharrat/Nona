@@ -9,6 +9,7 @@ Writes results/load-<date>.json (load-smoke-<date>.json) and prints a table.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import shutil
 import sys
 import tempfile
@@ -81,15 +82,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         version = k6_version(binary)
         print(f"{version}; {args.chats} chats x {len(run_chats[0])} user messages; work files in {workdir}")
         results = measure(run_chats, warmup, args.targets, args.clients, binary, workdir)
-        meta = provenance(version, args.k6 is None, built, args.seed, args.targets)
+        measured = dataclasses.replace(built, chats=run_chats)  # what was measured, not the warm-up
+        meta = provenance(version, args.k6 is None, measured, args.seed, args.targets)
         meta["smoke"] = args.smoke
         path = write(results, meta, args.out, date.today())
         print(format_table(results))
         print(f"wrote {path}")
-        keep = False
         if args.smoke and any(sum(r.measured.errors.values()) for r in results):
             print("error: the smoke run had failed requests", file=sys.stderr)
-            return 1
+            return 1  # the work files stay: their logs say why
+        keep = False
         return 0
     except LoadError as exc:
         print(f"error: {exc}", file=sys.stderr)

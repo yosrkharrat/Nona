@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from nona.bench.load.chats import USER_TURNS_PER_CHAT, Chats
+from nona.bench.load.k6 import PIN_FILE, SCRIPT
 from nona.bench.load.run import RunResult
 from nona.bench.runner import checkout_commit
 from nona.models import PINNED
@@ -59,6 +61,9 @@ def provenance(
         "commit": checkout_commit(),
         "k6": k6_version,
         "k6_source": "pinned" if k6_pinned else "--k6",
+        # `commit` is `+dirty` only for src/ and bench/: the k6 script and its pin are recorded by digest.
+        "k6_script_sha256": hashlib.sha256(SCRIPT.read_bytes()).hexdigest(),
+        "k6_pin_sha256": hashlib.sha256(PIN_FILE.read_bytes()).hexdigest(),
         "python": platform.python_version(),
         "os": platform.platform(),
         "cpu": _cpu(),

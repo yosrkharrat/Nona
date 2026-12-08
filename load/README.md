@@ -56,7 +56,8 @@ starts for each run, so each run begins with an empty detection cache. The mock 
 - **errors**: failed requests by status. With the model at 32 clients, many requests are expected to fail
   closed with `504 nona_detector_timeout`: 4 detections run at once and the 2 s deadline includes the wait for
   one. They are reported, not hidden, and the settings are not raised to avoid them.
-- The mock's count must equal the successful requests after each run, or the run stops.
+- After each run, k6 must have sent every request of the chats and the mock's count must equal the successful
+  requests, or the measurement stops: a k6 client that dies partway still exits 0.
 
 The messages are short (median ~65 characters). NFR-6's target is for one 300-token message; this test doesn't
 check it.

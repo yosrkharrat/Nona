@@ -90,6 +90,7 @@ def measure(
     for n in clients:
         data[n] = workdir / f"chats-{n}.json"
         data[n].write_text(json.dumps(deal(chats, n), ensure_ascii=False))
+    expected = sum(len(chat) for chat in chats)
     results: list[RunResult] = []
     mock, mock_base = start_mock(workdir)
     try:
@@ -103,7 +104,7 @@ def measure(
                         ner = "required" if target == "nona-ner" else "disabled"
                         proxy, base = start_proxy(workdir, f"{mock_base}/v1", ner)
                     warm_up(base, warmup)
-                    log(f"run {target} x {n} clients: {len(chats) * len(chats[0])} requests…")
+                    log(f"run {target} x {n} clients: {expected} requests…")
                     before = mock_received(mock_base)
                     measured = run_k6(
                         k6,
@@ -114,6 +115,8 @@ def measure(
                         workdir / f"k6-{target}-{n}.log",
                     )
                     received = mock_received(mock_base) - before
+                    if measured.requests != expected:  # k6 exits 0 when a VU dies or maxDuration hits
+                        raise LoadError(f"{target} x {n}: k6 sent {measured.requests} of {expected} requests")
                     if received != measured.ok:
                         raise LoadError(
                             f"{target} x {n}: the mock answered {received} requests, "
