@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from nona.bench.load import LoadError
-from nona.bench.load.k6 import Pin, ensure_k6, k6_version, platform_key, read_pin
+from nona.bench.load.k6 import SCRIPT, Pin, ensure_k6, k6_version, parse_summary, platform_key, read_pin
 
 FAKE_K6 = b'#!/bin/sh\necho "k6 v2.4.0 (fake)"\n'
 
@@ -125,3 +125,36 @@ def test_ensure_k6_redownloads_when_cached_binary_changed(tmp_path: Path) -> Non
     again = ensure_k6(pin, tmp_path / "cache", "macos-arm64", downloads)
     assert len(downloads.urls) == 2
     assert again.read_bytes() == FAKE_K6
+
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def test_parse_summary() -> None:
+    measured = parse_summary(FIXTURES / "summary.json")
+    assert measured.requests == 640
+    assert measured.ok == 600
+    assert measured.errors == {"503": 0, "504": 40, "other": 0, "transport": 0}
+    assert measured.duration_s == 20.0
+    assert measured.rps == 30.0
+    assert (measured.p50_ms, measured.p95_ms) == (12.5, 30.1)
+    assert (measured.server_p50_ms, measured.server_p95_ms) == (3, 9)
+
+
+def test_parse_summary_with_no_success() -> None:
+    measured = parse_summary(FIXTURES / "summary-no-success.json")
+    assert (measured.requests, measured.ok, measured.rps) == (640, 0, 0.0)
+    assert measured.errors["504"] == 640
+    assert measured.p50_ms is None
+    assert measured.p95_ms is None
+    assert measured.server_p50_ms is None
+
+
+def test_script_reads_its_env() -> None:
+    script = SCRIPT.read_text()
+    for name in ("DATA", "TARGET", "CLIENTS", "SUMMARY"):
+        assert f"__ENV.{name}" in script
+    assert "/v1/chat/completions" in script
+    for metric in ("ok_duration", "server_overhead_ms", "status_200", "status_503", "status_504"):
+        assert f'"{metric}"' in script
+    assert "X-Nona-Overhead-Ms" in script

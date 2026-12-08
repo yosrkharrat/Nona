@@ -8,6 +8,8 @@ AGPL-3.0: it is downloaded at run time and never distributed with Nona (THIRD_PA
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import platform as _platform
 import re
 import subprocess
@@ -16,6 +18,7 @@ import zipfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import httpx
 
@@ -23,6 +26,7 @@ from nona.bench.load import LoadError
 from nona.bench.runner import REPO_ROOT
 
 PIN_FILE = REPO_ROOT / "load" / "k6.sha256"
+SCRIPT = REPO_ROOT / "load" / "script.js"
 RELEASE_URL = "https://github.com/grafana/k6/releases/download/v{version}/{name}"
 _PIN_LINE = re.compile(
     r"(?P<sha>[0-9a-f]{64})  "
@@ -143,3 +147,85 @@ def k6_version(binary: Path) -> str:
         [str(binary), "version"], capture_output=True, text=True, timeout=30, check=True
     )
     return done.stdout.strip().splitlines()[0] if done.stdout.strip() else ""
+
+
+@dataclass(frozen=True)
+class Measured:
+    """One run as k6 saw it. Latency is over status-200 answers only; `None` when there were none."""
+
+    requests: int
+    ok: int
+    errors: Mapping[str, int]  # "503", "504", "other", "transport"
+    duration_s: float
+    rps: float
+    p50_ms: float | None
+    p95_ms: float | None
+    server_p50_ms: float | None
+    server_p95_ms: float | None
+
+
+def parse_summary(path: Path) -> Measured:
+    """k6's `handleSummary` data: the script's counters and trends, and the run's wall time. A metric k6
+    never saw a sample of is missing from the summary: a count of 0, a percentile of `None`."""
+    data: dict[str, Any] = json.loads(path.read_text())
+    metrics: dict[str, Any] = data.get("metrics", {})
+
+    def values(name: str) -> dict[str, Any]:
+        return metrics.get(name, {}).get("values", {})
+
+    def count(name: str) -> int:
+        return int(values(name).get("count", 0))
+
+    def stat(name: str, key: str) -> float | None:
+        if count(name) == 0:
+            return None
+        value = values(name).get(key)
+        return None if value is None else float(value)
+
+    ok = count("status_200")
+    errors = {
+        "503": count("status_503"),
+        "504": count("status_504"),
+        "other": count("status_other"),
+        "transport": count("transport_errors"),
+    }
+    duration_s = float(data.get("state", {}).get("testRunDurationMs", 0)) / 1000
+    return Measured(
+        requests=count("http_reqs") or ok + sum(errors.values()),
+        ok=ok,
+        errors=errors,
+        duration_s=duration_s,
+        rps=ok / duration_s if duration_s > 0 else 0.0,
+        p50_ms=stat("ok_duration", "med"),
+        p95_ms=stat("ok_duration", "p(95)"),
+        server_p50_ms=stat("server_overhead_ms", "med"),
+        server_p95_ms=stat("server_overhead_ms", "p(95)"),
+    )
+
+
+def run_k6(
+    binary: Path, data: Path, target: str, clients: int, summary: Path, log: Path, script: Path = SCRIPT
+) -> Measured:
+    """One k6 run of `script` against `target`; its output goes to `log`. `LoadError` with the log's tail if
+    k6 fails."""
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": os.environ.get("HOME", ""),
+        "K6_NO_USAGE_REPORT": "true",
+        "DATA": str(data),
+        "TARGET": target,
+        "CLIENTS": str(clients),
+        "SUMMARY": str(summary),
+    }
+    with log.open("wb") as sink:
+        done = subprocess.run(  # noqa: S603 - the pinned binary, or the one the user named
+            [str(binary), "run", "--quiet", "--no-usage-report", str(script)],
+            env=env,
+            stdout=sink,
+            stderr=subprocess.STDOUT,
+            check=False,
+        )
+    if done.returncode != 0 or not summary.is_file():
+        tail = "\n".join(log.read_text(errors="replace").splitlines()[-20:])
+        raise LoadError(f"k6 exited with code {done.returncode}:\n{tail}")
+    return parse_summary(summary)
