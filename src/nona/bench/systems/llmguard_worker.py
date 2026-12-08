@@ -2,7 +2,8 @@
 Nona's: it imports nothing from `nona`, and `nona bench` starts it as `python -I <this file>`.
 
 Protocol, one JSON object per line, UTF-8:
-- on start, `{"ready": true}`, or `{"error": "<type>: <message>"}` and exit 1;
+- on start, `{"ready": true, "versions": {...}}` (what it runs: its Python, the packages, the model revision,
+  #152), or `{"error": "<type>: <message>"}` and exit 1;
 - then, for each `{"id": ..., "turns": [...]}` read, `{"payloads": [...]}` (one per turn, in order) or
   `{"error": "<exception type>"}`, never a turn's text.
 
@@ -19,13 +20,28 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import sys
 from collections.abc import Callable, Iterable
+from importlib import metadata
 from typing import Any, Protocol, TextIO
 
 USAGE = "usage: python -I llmguard_worker.py [--fetch]"
 
 _SPACY = ("en_core_web_sm", "zh_core_web_sm")  # what Anonymize loads, from requirements.txt
+_PACKAGES = (
+    "llm-guard",
+    "transformers",
+    "torch",
+    "tokenizers",
+    "presidio-analyzer",
+    "presidio-anonymizer",
+    "spacy",
+    "en-core-web-sm",
+    "zh-core-web-sm",
+    "tldextract",
+    "phonenumbers",
+)
 _FETCHED = [
     "config.json",
     "model.safetensors",
@@ -53,6 +69,17 @@ def serve(lines: Iterable[str], out: TextIO, scanner: Scanner, reset: Callable[[
             reply = {"error": type(exc).__name__}
         out.write(json.dumps(reply) + "\n")  # ASCII: a lone surrogate in a turn can't break the stream
         out.flush()
+
+
+def installed(packages: Iterable[str]) -> dict[str, str]:
+    """The installed version of each distribution, read from its metadata (nothing is imported)."""
+    found: dict[str, str] = {}
+    for package in packages:
+        try:
+            found[package] = metadata.version(package)
+        except metadata.PackageNotFoundError:
+            found[package] = "not installed"
+    return found
 
 
 def _model() -> Any:
@@ -109,11 +136,17 @@ def main(argv: list[str]) -> int:
         _offline_suffixes()
         vault = Vault()
         scanner = Anonymize(vault)
+        model = _model()
+        versions = {
+            "worker_python": platform.python_version(),  # not Nona's: the results' `python` is that one
+            **installed(_PACKAGES),
+            "model": f"{model.path}@{model.revision}",
+        }
     except Exception as exc:  # at start no turn has been read: the message can be shown
         out.write(json.dumps({"error": f"{type(exc).__name__}: {exc}"}) + "\n")
         out.flush()
         return 1
-    out.write(json.dumps({"ready": True}) + "\n")
+    out.write(json.dumps({"ready": True, "versions": versions}) + "\n")
     out.flush()
 
     def reset() -> None:
