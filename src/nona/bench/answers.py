@@ -209,6 +209,9 @@ def _parser() -> argparse.ArgumentParser:
         p.add_argument("--split", default="dev")
         p.add_argument("--set", default=DEFAULT_SET, help="answer set (default: Claude's, the default set)")
         p.add_argument("--data", type=Path, default=Path("bench/data"))
+        p.add_argument(
+            "--published", action="store_true", help="required for the frozen split: S7's published run"
+        )
     return parser
 
 
@@ -230,10 +233,12 @@ def _run(args: argparse.Namespace) -> int:
     dataset = data / f"{args.split}.jsonl"
     if not dataset.is_file():
         raise AnswersError(f"no dataset file at {dataset}")
-    if is_frozen(dataset):  # nona-ner would run on it, and its payloads would be written out (spec 6.4)
+    if (
+        is_frozen(dataset) and not args.published
+    ):  # nona-ner would run on it and write its payloads (spec 6.4)
         raise AnswersError(
             f"the {args.split} split is frozen: its answers wait for S7's published run, "
-            "so none are exported or imported before"
+            "so none are exported or imported before (--published, for that run only)"
         )
     path = answers_path(data, args.split, args.set)
     new: list[dict[str, Any]] = []
