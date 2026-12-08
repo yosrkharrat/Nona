@@ -15,9 +15,11 @@ from nona.bench.report import (
     escape,
     load_run,
     loss_cell,
+    main,
     rate_cell,
     render_headline,
     render_page,
+    write_block,
 )
 
 COMMIT = "a" * 40
@@ -443,3 +445,82 @@ def test_page_has_every_section(tmp_path: Path) -> None:
     ):
         assert heading in page, heading
     assert "| fr |" in page or "fr" in page
+
+
+# --------------------------------------------------------------------------- the CLI and the README block
+
+START, END = "<!-- nona:results:start -->", "<!-- nona:results:end -->"
+README = (
+    f"# Nona\n\nIntro.\n\n## Results\n\nHand-written limits.\n\n{START}\nPlaceholder.\n{END}\n\nMore prose.\n"
+)
+
+
+def test_write_block_keeps_the_rest() -> None:
+    out = write_block(README, "| table |\n")
+    assert out == README.replace("Placeholder.\n", "| table |\n")
+    assert write_block(out, "| table |\n") == out
+
+
+@pytest.mark.parametrize("text", ["no markers", f"{START}\n{END}\n{START}\n{END}\n", f"{END}\nx\n{START}\n"])
+def test_write_block_refuses_missing_or_repeated_markers(text: str) -> None:
+    with pytest.raises(ReportError, match="marker"):
+        write_block(text, "x\n")
+
+
+def _paths(tmp_path: Path) -> tuple[Path, Path, Path]:
+    results = write_run(tmp_path / "published")
+    readme = tmp_path / "README.md"
+    readme.write_text(README, encoding="utf-8")
+    return results, readme, tmp_path / "results" / "README.md"
+
+
+def _argv(results: Path, readme: Path, page: Path, *extra: str) -> list[str]:
+    return ["--results", str(results), "--readme", str(readme), "--page", str(page), *extra]
+
+
+def test_main_writes_both_files(tmp_path: Path) -> None:
+    results, readme, page = _paths(tmp_path)
+    assert main(_argv(results, readme, page)) == 0
+    text = readme.read_text(encoding="utf-8")
+    assert "Hand-written limits." in text
+    assert "More prose." in text
+    assert "**Nona** (with NER, as shipped)" in text
+    assert page.read_text(encoding="utf-8").startswith("# Results")
+    assert main(_argv(results, readme, page, "--check")) == 0
+
+
+def test_check_detects_a_hand_edit(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    results, readme, page = _paths(tmp_path)
+    assert main(_argv(results, readme, page)) == 0
+    readme.write_text(
+        readme.read_text(encoding="utf-8").replace("4.2% (21/500)", "1.0% (5/500)"), encoding="utf-8"
+    )
+    assert main(_argv(results, readme, page, "--check")) == 1
+    assert str(readme) in capsys.readouterr().err
+    page.write_text("edited", encoding="utf-8")
+    assert main(_argv(results, readme, page, "--check")) == 1
+
+
+def test_check_writes_nothing(tmp_path: Path) -> None:
+    results, readme, page = _paths(tmp_path)
+    assert main(_argv(results, readme, page, "--check")) == 1
+    assert readme.read_text(encoding="utf-8") == README
+    assert not page.exists()
+
+
+def test_main_reports_errors_cleanly(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    results, readme, page = _paths(tmp_path)
+    (results / "test-llmguard.json").unlink()
+    assert main(_argv(results, readme, page)) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("error: test-llmguard.json")
+    assert "Traceback" not in err
+    assert readme.read_text(encoding="utf-8") == README
+
+
+def test_main_renders_a_dev_rehearsal(tmp_path: Path) -> None:
+    results = write_run(tmp_path / "rehearsal", split="dev")
+    readme = tmp_path / "README.md"
+    readme.write_text(README, encoding="utf-8")
+    assert main(_argv(results, readme, tmp_path / "page.md", "--split", "dev")) == 0
+    assert "frozen `dev` split" not in readme.read_text(encoding="utf-8")

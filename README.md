@@ -13,6 +13,27 @@ You get back:    "...Sami Trabelsi..."   (restored locally)
 
 Nona **reduces exposure**. It does not guarantee anonymity. Its leak rate will be measured and published.
 
+## Results
+
+<!-- nona:results:start -->
+Published after the single run on the frozen `test` split (S7): `python -m nona.bench.report` writes this table
+from the committed result files in `results/published/`.
+<!-- nona:results:end -->
+
+**What these numbers don't say.** Nona reduces what reaches the model; it doesn't make text anonymous: a
+leak rate under 100% still means some personal data gets through, and context (a job title, a rare event) can
+identify someone without any name ([threat model](docs/design/01-requirements.md)). Known ways it fails today:
+
+- Values glued to other text can still leak: a national ID glued to its cue word, two values joined by `-` or
+  `.` ([#107](https://github.com/yosrkharrat/Nona/issues/107)).
+- Names: a lowercase part next to a found name can leak
+  ([#83](https://github.com/yosrkharrat/Nona/issues/83)), and one model span holding two people gets one
+  placeholder ([#82](https://github.com/yosrkharrat/Nona/issues/82)).
+- Over-masking: some dates are masked as phone numbers
+  ([#105](https://github.com/yosrkharrat/Nona/issues/105)).
+- Capacity: with the NER model, throughput stays at about 9 requests per second on a laptop, and requests fail
+  closed (504) from 8 concurrent clients ([#166](https://github.com/yosrkharrat/Nona/issues/166)).
+
 ## Design docs
 1. [Requirements](docs/design/01-requirements.md): functional, non-functional, threat model
 2. [API & interfaces](docs/design/02-api.md): the OpenAI-compatible proxy, inspection API, library, CLI, config

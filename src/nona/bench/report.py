@@ -12,8 +12,10 @@ It writes the headline table into `README.md`, between the `nona:results` marker
 
 from __future__ import annotations
 
+import argparse
 import json
-from collections.abc import Mapping
+import sys
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -273,8 +275,13 @@ def render_headline(run: Run) -> str:
     """The README block: what was measured, the headline table, its notes and its footer."""
     rows, notes = _headline_rows(run)
     dataset = obj(run.bench[ROWS[0]].get("dataset"))
+    what = (
+        f"Measured once on the frozen `{run.split}` split"
+        if run.split == "test"
+        else (f"A rehearsal on the `{run.split}` split, not the published numbers")
+    )
     intro = (
-        f"Measured once on the frozen `{run.split}` split: {dataset.get('conversations')} synthetic "
+        f"{what}: {dataset.get('conversations')} synthetic "
         f"conversations, {dataset.get('mentions')} labelled mentions. Leak rate counts direct identifiers "
         "only (names, e-mails, phones, IBAN, RIB, cards, national IDs, IPs) found in what reaches the model; "
         "lower is better in every column."
@@ -512,3 +519,53 @@ def render_page(run: Run) -> str:
     ]
     sections += ["## Provenance", "", *provenance, ""]
     return "\n".join(sections)
+
+
+# --------------------------------------------------------------------------- the CLI
+
+START = "<!-- nona:results:start -->"
+END = "<!-- nona:results:end -->"
+
+
+def write_block(readme: str, block: str) -> str:
+    """`readme` with what lies between the markers replaced by `block`; everything else untouched."""
+    if readme.count(START) != 1 or readme.count(END) != 1:
+        raise ReportError(f"README needs each results marker exactly once: {START} and {END}")
+    head, rest = readme.split(START, 1)
+    if END in head or not rest.startswith("\n"):
+        raise ReportError(f"README results markers out of order: {START} must come first, on its own line")
+    tail = rest.split(END, 1)[1]
+    return f"{head}{START}\n{block}{END}{tail}"
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m nona.bench.report", description="The comparison table.")
+    parser.add_argument(
+        "--results", type=Path, default=Path("results/published"), help="the run's result files"
+    )
+    parser.add_argument("--split", default="test", help="test for the published run; dev for a rehearsal")
+    parser.add_argument("--readme", type=Path, default=Path("README.md"))
+    parser.add_argument("--page", type=Path, default=Path("results/README.md"))
+    parser.add_argument("--check", action="store_true", help="write nothing; exit 1 if a file differs")
+    args = parser.parse_args(argv)
+    try:
+        run = load_run(args.results, args.split)
+        readme_text = args.readme.read_text(encoding="utf-8")
+        wanted = {args.readme: write_block(readme_text, render_headline(run)), args.page: render_page(run)}
+    except (ReportError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if args.check:
+        stale = [p for p, text in wanted.items() if not p.is_file() or p.read_text(encoding="utf-8") != text]
+        for path in stale:
+            print(f"error: {path} differs from what report.py renders from {args.results}", file=sys.stderr)
+        return 1 if stale else 0
+    for path, text in wanted.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        print(f"wrote {path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
