@@ -19,6 +19,8 @@ import phonenumbers
 from nona.bench.extraction.data import Gold
 
 _DECODER = json.JSONDecoder()
+_FIELDS = frozenset({"who", "when", "phone"})
+_REGIONS = ("TN", "FR")  # the extraction set's phone numbers are Tunisian or French, in that order
 _WHEN = re.compile(r"(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::00)?")
 # Arabic-Indic (U+0660) and Extended Arabic-Indic, i.e. Persian/Urdu (U+06F0), digits to ASCII.
 _DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
@@ -37,7 +39,9 @@ class Fields:
 
 
 def parse_answer(text: str) -> dict[str, object] | None:
-    """The first JSON object in `text`, trying from each `{` in turn; `None` if there is none."""
+    """The first JSON object in `text` with a `who`, `when` or `phone` key, else the first JSON object (a `{}`
+    in prose before the answer is no answer), trying from each `{` in turn; `None` if there is none."""
+    first: dict[str, object] | None = None
     start = text.find("{")
     while start != -1:
         try:
@@ -46,9 +50,12 @@ def parse_answer(text: str) -> dict[str, object] | None:
             pass
         else:
             if isinstance(value, dict):
-                return value  # pyright: ignore[reportUnknownVariableType]
+                if _FIELDS & value.keys():  # pyright: ignore[reportUnknownMemberType]
+                    return value  # pyright: ignore[reportUnknownVariableType]
+                if first is None:
+                    first = value  # pyright: ignore[reportUnknownVariableType]
         start = text.find("{", start + 1)
-    return None
+    return first
 
 
 def _normal_name(text: str) -> str:
@@ -77,19 +84,33 @@ def same_when(answer: str, gold: str) -> bool:
     return match is not None and f"{match[1]}T{match[2]}" == gold
 
 
-def _e164(number: str) -> str | None:
+def _e164(number: str, region: str) -> str | None:
     try:
-        parsed = phonenumbers.parse(number, "TN")
+        parsed = phonenumbers.parse(number, region)
     except phonenumbers.NumberParseException:
         return None
     return phonenumbers.format_number(parsed, phonenumbers.PhoneNumberFormat.E164)
 
 
+def _region(gold: str) -> str:
+    """The region of the gold number: the country of its first valid reading, as Tunisian then as French
+    (`+33 6 12 34 56 78` and `06 12 34 56 78` are French, `98 123 456` Tunisian)."""
+    for region in _REGIONS:
+        try:
+            number = phonenumbers.parse(gold, region)
+        except phonenumbers.NumberParseException:
+            continue
+        if phonenumbers.is_valid_number(number):
+            return phonenumbers.region_code_for_number(number) or region
+    return _REGIONS[0]
+
+
 def same_phone(answer: str, gold: str) -> bool:
-    """`answer` is `gold`'s number: both read as Tunisian numbers and compared in E.164, or by their digits
-    when either doesn't read as a number."""
+    """`answer` is `gold`'s number: both read in the gold's region (`_region`) and compared in E.164, or by
+    their digits when either doesn't read as a number."""
     answer, gold = answer.translate(_DIGITS), gold.translate(_DIGITS)
-    a, g = _e164(answer), _e164(gold)
+    region = _region(gold)
+    a, g = _e164(answer, region), _e164(gold, region)
     if a is not None and g is not None:
         return a == g
     digits = "".join(ch for ch in answer if ch.isascii() and ch.isdigit())
@@ -121,8 +142,11 @@ def bootstrap_loss(
         raise ValueError(f"the bootstrap is paired: {len(raw)} raw outcomes for {len(other)}")
     if not raw:
         raise ValueError("the bootstrap needs outcomes: both samples are empty")
+    if resamples < 1:
+        raise ValueError(f"the bootstrap needs resamples, not {resamples}")
     n = len(raw)
     diffs = [int(r) - int(o) for r, o in zip(raw, other, strict=True)]
     rng = random.Random(seed)  # noqa: S311 - a reproducible resample, not a secret
     losses = sorted(sum(diffs[i] for i in rng.choices(range(n), k=n)) / n for _ in range(resamples))
-    return sum(diffs) / n, losses[int(0.025 * resamples)], losses[int(0.975 * resamples) - 1]
+    cut = int(0.025 * resamples)  # as many resamples left out below as above
+    return sum(diffs) / n, losses[cut], losses[resamples - 1 - cut]

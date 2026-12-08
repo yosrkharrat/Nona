@@ -19,6 +19,9 @@ from nona.bench.restoration import fingerprint
 from nona.bench.systems import System
 
 SYSTEMS_SCORED = ("identity", "nona-ner", "presidio-fr", "llmguard")
+# What the extraction CLI takes: the scored systems, and `nona` (no NER) for dev. The library systems
+# (`nona-lib`, `nona-ner-lib`) show their placeholders, and `presidio` only repeats `presidio-fr` (spec 4.2).
+EXTRACTION_SYSTEMS = (*SYSTEMS_SCORED, "nona")
 RAW = "identity"
 DISPLAY = {RAW: "raw"}  # the identity system sends the conversation as is: the baseline every loss is from
 

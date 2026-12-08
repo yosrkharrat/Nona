@@ -24,7 +24,15 @@ from typing import TYPE_CHECKING, Any
 from nona.bench.answers import AnswersError, data_dir, load_answers, read_new, write_answers
 from nona.bench.dataset import Conversation, DatasetError, dumps_jsonl, load_jsonl
 from nona.bench.extraction.data import Gold, dumps_gold, generate_extraction, load_gold
-from nona.bench.extraction.recorded import DISPLAY, RAW, SYSTEMS_SCORED, answers_file, merge, to_do
+from nona.bench.extraction.recorded import (
+    DISPLAY,
+    EXTRACTION_SYSTEMS,
+    RAW,
+    SYSTEMS_SCORED,
+    answers_file,
+    merge,
+    to_do,
+)
 from nona.bench.extraction.requests import request_messages, shown
 from nona.bench.extraction.score import Fields, bootstrap_loss, score_answer
 from nona.bench.extraction.templates import EXTRACTION_DEV, EXTRACTION_TEST
@@ -131,14 +139,14 @@ def _generate(args: argparse.Namespace) -> int:
     return 0
 
 
-def _names(parser: argparse.ArgumentParser, value: str) -> list[str]:
-    from nona.bench.systems import SYSTEMS
-
-    names = [n.strip() for n in value.split(",") if n.strip()]
-    unknown = [n for n in names if n not in SYSTEMS]
+def _names(parser: argparse.ArgumentParser, value: str, *, one: bool = False) -> list[str]:
+    names = list(dict.fromkeys(n.strip() for n in value.split(",") if n.strip()))
+    unknown = [n for n in names if n not in EXTRACTION_SYSTEMS]
     if not names or unknown:
-        parser.error(f"unknown system(s) {unknown or names}; choose from: {', '.join(sorted(SYSTEMS))}")
-    return list(dict.fromkeys(names))
+        parser.error(f"unknown system(s) {unknown or names}; choose from: {', '.join(EXTRACTION_SYSTEMS)}")
+    if one and len(names) > 1:
+        parser.error(f"import takes one system at a time, not {', '.join(names)}")
+    return names
 
 
 def _split_files(parser: argparse.ArgumentParser, args: argparse.Namespace) -> tuple[Path, Path]:
@@ -231,6 +239,7 @@ def _scored(
         "system": DISPLAY.get(name, name),
         "versions": dict(sorted(versions.items())),
         "authors": sorted({answers[c.id].author for c in conversations}),
+        "answers_sha256": hashlib.sha256(answers_file(data, split, name).read_bytes()).hexdigest(),
         "fields": _tally(fields),
         "unparseable": sum(1 for f in fields if not f.parsed),
     }
@@ -314,7 +323,9 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     from nona.bench.systems import BenchError
     from nona.models import ModelError
 
-    names = _names(parser, args.system if args.command == "import" else args.systems)
+    names = (
+        _names(parser, args.system, one=True) if args.command == "import" else _names(parser, args.systems)
+    )
     files = _split_files(parser, args)
     try:
         if args.command == "score":

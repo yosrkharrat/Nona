@@ -56,6 +56,8 @@ def test_the_first_object_that_parses_is_the_answer() -> None:
     text = 'Format {who, when}. Answer: {"who": "Bilel"} then {"who": "Sami"}'
     assert parse_answer(text) == {"who": "Bilel"}
     assert parse_answer("[1, 2]") is None
+    assert parse_answer('Format: {} then {"who": "Bilel"}') == {"who": "Bilel"}  # the first with a field
+    assert parse_answer("only {} here") == {}
     assert parse_answer("{not json") is None
 
 
@@ -108,6 +110,23 @@ def test_same_phone(answer: str, same: bool) -> None:
     assert same_phone(answer, "98 123 456") is same
 
 
+@pytest.mark.parametrize(
+    ("answer", "gold"),
+    [
+        ("06 12 34 56 78", "+33 6 12 34 56 78"),
+        ("+33 6 12 34 56 78", "06 12 34 56 78"),
+        ("0612345678", "06.12.34.56.78"),
+    ],
+)
+def test_a_french_number_in_another_format_is_the_same(answer: str, gold: str) -> None:
+    """Review of #162: French numbers were read as Tunisian only."""
+    assert same_phone(answer, gold)
+
+
+def test_a_french_number_is_not_another_one() -> None:
+    assert not same_phone("06 12 34 56 79", "+33 6 12 34 56 78")
+
+
 def test_a_phone_that_does_not_parse_is_compared_by_digits() -> None:
     assert same_phone("call 12", "12")
     assert not same_phone("call 12", "13")
@@ -129,6 +148,11 @@ def test_bootstrap_interval_is_the_spread_of_the_resampled_loss() -> None:
     loss, low, high = bootstrap_loss(raw, other, resamples=2000)
     assert loss == 0.5
     assert 0.3 < low < 0.5 < high < 0.7
+
+
+def test_bootstrap_needs_resamples() -> None:
+    with pytest.raises(ValueError, match="resamples"):
+        bootstrap_loss([True], [True], resamples=0)
 
 
 def test_bootstrap_refuses_unpaired_or_empty_samples() -> None:

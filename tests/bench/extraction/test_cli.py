@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -78,7 +79,18 @@ def test_export_import_score_round_trip(tmp_path: Path, capsys: pytest.CaptureFi
     assert "raw" in capsys.readouterr().out
 
 
-def test_an_answer_edited_after_import_stops_the_score(
+def test_the_results_record_each_answers_file(tmp_path: Path) -> None:
+    data, results = _recorded(tmp_path)
+    assert (
+        main(["score", "--split", "dev", "--systems", "identity", "--data", str(data), "--out", str(results)])
+        == 0
+    )
+    (raw,) = json.loads((results / "extraction-dev.json").read_text(encoding="utf-8"))["systems"]
+    answers = data / "answers" / "dev" / "identity.jsonl"
+    assert raw["answers_sha256"] == hashlib.sha256(answers.read_bytes()).hexdigest()
+
+
+def test_a_request_changed_after_import_stops_the_score(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     data, results = _recorded(tmp_path)
@@ -125,11 +137,19 @@ def test_a_frozen_split_needs_published(tmp_path: Path) -> None:
         assert exited.value.code == 2
 
 
-def test_an_unknown_system_is_refused(tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", ["nope", "nona-lib", "nona-ner-lib", "presidio"])
+def test_a_system_extraction_does_not_score_is_refused(tmp_path: Path, name: str) -> None:
+    """Review of #162: a library system shows its placeholders; nothing would restore them."""
+    args = ["export", "--split", "dev", "--systems", name, "--data", str(tmp_path), "--out", str(tmp_path)]
     with pytest.raises(SystemExit) as exited:
-        main(
-            ["export", "--split", "dev", "--systems", "nope", "--data", str(tmp_path), "--out", str(tmp_path)]
-        )
+        main(args)
+    assert exited.value.code == 2
+
+
+def test_import_takes_one_system(tmp_path: Path) -> None:
+    args = ["import", "--split", "dev", "--system", "identity,nona", "--author", "a", "--data", str(tmp_path)]
+    with pytest.raises(SystemExit) as exited:
+        main([*args, "x"])
     assert exited.value.code == 2
 
 
