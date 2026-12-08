@@ -20,6 +20,7 @@ from nona.bench.extraction.data import Gold
 
 _DECODER = json.JSONDecoder()
 _FIELDS = frozenset({"who", "when", "phone"})
+_TRUNK = re.compile(r"\(\s*0\s*\)")  # `+216 (0)55 882 022`: a trunk zero in brackets, no digit of the number
 _REGIONS = ("TN", "FR")  # the extraction set's phone numbers are Tunisian or French, in that order
 _WHEN = re.compile(r"(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::00)?")
 # Arabic-Indic (U+0660) and Extended Arabic-Indic, i.e. Persian/Urdu (U+06F0), digits to ASCII.
@@ -107,8 +108,8 @@ def _region(gold: str) -> str:
 
 def same_phone(answer: str, gold: str) -> bool:
     """`answer` is `gold`'s number: both read in the gold's region (`_region`) and compared in E.164, or by
-    their digits when either doesn't read as a number."""
-    answer, gold = answer.translate(_DIGITS), gold.translate(_DIGITS)
+    their digits when either doesn't read as a number. A trunk zero in brackets (`(0)`) is dropped first."""
+    answer, gold = (_TRUNK.sub("", t.translate(_DIGITS)) for t in (answer, gold))
     region = _region(gold)
     a, g = _e164(answer, region), _e164(gold, region)
     if a is not None and g is not None:

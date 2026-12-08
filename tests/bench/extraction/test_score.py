@@ -123,6 +123,20 @@ def test_a_french_number_in_another_format_is_the_same(answer: str, gold: str) -
     assert same_phone(answer, gold)
 
 
+@pytest.mark.parametrize(
+    ("answer", "gold"),
+    [
+        ("+216 55 882 022", "+216 (0)55 882 022"),
+        ("55882022", "+216 (0)55 882 022"),
+        ("92409032", "+\u0662\u0661\u0666 (\u0660)\u0669\u0662 \u0664\u0660\u0669 \u0660\u0663\u0662"),
+        ("+216 (0)55 882 022", "55 882 022"),
+    ],
+)
+def test_a_trunk_zero_in_brackets_is_no_digit(answer: str, gold: str) -> None:
+    """Second review of #162: `+216 (0)55 …` is in the dev set; the `(0)` is no digit of the number."""
+    assert same_phone(answer, gold)
+
+
 def test_a_french_number_is_not_another_one() -> None:
     assert not same_phone("06 12 34 56 79", "+33 6 12 34 56 78")
 

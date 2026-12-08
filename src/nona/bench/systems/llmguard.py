@@ -6,7 +6,9 @@ its own environment, set up from `bench/llmguard/requirements.txt` (hash-pinned)
 `$NONA_LLMGUARD_PYTHON`, or `.venv-llmguard` at the repository root.
 
 Each conversation is sent whole and answered with one payload per turn, causally (the worker empties its
-Vault first). Scored like `nona-lib`: off the wire, no restoration.
+Vault first). The leak bench scores it like `nona-lib`: its payloads, off the wire. The extraction task
+(#157) also restores a model's answer with LLM Guard's own `Deanonymize` and that conversation's vault
+(`restore`), as its users would get it.
 """
 
 from __future__ import annotations
