@@ -129,7 +129,9 @@ matches is stale and is not used.
 spelling restore misses: rarer spellings (`PERSON-1`, a placeholder glued to a word) are covered by the unit
 and property tests only.
 
-**`test`.** No answers yet; they wait for S7.
+**`test`.** Recorded once, on 2026-12-08, right before the published run (#167): `answers/test.jsonl`, 353
+answers to `nona-ner`'s requests, written by four Claude Code subagents on `claude-opus-5-5`, one per quarter of
+the file, with the same [`PROMPT.md`](answers/PROMPT.md). Nothing was scored while they were recorded.
 
 ## Extraction set
 
@@ -159,7 +161,8 @@ against gold, raw against each system (#155, #157, #159).
   owner's subscription: **one agent per system file**, so no agent sees two systems' versions of a
   conversation. Each gets [`extraction/PROMPT.md`](extraction/PROMPT.md), the same for every system, which
   says nothing about how systems change text. `dev`: 2026-12-05, four subagents on `claude-opus-5-5`, 60
-  answers each; `nona-ner`'s were recorded again on 2026-12-08, after #158 changed its requests. `test` answers are recorded once, right before the published run.
+  answers each; `nona-ner`'s were recorded again on 2026-12-08, after #158 changed its requests. `test`: 2026-12-08, right before the published run (#167), four subagents on `claude-opus-5-5`, one
+  per system, 90 answers each; nothing was scored while they were recorded.
 - **The raw gate.** Raw must get all three fields on every `dev` conversation, so a miss through a system is
   the system's, not the task's. On `dev`: 60/60.
 - **Limits.** Short, templated conversations with one appointment and one phone each, and at most one other
