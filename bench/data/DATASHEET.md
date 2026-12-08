@@ -139,8 +139,9 @@ against gold, raw against each system (#155, #157, #159).
 
 - **How it is made.** `python -m nona.bench.extraction generate` fills hand-written templates
   (`src/nona/bench/extraction/templates.py`) with the main set's name and phone pools: each conversation names
-  one person in full, gives exactly one phone number (that person's), and one appointment time, and ends on a
-  user turn. The gold (`<split>.gold.jsonl`, same order) holds the names the person goes by in the
+  the person of the appointment in full, gives exactly one phone number (that person's), and one appointment
+  time, and ends on a user turn. Some also name a second person, who isn't the answer (15 on `dev`, 20 on
+  `test`, where 10 name both in full). The gold (`<split>.gold.jsonl`, same order) holds the names the person goes by in the
   conversation (full name, first name), the time as `YYYY-MM-DDTHH:MM`, and the phone as written.
 - **Times.** Written the way people say them, relative to a fixed *today*, Monday 7 December 2026, which the
   task instruction states: day words up to six days ahead (*demain*, *jeudi*, *بعد غدوة*), absolute dates one
@@ -161,8 +162,8 @@ against gold, raw against each system (#155, #157, #159).
   answers each; `nona-ner`'s were recorded again on 2026-12-08, after #158 changed its requests. `test` answers are recorded once, right before the published run.
 - **The raw gate.** Raw must get all three fields on every `dev` conversation, so a miss through a system is
   the system's, not the task's. On `dev`: 60/60.
-- **Limits.** Short, templated conversations with one person and one phone each: a floor for what masking
-  costs, not a ceiling. Exact scoring forgives spelling only (case, accents, spacing, phone format), never a
+- **Limits.** Short, templated conversations with one appointment and one phone each, and at most one other
+  person: a floor for what masking costs, not a ceiling. Exact scoring forgives spelling only (case, accents, spacing, phone format), never a
   different person or minute.
 
 ## Uses

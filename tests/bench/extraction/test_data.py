@@ -157,6 +157,31 @@ def test_the_test_set_is_frozen_with_both_digests() -> None:
     assert not is_frozen(DEV)
 
 
+def test_a_copy_of_the_test_pair_elsewhere_is_frozen(tmp_path: Path) -> None:
+    """Review of #163: like `nona bench`'s test set, a byte-for-byte copy in another folder is refused."""
+    from nona.bench.extraction.__main__ import main
+    from nona.cli import is_frozen
+
+    for f in (TEST, TEST_GOLD):
+        (tmp_path / f.name).write_bytes(f.read_bytes())
+        assert is_frozen(tmp_path / f.name)
+    with pytest.raises(SystemExit) as exited:
+        main(
+            [
+                "export",
+                "--split",
+                "test",
+                "--systems",
+                "identity",
+                "--data",
+                str(tmp_path),
+                "--out",
+                str(tmp_path),
+            ]
+        )
+    assert exited.value.code == 2
+
+
 def test_scoring_the_test_set_needs_published() -> None:
     from nona.bench.extraction.__main__ import main
 

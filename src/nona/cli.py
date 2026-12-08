@@ -29,6 +29,8 @@ FROZEN_MESSAGE = (
     "--published only for the run that gives the published numbers"
 )
 FROZEN_HASH = Path(__file__).resolve().parents[2] / "bench" / "data" / f"{FROZEN_SPLIT}.sha256"
+# The extraction task's test pair (#159), frozen the same way.
+FROZEN_EXTRACTION_HASH = FROZEN_HASH.parent / "extraction" / FROZEN_HASH.name
 
 
 def _hash_files(path: Path) -> list[tuple[str, str]]:
@@ -49,14 +51,16 @@ def _hash_files(path: Path) -> list[tuple[str, str]]:
 def is_frozen(dataset: Path) -> bool:
     """`dataset` is a frozen file: one a `test.sha256` beside it names, whatever its bytes (edited before the
     hash is, or `--split ./test`, `--split Test` on a case-insensitive disk, any install, through a symlink),
-    or a copy elsewhere with the bytes of one listed there or in `FROZEN_HASH` (in a checkout). So a folder of
-    one's own with a `test.sha256` naming its `test.jsonl` counts as frozen too; without one, it doesn't.
+    or a copy elsewhere with the bytes of one listed there, in `FROZEN_HASH` or in `FROZEN_EXTRACTION_HASH`
+    (in a checkout). So a folder of one's own with a `test.sha256` naming its `test.jsonl` counts as frozen
+    too; without one, it doesn't.
     Raises `OSError` if `dataset` can't be read."""
     real = dataset.resolve()
     beside = _hash_files(real.parent / FROZEN_HASH.name)
     if any(name.casefold() == real.name.casefold() for _, name in beside):
         return True
-    digests = {digest for digest, _ in [*beside, *_hash_files(FROZEN_HASH)]}
+    listed = [*beside, *_hash_files(FROZEN_HASH), *_hash_files(FROZEN_EXTRACTION_HASH)]
+    digests = {digest for digest, _ in listed}
     return bool(digests) and hashlib.sha256(dataset.read_bytes()).hexdigest() in digests
 
 
