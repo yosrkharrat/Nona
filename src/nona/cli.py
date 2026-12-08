@@ -27,29 +27,32 @@ FROZEN_SPLIT = "test"
 FROZEN_HASH = Path(__file__).resolve().parents[2] / "bench" / "data" / f"{FROZEN_SPLIT}.sha256"
 
 
-def _hash_file(path: Path) -> tuple[str, str] | None:
-    """(digest, file name) from a `shasum -a 256` line, text or binary mode (`*name`), or `None` if there's
-    no readable one."""
+def _hash_files(path: Path) -> list[tuple[str, str]]:
+    """(digest, file name) for each `shasum -a 256` line, text or binary mode (`*name`); `[]` if the file
+    can't be read. One file may freeze several (the extraction split's conversations and gold, #155)."""
     try:
-        fields = path.read_text(encoding="utf-8").split(maxsplit=1)
+        text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
-        return None
-    if len(fields) != 2 or not re.fullmatch(r"[0-9a-fA-F]{64}", fields[0]):
-        return None
-    return fields[0].lower(), Path(fields[1].strip().removeprefix("*")).name
+        return []
+    listed: list[tuple[str, str]] = []
+    for line in text.splitlines():
+        fields = line.split(maxsplit=1)
+        if len(fields) == 2 and re.fullmatch(r"[0-9a-fA-F]{64}", fields[0]):
+            listed.append((fields[0].lower(), Path(fields[1].strip().removeprefix("*")).name))
+    return listed
 
 
 def is_frozen(dataset: Path) -> bool:
-    """`dataset` is the frozen split: the file a `test.sha256` beside it names, whatever its bytes (edited
-    before the hash is, or `--split ./test`, `--split Test` on a case-insensitive disk, any install, through
-    a symlink), or a copy elsewhere with the committed bytes (`FROZEN_HASH`, in a checkout). So a folder of
+    """`dataset` is a frozen file: one a `test.sha256` beside it names, whatever its bytes (edited before the
+    hash is, or `--split ./test`, `--split Test` on a case-insensitive disk, any install, through a symlink),
+    or a copy elsewhere with the bytes of one listed there or in `FROZEN_HASH` (in a checkout). So a folder of
     one's own with a `test.sha256` naming its `test.jsonl` counts as frozen too; without one, it doesn't.
     Raises `OSError` if `dataset` can't be read."""
     real = dataset.resolve()
-    beside = _hash_file(real.parent / FROZEN_HASH.name)
-    if beside is not None and beside[1].casefold() == real.name.casefold():
+    beside = _hash_files(real.parent / FROZEN_HASH.name)
+    if any(name.casefold() == real.name.casefold() for _, name in beside):
         return True
-    digests = {h[0] for h in (beside, _hash_file(FROZEN_HASH)) if h is not None}
+    digests = {digest for digest, _ in [*beside, *_hash_files(FROZEN_HASH)]}
     return bool(digests) and hashlib.sha256(dataset.read_bytes()).hexdigest() in digests
 
 
@@ -188,8 +191,10 @@ def _bench(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     answer_set: str = args.answers or DEFAULT_SET
     # beside the dataset file actually read, so a run from elsewhere in a checkout finds them
     answers_file = answers_path(dataset.parent, dataset.stem, answer_set)
+    from nona.bench import runner
     from nona.models import ModelError
 
+    commit = runner.checkout_commit()  # before anything runs or is written (#152)
     builds = Builds()  # one model load for nona-ner and nona-ner-lib
     answers: dict[str, Answer] | None = None  # loaded the first time a system on the wire needs them
     mismatched = False
@@ -213,7 +218,7 @@ def _bench(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
                 print(f"error: {exc}", file=sys.stderr)
                 return 1
         try:
-            result = run(system, args.split, dataset, answers, answer_set)
+            result = run(system, args.split, dataset, answers, answer_set, commit)
         except (BenchError, DatasetError, ModelError, OSError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1

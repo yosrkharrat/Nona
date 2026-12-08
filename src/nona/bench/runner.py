@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import platform
+import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,7 +26,7 @@ from nona import __version__
 from nona.bench.dataset import Conversation, dataset_hash, load_jsonl
 from nona.bench.metrics import DIRECT_IDENTIFIERS, Linking, Outcome, Rate, Report, evaluate
 from nona.bench.restoration import DEFAULT_SET, Exchanger, Restoration, restore_pass
-from nona.bench.systems import System
+from nona.bench.systems import Described, System
 from nona.core import EntityType
 
 if TYPE_CHECKING:
@@ -50,6 +52,9 @@ class Run:
     conversations: Sequence[Conversation]
     report: Report
     restoration: Restoration | None = None  # `None` for a system that isn't on the wire
+    commit: str | None = None  # the checkout's, `+dirty` with uncommitted changes; `None` outside one
+    # What produced the payloads beyond Nona's own code (#152)
+    versions: Mapping[str, str] = dataclasses.field(default_factory=dict[str, str])
 
     @property
     def dataset_sha256(self) -> str:
@@ -76,6 +81,7 @@ def run(
     dataset: Path,
     answers: Mapping[str, Answer] | None = None,
     answer_set: str = DEFAULT_SET,
+    commit: str | None = None,
 ) -> Run:
     """Scores what the upstream receives; then, for a system on the wire, replays the recorded `answers`
     (#132), which come from `answer_set` (#143)."""
@@ -91,7 +97,36 @@ def run(
         if isinstance(system, Exchanger)
         else None
     )
-    return Run(system.name, split, dataset, conversations, Report.from_results(results), restoration)
+    versions = dict(system.versions()) if isinstance(system, Described) else {}
+    report = Report.from_results(results)
+    return Run(system.name, split, dataset, conversations, report, restoration, commit, versions)
+
+
+def _git(*args: str) -> str:
+    done = subprocess.run(  # noqa: S603 - fixed arguments, no shell
+        ["git", "-C", str(REPO_ROOT), *args],  # noqa: S607 - git from PATH, as a developer runs it
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+        env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},  # `status` mustn't take the index lock
+    )
+    return done.stdout
+
+
+def checkout_commit() -> str | None:
+    """The commit the bench runs from, `+dirty` if anything under `src/` or `bench/` differs from it, new
+    files included (`results/`, where the bench writes, isn't looked at): `nona_version` is the same for every
+    commit. `None` outside a checkout of this repository (an installed package). `nona bench` reads it once,
+    before building any system."""
+    try:
+        if Path(_git("rev-parse", "--show-toplevel").strip()).resolve() != REPO_ROOT:
+            return None  # a checkout of something else that happens to contain this package
+        head = _git("rev-parse", "HEAD").strip()
+        dirty = bool(_git("status", "--porcelain", "--", "src", "bench").strip())
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return f"{head}+dirty" if dirty else head
 
 
 def _display_path(path: Path) -> str:
@@ -160,7 +195,9 @@ def summary(r: Run) -> dict[str, Any]:
             "mentions": len(report.mentions),
         },
         "nona_version": __version__,
+        "commit": r.commit,
         "python": ".".join(platform.python_version_tuple()[:2]),
+        "versions": dict(sorted(r.versions.items())),
         "leak_rate": _rate_json(report.headline),
         "obfuscated_rate": _rate_json(report.obfuscated),
         "partial_leak_rate": _rate_json(report.partial),
@@ -274,6 +311,8 @@ def format_table(r: Run) -> str:
         lines.append(f"{label:<32}{getattr(linked, field)} / {getattr(people, field)}")
     direct = ", ".join(sorted(_ABBREVIATIONS[t.value] for t in DIRECT_IDENTIFIERS))
     lines.append(f"(direct = {direct})")
+    if r.versions:  # 04 §F: model revisions in the footer
+        lines.append(f"ran with: {', '.join(f'{k}={v}' for k, v in sorted(r.versions.items()))}")
     return "\n".join(lines)
 
 

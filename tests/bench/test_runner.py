@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from nona.bench import runner
 from nona.bench.dataset import Conversation, dumps_jsonl, load_jsonl, parse_conversation
 from nona.bench.metrics import Rate
 from nona.bench.restoration import Restoration
@@ -546,3 +547,144 @@ def test_bench_lets_go_of_each_system_before_building_the_next(
     args = ["bench", "--systems", "first,second", "--data", str(FIXTURE.parent), "--split", FIXTURE.stem]
     assert main([*args, "--out", str(tmp_path)]) == 0
     assert len(built) == 2
+
+
+def test_a_hash_file_can_freeze_a_pair(tmp_path: Path) -> None:
+    """The extraction test split (#155) freezes its conversations and their gold with one `test.sha256`."""
+    (tmp_path / "test.jsonl").write_text("{}\n", encoding="utf-8")
+    (tmp_path / "test.gold.jsonl").write_text("{}\n", encoding="utf-8")
+    (tmp_path / "dev.jsonl").write_text("{}\n", encoding="utf-8")
+    (tmp_path / "test.sha256").write_text(
+        f"{'a' * 64}  bench/x/test.jsonl\n{'b' * 64}  bench/x/test.gold.jsonl\n", encoding="utf-8"
+    )
+    assert is_frozen(tmp_path / "test.jsonl")
+    assert is_frozen(tmp_path / "test.gold.jsonl")
+    assert not is_frozen(tmp_path / "dev.jsonl")
+
+
+def test_a_copy_of_any_listed_file_is_frozen(tmp_path: Path) -> None:
+    (tmp_path / "frozen").mkdir()
+    gold = b'{"id": "x"}\n'
+    digest = hashlib.sha256(gold).hexdigest()
+    (tmp_path / "frozen" / "test.sha256").write_text(f"{'a' * 64}  test.jsonl\n{digest}  test.gold.jsonl\n")
+    (tmp_path / "frozen" / "elsewhere.jsonl").write_bytes(gold)
+    assert is_frozen(tmp_path / "frozen" / "elsewhere.jsonl")
+
+
+# --------------------------------------------------------------------------- what each system ran (#152)
+
+
+class _Described(IdentitySystem):
+    def versions(self) -> dict[str, str]:
+        return {"model": "org/m@abc123", "lib": "1.2.3"}
+
+
+def test_a_run_records_what_the_system_ran() -> None:
+    """NFR-11: a number without the model revision and library versions behind it can't be reproduced."""
+    result = run(_Described(), "authoring", FIXTURE)
+    assert result.versions == {"model": "org/m@abc123", "lib": "1.2.3"}
+    assert summary(result)["versions"] == {"model": "org/m@abc123", "lib": "1.2.3"}
+    assert "ran with: lib=1.2.3, model=org/m@abc123" in format_table(result)
+
+
+def test_the_versions_line_is_in_the_footer() -> None:
+    """04 §F: model revisions and the dataset hash go in the table footer (NFR-11)."""
+    lines = format_table(run(_Described(), "authoring", FIXTURE)).splitlines()
+    assert lines[-1].startswith("ran with: ")
+
+
+def test_the_commit_is_head_and_says_whether_the_code_had_changes() -> None:
+    """`nona_version` is the same for every commit: the commit says which code produced a number."""
+    import subprocess
+
+    head = subprocess.run(  # noqa: S603
+        ["git", "-C", str(ROOT), "rev-parse", "HEAD"],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert runner.checkout_commit() in {head, f"{head}+dirty"}
+
+
+def _fake_git(
+    monkeypatch: pytest.MonkeyPatch, *, toplevel: Path, status: str = "", error: Exception | None = None
+) -> list[tuple[str, ...]]:
+    calls: list[tuple[str, ...]] = []
+
+    def git(*args: str) -> str:
+        calls.append(args)
+        if error is not None:
+            raise error
+        if args == ("rev-parse", "--show-toplevel"):
+            return f"{toplevel}\n"
+        if args == ("rev-parse", "HEAD"):
+            return "abc\n"
+        if args[0] == "status":
+            return status
+        raise AssertionError(args)
+
+    monkeypatch.setattr(runner, "_git", git)
+    return calls
+
+
+@pytest.mark.parametrize(("status", "expected"), [("", "abc"), ("?? src/nona/new_rule.py\n", "abc+dirty")])
+def test_a_change_to_the_code_or_the_data_marks_the_commit_dirty(
+    status: str, expected: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Untracked files count (a new module wired in but not committed); results/ doesn't (the bench writes
+    there)."""
+    calls = _fake_git(monkeypatch, toplevel=runner.REPO_ROOT, status=status)
+    assert runner.checkout_commit() == expected
+    (status_call,) = [c for c in calls if c[0] == "status"]
+    assert "--untracked-files=no" not in status_call
+    assert status_call[-3:] == ("--", "src", "bench")
+
+
+def test_outside_a_checkout_of_this_repository_there_is_no_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    _fake_git(monkeypatch, toplevel=tmp_path)
+    assert runner.checkout_commit() is None  # another repository's checkout
+    _fake_git(monkeypatch, toplevel=tmp_path, error=subprocess.CalledProcessError(128, "git"))
+    assert runner.checkout_commit() is None  # not a checkout
+    _fake_git(monkeypatch, toplevel=tmp_path, error=FileNotFoundError("git"))
+    assert runner.checkout_commit() is None  # no git
+
+
+def test_bench_reads_the_commit_once_before_any_system_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Later in the run the bench has written results, and a long run gives time to switch branches."""
+    from nona.bench import systems
+
+    reads: list[int] = []
+    built: list[str] = []
+
+    def commit() -> str:
+        reads.append(len(built))
+        return "abc"
+
+    def make(_: systems.Builds) -> IdentitySystem:
+        built.append("x")
+        return IdentitySystem()
+
+    monkeypatch.setattr(runner, "checkout_commit", commit)
+    monkeypatch.setitem(systems.SYSTEMS, "first", make)
+    monkeypatch.setitem(systems.SYSTEMS, "second", make)
+    args = ["bench", "--systems", "first,second", "--data", str(FIXTURE.parent), "--split", FIXTURE.stem]
+    assert main([*args, "--out", str(tmp_path)]) == 0
+    assert reads == [0]
+    written = json.loads((tmp_path / f"{FIXTURE.stem}-identity.json").read_text(encoding="utf-8"))
+    assert written["commit"] == "abc"
+
+
+def test_a_library_run_runs_no_git() -> None:
+    assert run(IdentitySystem(), "authoring", FIXTURE).commit is None
+
+
+def test_a_system_with_nothing_beyond_nona_records_no_versions() -> None:
+    result = run(IdentitySystem(), "authoring", FIXTURE)
+    assert summary(result)["versions"] == {}
+    assert "ran with" not in format_table(result)

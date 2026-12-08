@@ -22,7 +22,7 @@ cache (`_offline_suffixes`), so a rerun scores the same.
 from __future__ import annotations
 
 import importlib.util
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from nona.bench.dataset import Conversation
@@ -48,15 +48,26 @@ def missing_group() -> str | None:
 
 
 class PresidioSystem:
-    def __init__(self, analyzer: Any, anonymizer: Any, language: str, name: str) -> None:
+    def __init__(
+        self,
+        analyzer: Any,
+        anonymizer: Any,
+        language: str,
+        name: str,
+        versions: Mapping[str, str] | None = None,
+    ) -> None:
         self._analyzer = analyzer
         self._anonymizer = anonymizer
         self._language = language
         self._name = name
+        self._versions = dict(versions or {})
 
     @property
     def name(self) -> str:
         return self._name
+
+    def versions(self) -> Mapping[str, str]:
+        return self._versions
 
     def payloads(self, conversation: Conversation) -> Sequence[str]:
         return [self._anonymize(turn.text) for turn in conversation.turns]
@@ -64,6 +75,19 @@ class PresidioSystem:
     def _anonymize(self, text: str) -> str:
         found = self._analyzer.analyze(text=text, language=self._language)
         return str(self._anonymizer.anonymize(text=text, analyzer_results=found).text)
+
+
+def _versions(analyzer: Any) -> dict[str, str]:
+    """Presidio, the spaCy models its engine loaded (read from it, not assumed), `tldextract` (whose bundled
+    suffix list the e-mail check reads) and `phonenumbers` (the phone check)."""
+    from nona.bench.systems import installed
+
+    engine_models = getattr(analyzer.nlp_engine, "models", None) or []  # a spaCy engine's; others have none
+    # As distribution names: en_core_web_lg is installed as en-core-web-lg
+    models = [str(m["model_name"]).replace("_", "-") for m in engine_models if "model_name" in m]
+    return installed(
+        ["presidio-analyzer", "presidio-anonymizer", "spacy", *models, "tldextract", "phonenumbers"]
+    )
 
 
 def _offline_suffixes() -> None:
@@ -80,7 +104,8 @@ def presidio_default() -> PresidioSystem:
     from presidio_analyzer import AnalyzerEngine  # pyright: ignore[reportMissingImports] - `bench` group
     from presidio_anonymizer import AnonymizerEngine  # pyright: ignore[reportMissingImports]
 
-    return PresidioSystem(AnalyzerEngine(), AnonymizerEngine(), "en", "presidio")
+    analyzer = AnalyzerEngine()
+    return PresidioSystem(analyzer, AnonymizerEngine(), "en", "presidio", _versions(analyzer))
 
 
 def presidio_fr() -> PresidioSystem:
@@ -118,4 +143,4 @@ def presidio_fr() -> PresidioSystem:
             context=RIB_CONTEXT,
         )
     )
-    return PresidioSystem(analyzer, AnonymizerEngine(), "fr", "presidio-fr")
+    return PresidioSystem(analyzer, AnonymizerEngine(), "fr", "presidio-fr", _versions(analyzer))

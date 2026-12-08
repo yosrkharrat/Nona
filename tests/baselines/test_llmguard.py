@@ -57,3 +57,15 @@ def test_the_e_mail_check_reads_the_bundled_suffix_list(llmguard: System, suffix
     (payload,) = llmguard.payloads(_conv("Write to sami.trabelsi@example.org please."))
     assert "[REDACTED_EMAIL_ADDRESS_1]" in payload
     assert not suffix_cache.exists()
+
+
+def test_the_worker_says_what_it_runs(llmguard: System) -> None:
+    versions = llmguard.versions()  # pyright: ignore[reportAttributeAccessIssue]
+    assert versions["llm-guard"] == "0.3.16"
+    assert (
+        versions["model"]
+        == "Isotonic/deberta-v3-base_finetuned_ai4privacy_v2@9ea992753ab2686be4a8f64605ccc7be197ad794"
+    )
+    assert versions["worker_python"].startswith("3.12.")  # its own environment, not Nona's `python`
+    expected = {"transformers", "torch", "presidio-analyzer", "spacy", "en-core-web-sm", "zh-core-web-sm"}
+    assert expected | {"phonenumbers"} <= set(versions)
