@@ -39,6 +39,13 @@ def test_the_instruction_is_the_specs() -> None:
     assert INSTRUCTION.endswith("Use null for anything the conversation doesn't give.")
 
 
+def test_the_instruction_states_the_generators_today() -> None:
+    """Third review of #162: the gold dates are read against `REFERENCE`; the model must be told the same."""
+    from nona.bench.extraction.when import REFERENCE
+
+    assert f"Today is {REFERENCE:%A} {REFERENCE.day} {REFERENCE:%B %Y}." in INSTRUCTION
+
+
 def test_with_instruction_puts_it_first_as_a_system_turn() -> None:
     first, *rest = with_instruction(CONV).turns
     assert (first.role, first.text, first.mentions) == ("system", INSTRUCTION, ())

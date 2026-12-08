@@ -22,7 +22,7 @@ _DECODER = json.JSONDecoder()
 _FIELDS = frozenset({"who", "when", "phone"})
 _TRUNK = re.compile(r"\(\s*0\s*\)")  # `+216 (0)55 882 022`: a trunk zero in brackets, no digit of the number
 _REGIONS = ("TN", "FR")  # the extraction set's phone numbers are Tunisian or French, in that order
-_WHEN = re.compile(r"(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::00)?")
+_WHEN = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2})(?::00)?")
 # Arabic-Indic (U+0660) and Extended Arabic-Indic, i.e. Persian/Urdu (U+06F0), digits to ASCII.
 _DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
 
@@ -80,8 +80,9 @@ def same_name(answer: str, accepted: Sequence[str]) -> bool:
 
 
 def same_when(answer: str, gold: str) -> bool:
-    """`answer` is `gold`'s minute, written `YYYY-MM-DDTHH:MM`, with a space for the `T` or `:00` seconds."""
-    match = _WHEN.fullmatch(answer.strip())
+    """`answer` is `gold`'s minute, written `YYYY-MM-DDTHH:MM`, with a space for the `T` or `:00` seconds, in
+    ASCII or Arabic-Indic digits."""
+    match = _WHEN.fullmatch(answer.translate(_DIGITS).strip())
     return match is not None and f"{match[1]}T{match[2]}" == gold
 
 

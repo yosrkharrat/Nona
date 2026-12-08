@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -45,6 +46,7 @@ _SETS = {"dev": EXTRACTION_DEV, "test": EXTRACTION_TEST}
 _DATA = Path("bench/data/extraction")
 _SEED = 20261207  # the order each system's requests are exported in
 _FIELDS = ("who", "when", "phone", "all")
+_SPLIT = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")  # a split names files and folders: no separator, no dot
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -141,9 +143,11 @@ def _generate(args: argparse.Namespace) -> int:
 
 def _names(parser: argparse.ArgumentParser, value: str, *, one: bool = False) -> list[str]:
     names = list(dict.fromkeys(n.strip() for n in value.split(",") if n.strip()))
+    if not names:
+        parser.error(f"no system given; choose from: {', '.join(EXTRACTION_SYSTEMS)}")
     unknown = [n for n in names if n not in EXTRACTION_SYSTEMS]
-    if not names or unknown:
-        parser.error(f"unknown system(s) {unknown or names}; choose from: {', '.join(EXTRACTION_SYSTEMS)}")
+    if unknown:
+        parser.error(f"unknown system(s) {unknown}; choose from: {', '.join(EXTRACTION_SYSTEMS)}")
     if one and len(names) > 1:
         parser.error(f"import takes one system at a time, not {', '.join(names)}")
     return names
@@ -323,6 +327,8 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     from nona.bench.systems import BenchError
     from nona.models import ModelError
 
+    if _SPLIT.fullmatch(args.split) is None:
+        parser.error(f"--split {args.split[:40]!r} is not a split name: letters, digits, '_' and '-'")
     names = (
         _names(parser, args.system, one=True) if args.command == "import" else _names(parser, args.systems)
     )

@@ -123,6 +123,12 @@ def test_a_french_number_in_another_format_is_the_same(answer: str, gold: str) -
     assert same_phone(answer, gold)
 
 
+def test_a_when_in_arabic_digits_is_the_same_minute() -> None:
+    """Third review of #162: the phone's digits were converted, the date's weren't."""
+    arabic = "\u0662\u0660\u0662\u0666-\u0661\u0662-\u0660\u0668T\u0661\u0665:\u0660\u0660"
+    assert same_when(arabic, "2026-12-08T15:00")
+
+
 @pytest.mark.parametrize(
     ("answer", "gold"),
     [

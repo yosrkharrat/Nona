@@ -146,6 +146,19 @@ def test_a_system_extraction_does_not_score_is_refused(tmp_path: Path, name: str
     assert exited.value.code == 2
 
 
+@pytest.mark.parametrize("split", ["../dev", "sub/dev", ""])
+def test_a_split_is_a_plain_name(tmp_path: Path, split: str) -> None:
+    with pytest.raises(SystemExit) as exited:
+        main(["score", "--split", split, "--systems", "identity", "--data", str(tmp_path)])
+    assert exited.value.code == 2
+
+
+def test_no_system_given_says_so(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        main(["score", "--split", "dev", "--systems", ",", "--data", str(tmp_path)])
+    assert "no system given" in capsys.readouterr().err
+
+
 def test_import_takes_one_system(tmp_path: Path) -> None:
     args = ["import", "--split", "dev", "--system", "identity,nona", "--author", "a", "--data", str(tmp_path)]
     with pytest.raises(SystemExit) as exited:
