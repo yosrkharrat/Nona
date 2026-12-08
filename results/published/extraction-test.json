@@ -1,0 +1,235 @@
+{
+  "task": "extraction",
+  "split": "test",
+  "conversations": 90,
+  "sha256": {
+    "test.jsonl": "fbc3b44c9a569e7a2291703340eedd6b71715cd083d41200f1169cf51be5dd9f",
+    "test.gold.jsonl": "7581cb12abc6f969e0800897f6362dc4429828c0c48372a5f8761f0c9bee7b3f"
+  },
+  "commit": "443bbab8f22abd6fe4016398025d56946640d1d8",
+  "nona_version": "0.0.1",
+  "systems": [
+    {
+      "system": "raw",
+      "versions": {},
+      "authors": [
+        "Claude Code subagent (claude-opus-5-5), 2026-12-08"
+      ],
+      "answers_sha256": "d0822caccd46ca8acfaee03dc68c529f039dba4d0515fb5e3f3451fdd56e7dcd",
+      "fields": {
+        "who": {
+          "hits": 90,
+          "total": 90,
+          "rate": 1.0
+        },
+        "when": {
+          "hits": 90,
+          "total": 90,
+          "rate": 1.0
+        },
+        "phone": {
+          "hits": 90,
+          "total": 90,
+          "rate": 1.0
+        },
+        "all": {
+          "hits": 90,
+          "total": 90,
+          "rate": 1.0
+        }
+      },
+      "unparseable": 0
+    },
+    {
+      "system": "nona-ner",
+      "versions": {
+        "gliner": "0.2.30",
+        "ner_encoder": "microsoft/mdeberta-v3-base@a0484667b22365f84929a935b5e50a51f71f159d",
+        "ner_model": "urchade/gliner_multi-v2.1@443d26d654e0324125a96bebd8e796c14ff2efe6",
+        "phonenumbers": "9.0.43",
+        "protobuf": "7.36.2",
+        "safetensors": "0.8.0",
+        "sentencepiece": "0.2.3",
+        "tokenizers": "0.23.3",
+        "torch": "2.15.0",
+        "transformers": "5.22.2"
+      },
+      "authors": [
+        "Claude Code subagent (claude-opus-5-5), 2026-12-08"
+      ],
+      "answers_sha256": "0fa20520ac722a69061287b878f05e939113aeb649222eac7513329df3bd38de",
+      "fields": {
+        "who": {
+          "hits": 89,
+          "total": 90,
+          "rate": 0.9888888888888889
+        },
+        "when": {
+          "hits": 90,
+          "total": 90,
+          "rate": 1.0
+        },
+        "phone": {
+          "hits": 90,
+          "total": 90,
+          "rate": 1.0
+        },
+        "all": {
+          "hits": 89,
+          "total": 90,
+          "rate": 0.9888888888888889
+        }
+      },
+      "unparseable": 0,
+      "loss": {
+        "who": {
+          "loss": 0.011111111111111112,
+          "low": 0.0,
+          "high": 0.03333333333333333
+        },
+        "when": {
+          "loss": 0.0,
+          "low": 0.0,
+          "high": 0.0
+        },
+        "phone": {
+          "loss": 0.0,
+          "low": 0.0,
+          "high": 0.0
+        },
+        "all": {
+          "loss": 0.011111111111111112,
+          "low": 0.0,
+          "high": 0.03333333333333333
+        }
+      }
+    },
+    {
+      "system": "presidio-fr",
+      "versions": {
+        "fr-core-news-lg": "3.8.0",
+        "phonenumbers": "9.0.43",
+        "presidio-analyzer": "2.2.366",
+        "presidio-anonymizer": "2.2.366",
+        "spacy": "3.8.18",
+        "tldextract": "5.4.0"
+      },
+      "authors": [
+        "Claude Code subagent (claude-opus-5-5), 2026-12-08"
+      ],
+      "answers_sha256": "600df60caeb4c08ab0ba357be40c371d7aee1174959fb3783a78803a57f3e410",
+      "fields": {
+        "who": {
+          "hits": 57,
+          "total": 90,
+          "rate": 0.6333333333333333
+        },
+        "when": {
+          "hits": 82,
+          "total": 90,
+          "rate": 0.9111111111111111
+        },
+        "phone": {
+          "hits": 2,
+          "total": 90,
+          "rate": 0.022222222222222223
+        },
+        "all": {
+          "hits": 2,
+          "total": 90,
+          "rate": 0.022222222222222223
+        }
+      },
+      "unparseable": 0,
+      "loss": {
+        "who": {
+          "loss": 0.36666666666666664,
+          "low": 0.26666666666666666,
+          "high": 0.4666666666666667
+        },
+        "when": {
+          "loss": 0.08888888888888889,
+          "low": 0.03333333333333333,
+          "high": 0.15555555555555556
+        },
+        "phone": {
+          "loss": 0.9777777777777777,
+          "low": 0.9444444444444444,
+          "high": 1.0
+        },
+        "all": {
+          "loss": 0.9777777777777777,
+          "low": 0.9444444444444444,
+          "high": 1.0
+        }
+      }
+    },
+    {
+      "system": "llmguard",
+      "versions": {
+        "en-core-web-sm": "3.8.0",
+        "llm-guard": "0.3.16",
+        "model": "Isotonic/deberta-v3-base_finetuned_ai4privacy_v2@9ea992753ab2686be4a8f64605ccc7be197ad794",
+        "phonenumbers": "8.13.55",
+        "presidio-analyzer": "2.2.358",
+        "presidio-anonymizer": "2.2.358",
+        "spacy": "3.8.18",
+        "tldextract": "5.4.0",
+        "tokenizers": "0.21.4",
+        "torch": "2.15.0",
+        "transformers": "4.51.3",
+        "worker_python": "3.12.13",
+        "zh-core-web-sm": "3.8.0"
+      },
+      "authors": [
+        "Claude Code subagent (claude-opus-5-5), 2026-12-08"
+      ],
+      "answers_sha256": "96e923193d475ae79a914ced4b4713ac88182d993ad1b21919c0e60a207d9438",
+      "fields": {
+        "who": {
+          "hits": 89,
+          "total": 90,
+          "rate": 0.9888888888888889
+        },
+        "when": {
+          "hits": 89,
+          "total": 90,
+          "rate": 0.9888888888888889
+        },
+        "phone": {
+          "hits": 90,
+          "total": 90,
+          "rate": 1.0
+        },
+        "all": {
+          "hits": 88,
+          "total": 90,
+          "rate": 0.9777777777777777
+        }
+      },
+      "unparseable": 0,
+      "loss": {
+        "who": {
+          "loss": 0.011111111111111112,
+          "low": 0.0,
+          "high": 0.03333333333333333
+        },
+        "when": {
+          "loss": 0.011111111111111112,
+          "low": 0.0,
+          "high": 0.03333333333333333
+        },
+        "phone": {
+          "loss": 0.0,
+          "low": 0.0,
+          "high": 0.0
+        },
+        "all": {
+          "loss": 0.022222222222222223,
+          "low": 0.0,
+          "high": 0.05555555555555555
+        }
+      }
+    }
+  ]
+}

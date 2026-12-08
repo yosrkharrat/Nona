@@ -3,7 +3,7 @@
 **A local proxy that strips personal data before it reaches an LLM, and puts it back in the answer.**
 Built for messy, mixed-language text: French, English, Arabic, Tunisian Darija, Arabizi.
 
-> 🚧 **Status: early development.** The core library, names with GLiNER and the OpenAI-compatible proxy, streaming included, are in (S0–S6), and the benchmark measures what leaves the proxy.
+> 🚧 **Status: early development.** The core library, names with GLiNER and the OpenAI-compatible proxy, streaming included, are in (S0–S7), and the benchmark's comparison with Presidio and LLM Guard is published below.
 
 ```
 You type:        "3andi rendez-vous m3a Sami Trabelsi ghodwa, a3tih 22 123 456"
@@ -11,13 +11,30 @@ The LLM sees:    "3andi rendez-vous m3a PERSON_1 ghodwa, a3tih PHONE_1"
 You get back:    "...Sami Trabelsi..."   (restored locally)
 ```
 
-Nona **reduces exposure**. It does not guarantee anonymity. Its leak rate will be measured and published.
+Nona **reduces exposure**. It does not guarantee anonymity. Its leak rate is measured and published below, failures included.
 
 ## Results
 
 <!-- nona:results:start -->
-Published after the single run on the frozen `test` split (S7): `python -m nona.bench.report` writes this table
-from the committed result files in `results/published/`.
+Measured once on the frozen `test` split: 353 synthetic conversations, 748 labelled mentions. Leak rate counts direct identifiers only (names, e-mails, phones, IBAN, RIB, cards, national IDs, IPs) found in what reaches the model; lower is better in every column.
+
+| System | Leak rate | Held-out names | Over-masking | Utility loss [95% CI] | Restoration failures | Overhead p50 / p95 |
+|---|---|---|---|---|---|---|
+| No protection (raw) | 100.0% (487/487) | 100.0% (228/228) | 0.0% (0/4610) | baseline | n/a[^restore] | n/a[^overhead] |
+| **Nona** (with NER, as shipped) | 8.4% (41/487) | 16.7% (38/228) | 2.5% (117/4610) | 1.1 [0.0, 3.3] | 0.0% (0/476) | 111.6 / 134.2 ms |
+| Nona without NER | 40.9% (199/487) | 86.0% (196/228) | 0.0% (2/4610) | not measured[^utility] | 0.0% (0/131)[^subset] | 3.2 / 4.8 ms |
+| Presidio (English, as shipped) | 30.4% (148/487) | 43.0% (98/228) | 20.4% (939/4610) | not measured[^utility] | n/a[^restore] | n/a[^overhead] |
+| Presidio (French, tuned) | 31.2% (152/487) | 53.5% (122/228) | 15.5% (714/4610) | 97.8 [94.4, 100.0] | n/a[^restore] | n/a[^overhead] |
+| LLM Guard (defaults) | 38.0% (185/487) | 38.6% (88/228) | 8.5% (391/4610) | 2.2 [0.0, 5.6] | n/a[^restore] | n/a[^overhead] |
+
+Full results, by language and entity type: [results/README.md](results/README.md).
+
+[^restore]: Only a proxy puts the values back in the answer, so only Nona has a restoration rate. Presidio's default anonymizer can't be reversed; LLM Guard's `Deanonymize` is scored in the utility column.
+[^overhead]: Overhead is measured on the proxy with k6, 1 client, against a mock upstream (the full load table is on the results page). The baselines are libraries called in-process, not proxies.
+[^utility]: Utility (extracting who, when and phone, scored exactly) was recorded for raw, Nona with NER, Presidio French and LLM Guard only.
+[^subset]: Over the 181 of 353 recorded answers whose request Nona without NER sends unchanged: the answers were recorded once, against Nona with NER.
+
+<sub>Commit `443bbab8f22a`, `test` dataset sha256 `1a0347c981f2`. Versions: Nona: urchade/gliner_multi-v2.1@443d26d654e0324125a96bebd8e796c14ff2efe6, microsoft/mdeberta-v3-base@a0484667b22365f84929a935b5e50a51f71f159d; Presidio: presidio-analyzer 2.2.366; LLM Guard: llm-guard 0.3.16, model Isotonic/deberta-v3-base_finetuned_ai4privacy_v2@9ea992753ab2686be4a8f64605ccc7be197ad794. Load measured on Apple M4, 16.0 GB, with k6 v2.4.0 (commit/dd9395906d, go1.26.11, darwin/arm64) on the same machine.</sub>
 <!-- nona:results:end -->
 
 **What these numbers don't say.** Nona reduces what reaches the model; it doesn't make text anonymous: a
@@ -55,7 +72,7 @@ progress are in the [build plan](docs/design/06-build-plan.md).
 - [x] **S4**: names with GLiNER ([ADR-0008](docs/adr/0008-ner-model.md)), full dataset, frozen test split ([datasheet](bench/data/DATASHEET.md)); ORGANIZATION is detected but not measured yet: the dataset has none
 - [x] **S5**: OpenAI-compatible proxy (`nona serve`, `nona.yaml`), instrumented from the start ([ADR-0005](docs/adr/0005-observability.md)); the benchmark now measures on the wire
 - [x] **S6**: streaming restoration (`stream: true` through the proxy, placeholders cut across chunks restored), the restoration failure rate in `nona bench`, and an end-to-end test against a local Ollama model ([tests/e2e](tests/e2e/README.md))
-- [ ] **S7**: Presidio and LLM Guard baselines, utility loss, k6 load test
+- [x] **S7**: Presidio and LLM Guard baselines, utility loss, k6 load test, and the [published comparison](#results) on the frozen `test` split
 - [ ] **S8**: signed release ([ADR-0007](docs/adr/0007-release-supply-chain.md)) → **v0.1**
 - Later, if a number or a user asks for it: encrypted Redis sessions ([ADR-0006](docs/adr/0006-encrypted-session-store.md)), tool calls, ONNX int8, Helm chart, TypeScript client, MCP server
 
