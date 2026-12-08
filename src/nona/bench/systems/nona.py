@@ -7,20 +7,26 @@ the same `Nona` must give the same numbers both ways (#115).
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from nona.bench.dataset import Conversation
 from nona.core import Nona
 
 
 class NonaSystem:
-    def __init__(self, nona: Nona | None = None, *, name: str = "nona-lib") -> None:
+    def __init__(
+        self, nona: Nona | None = None, *, name: str = "nona-lib", versions: Mapping[str, str] | None = None
+    ) -> None:
         self._nona = nona or Nona()
         self._name = name
+        self._versions = dict(versions or {})
 
     @property
     def name(self) -> str:
         return self._name
+
+    def versions(self) -> Mapping[str, str]:
+        return self._versions
 
     def payloads(self, conversation: Conversation) -> Sequence[str]:
         return list(self._nona.anonymize_messages([turn.text for turn in conversation.turns]).texts)
