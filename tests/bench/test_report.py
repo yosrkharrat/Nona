@@ -524,3 +524,32 @@ def test_main_renders_a_dev_rehearsal(tmp_path: Path) -> None:
     readme.write_text(README, encoding="utf-8")
     assert main(_argv(results, readme, tmp_path / "page.md", "--split", "dev")) == 0
     assert "frozen `dev` split" not in readme.read_text(encoding="utf-8")
+
+
+def test_footer_names_each_systems_versions_apart(tmp_path: Path) -> None:
+    """Each system's environment has its own versions (LLM Guard's pins its own Presidio): the footer keeps
+    them apart, naming the key ones; the page lists every version under its system."""
+    folder = write_run(tmp_path / "r")
+    _edit(
+        folder,
+        "test-llmguard.json",
+        versions={
+            "llm-guard": "0.3.16",
+            "presidio-analyzer": "2.2.358",
+            "model": "Isotonic/deberta@9ea9",
+            "phonenumbers": "8.13.55",
+        },
+    )
+    run = load_run(folder)
+    footer = render_headline(run).rsplit("<sub>", 1)[1]
+    assert "LLM Guard: llm-guard 0.3.16, model Isotonic/deberta@9ea9" in footer
+    assert "Presidio: presidio-analyzer 2.2.360" in footer
+    assert "8.13.55" not in footer
+    assert "2.2.358" not in footer
+    page = render_page(run)
+    assert "LLM Guard (defaults): " in page
+    assert "phonenumbers 8.13.55" in page
+
+
+def test_headline_notes_point_to_the_results_page(tmp_path: Path) -> None:
+    assert "below" not in _headline(tmp_path)

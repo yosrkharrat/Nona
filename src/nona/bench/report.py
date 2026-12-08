@@ -156,8 +156,8 @@ NOTES = {
     "restore": "Only a proxy puts the values back in the answer, so only Nona has a restoration rate. "
     "Presidio's default anonymizer can't be reversed; LLM Guard's `Deanonymize` is scored in the utility "
     "column.",
-    "overhead": "Overhead is measured on the proxy with k6, 1 client, against a mock upstream (full load "
-    "table below). The baselines are libraries called in-process, not proxies.",
+    "overhead": "Overhead is measured on the proxy with k6, 1 client, against a mock upstream (the full "
+    "load table is on the results page). The baselines are libraries called in-process, not proxies.",
     "utility": "Utility (extracting who, when and phone, scored exactly) was recorded for raw, Nona with "
     "NER, Presidio French and LLM Guard only.",
 }
@@ -251,14 +251,37 @@ def _headline_rows(run: Run) -> tuple[list[tuple[str, ...]], dict[str, str]]:
     return rows, notes
 
 
+# The versions that say what ran, per system: each runs in its own environment (LLM Guard's pins its own
+# Presidio), so they are named apart. The page lists every version under its system.
+_KEY_VERSIONS = (
+    ("Nona", "nona-ner", ("ner_model", "ner_encoder")),
+    ("Presidio", "presidio", ("presidio-analyzer",)),
+    ("LLM Guard", "llmguard", ("llm-guard", "model")),
+)
+
+
+def _version(key: str, value: object) -> str:
+    return str(value) if key.startswith("ner_") else f"{key} {value}"
+
+
 def _versions(run: Run) -> str:
     parts: list[str] = []
+    for label, system, keys in _KEY_VERSIONS:
+        versions = obj(run.bench[system].get("versions"))
+        shown = [_version(k, versions[k]) for k in keys if k in versions]
+        if shown:
+            parts.append(f"{label}: {', '.join(shown)}")
+    return escape("; ".join(parts))
+
+
+def _all_versions(run: Run) -> list[str]:
+    lines: list[str] = []
     for system in ROWS:
-        for key, value in sorted(obj(run.bench[system].get("versions")).items()):
-            shown = str(value) if key.startswith("ner_") else f"{key} {value}"
-            if shown not in parts:
-                parts.append(shown)
-    return ", ".join(escape(p) for p in parts)
+        versions = obj(run.bench[system].get("versions"))
+        if versions:
+            shown = ", ".join(_version(k, v) for k, v in sorted(versions.items()))
+            lines.append(f"- {escape(LABELS[system])}: {escape(shown)}")
+    return lines
 
 
 def _footer(run: Run) -> str:
@@ -504,7 +527,8 @@ def render_page(run: Run) -> str:
         f"- Commit `{run.commit}`; Nona {run.bench[ROWS[0]].get('nona_version')}, "
         f"Python {run.bench[ROWS[0]].get('python')}.",
         f"- `{run.split}` dataset sha256 `{obj(run.bench[ROWS[0]].get('dataset')).get('sha256')}`.",
-        f"- Versions: {_versions(run)}.",
+        "- Versions, per system:",
+        *[f"  {line}" for line in _all_versions(run)],
         "- Extraction data sha256: "
         + ", ".join(
             f"`{escape(k)}` `{str(v)[:12]}`" for k, v in sorted(obj(run.extraction.get("sha256")).items())
