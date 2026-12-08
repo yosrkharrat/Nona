@@ -350,3 +350,29 @@ def test_each_committed_set_answers_every_dev_request_once(answer_set: str) -> N
     assert sorted(answers) == sorted(asked)
     assert {a.system for a in answers.values()} == {RECORDED_SYSTEM}
     assert all(a.answer.strip() for a in answers.values())
+
+
+@pytest.fixture
+def frozen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A `test` split with a hash file beside it: frozen, as `bench/data/test.jsonl` is."""
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "test.jsonl").write_text(dumps_jsonl([A, B, C]), encoding="utf-8")
+    (data / "test.sha256").write_text(f"{'0' * 64}  bench/data/test.jsonl\n", encoding="utf-8")
+    monkeypatch.setattr("nona.bench.answers._recording_system", lambda: SYSTEM)
+    return data
+
+
+def test_published_exports_the_frozen_split(frozen: Path, tmp_path: Path) -> None:
+    out = tmp_path / "todo.jsonl"
+    assert main(["export", "--out", str(out), "--split", "test", "--published", "--data", str(frozen)]) == 0
+    assert [json.loads(line)["id"] for line in out.read_text(encoding="utf-8").splitlines()] == ["c-1", "c-2"]
+
+
+def test_published_imports_into_the_frozen_split(frozen: Path, tmp_path: Path) -> None:
+    done = _write(
+        tmp_path / "done.jsonl", json.dumps({"id": "c-2", "fingerprint": _print(B), "answer": "Ok."})
+    )
+    argv = ["import", str(done), "--author", "agent", "--split", "test", "--published", "--data", str(frozen)]
+    assert main(argv) == 0
+    assert sorted(load_answers(frozen / "answers" / "test.jsonl")) == ["c-2"]
