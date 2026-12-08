@@ -23,7 +23,12 @@ from nona.bench.report import (
 )
 
 COMMIT = "a" * 40
-DATASET = "d" * 64
+# The frozen split's own digests: a `test` run must be on exactly these files.
+DATASET = "1a0347c981f2b8a21d3ceb0488b8a33dabbf8fe16e596d8d37fb13ad3d6d5f6f"
+EXTRACTION_SHA = {
+    "test.jsonl": "fbc3b44c9a569e7a2291703340eedd6b71715cd083d41200f1169cf51be5dd9f",
+    "test.gold.jsonl": "7581cb12abc6f969e0800897f6362dc4429828c0c48372a5f8761f0c9bee7b3f",
+}
 
 
 def _rate(hits: int, total: int) -> dict[str, Any]:
@@ -118,7 +123,7 @@ def extraction_file(**overrides: Any) -> dict[str, Any]:
         "task": "extraction",
         "split": "test",
         "conversations": 90,
-        "sha256": {},
+        "sha256": dict(EXTRACTION_SHA),
         "commit": COMMIT,
         "nona_version": "0.0.1",
         "systems": systems,
@@ -161,6 +166,7 @@ def load_file(**meta: Any) -> dict[str, Any]:
         "meta": {
             "commit": COMMIT,
             "k6": "k6 v2.4.0",
+            "k6_source": "pinned",
             "cpu": "Apple M4",
             "ram_gb": 16.0,
             "cores": 10,
@@ -553,3 +559,69 @@ def test_footer_names_each_systems_versions_apart(tmp_path: Path) -> None:
 
 def test_headline_notes_point_to_the_results_page(tmp_path: Path) -> None:
     assert "below" not in _headline(tmp_path)
+
+
+# --------------------------------------------------------------------------- review fixes
+
+
+def test_refuses_a_test_split_that_isnt_the_frozen_one(tmp_path: Path) -> None:
+    folder = write_run(tmp_path / "r")
+    for system in ROWS:
+        data = bench_file(system)
+        data["dataset"]["sha256"] = "e" * 64
+        (folder / f"test-{system}.json").write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ReportError, match=r"test-identity\.json.*frozen"):
+        load_run(folder)
+
+
+def test_refuses_extraction_data_that_isnt_frozen(tmp_path: Path) -> None:
+    folder = write_run(tmp_path / "r")
+    _edit(folder, "extraction-test.json", sha256={**EXTRACTION_SHA, "test.gold.jsonl": "f" * 64})
+    with pytest.raises(ReportError, match=r"extraction-test\.json.*frozen"):
+        load_run(folder)
+
+
+def test_dev_rehearsal_skips_the_frozen_check(tmp_path: Path) -> None:
+    folder = write_run(tmp_path / "r", split="dev")
+    _edit(folder, "extraction-dev.json", sha256={"dev.jsonl": "0" * 64})
+    assert load_run(folder, split="dev").split == "dev"
+
+
+def test_refuses_an_incomplete_load_run(tmp_path: Path) -> None:
+    folder = write_run(tmp_path / "r")
+    data = load_file()
+    data["runs"] = [r for r in data["runs"] if not (r["target"] == "nona-ner" and r["clients"] == 32)]
+    (folder / "load-2026-12-09.json").write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ReportError, match=r"load-2026-12-09\.json.*nona-ner x 32"):
+        load_run(folder)
+
+
+def test_refuses_an_unpinned_k6(tmp_path: Path) -> None:
+    folder = write_run(tmp_path / "r")
+    (folder / "load-2026-12-09.json").write_text(json.dumps(load_file(k6_source="--k6")), encoding="utf-8")
+    with pytest.raises(ReportError, match="pinned"):
+        load_run(folder)
+
+
+def test_refuses_missing_coverage_fields(tmp_path: Path) -> None:
+    folder = write_run(tmp_path / "r")
+    _edit(folder, "test-nona-ner.json", restoration={**_restoration(), "coverage": {}})
+    with pytest.raises(ReportError, match=re.escape("test-nona-ner.json")):
+        load_run(folder)
+
+
+def test_refuses_missing_dataset_hash(tmp_path: Path) -> None:
+    folder = write_run(tmp_path / "r", split="dev")
+    for system in ROWS:
+        data = bench_file(system, split="dev")
+        del data["dataset"]["sha256"]
+        (folder / f"dev-{system}.json").write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ReportError, match="sha256"):
+        load_run(folder, split="dev")
+
+
+def test_refuses_a_file_of_another_system(tmp_path: Path) -> None:
+    folder = write_run(tmp_path / "r")
+    (folder / "test-presidio.json").write_text(json.dumps(bench_file("presidio-fr")), encoding="utf-8")
+    with pytest.raises(ReportError, match=r"test-presidio\.json.*presidio-fr"):
+        load_run(folder)

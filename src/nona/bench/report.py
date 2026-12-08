@@ -20,6 +20,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
+from nona.bench.load.run import CLIENTS, TARGETS
+from nona.cli import FROZEN_EXTRACTION_HASH, FROZEN_HASH, FROZEN_SPLIT, _hash_files  # pyright: ignore[reportPrivateUsage]
+
 ROWS = ("identity", "nona-ner", "nona", "presidio", "presidio-fr", "llmguard")
 # As the extraction scorer names them: the identity system is `raw`, the baseline every loss is from.
 EXTRACTION_SYSTEMS = ("raw", "nona-ner", "presidio-fr", "llmguard")
@@ -70,6 +73,8 @@ def _restoration_complete(name: str, restoration: Any, partial: bool) -> None:
         raise ReportError(f"{name}: no restoration result (were the answers recorded?)")
     coverage = obj(obj(restoration).get("coverage"))
     used, recorded, conversations = (coverage.get(k) for k in ("used", "recorded", "conversations"))
+    if not all(isinstance(n, int) for n in (used, recorded, conversations)):
+        raise ReportError(f"{name}: restoration coverage incomplete (used, recorded, conversations)")
     if partial:
         if not isinstance(used, int) or used < 1:
             raise ReportError(f"{name}: no recorded answer matches this system's requests")
@@ -80,6 +85,29 @@ def _restoration_complete(name: str, restoration: Any, partial: bool) -> None:
             f"{name}: answers don't cover the split (used {used}, recorded {recorded}, conversations "
             f"{conversations}, stale {len(stale)})"
         )
+
+
+def _frozen(dataset: str, extraction: Mapping[str, Any], bench_name: str, extraction_name: str) -> None:
+    """A `test` run is on the frozen files: their digests are the ones in the hash files beside them."""
+    frozen = {name: digest for digest, name in _hash_files(FROZEN_HASH)}
+    if frozen.get(f"{FROZEN_SPLIT}.jsonl") != dataset:
+        raise ReportError(
+            f"{bench_name}: its dataset is not the frozen {FROZEN_SPLIT} split ({FROZEN_HASH.name})"
+        )
+    listed = {name: digest for digest, name in _hash_files(FROZEN_EXTRACTION_HASH)}
+    if not listed or any(extraction.get(name) != digest for name, digest in listed.items()):
+        raise ReportError(f"{extraction_name}: its data is not the frozen extraction {FROZEN_SPLIT} pair")
+
+
+def _load_complete(load: Mapping[str, Any], name: str) -> None:
+    """The full load run, with the pinned k6: every target at every client count."""
+    meta = obj(load.get("meta"))
+    if meta.get("k6_source") != "pinned":
+        raise ReportError(f"{name}: k6 was {meta.get('k6_source')!r}, not the pinned binary")
+    ran = {(obj(r).get("target"), obj(r).get("clients")) for r in load.get("runs") or []}
+    missing = [f"{t} x {c}" for t in TARGETS for c in CLIENTS if (t, c) not in ran]
+    if missing:
+        raise ReportError(f"{name}: not the full load run, missing {', '.join(missing)}")
 
 
 def load_run(folder: Path, split: str = "test") -> Run:
@@ -110,10 +138,25 @@ def load_run(folder: Path, split: str = "test") -> Run:
     if extraction.get("split") != split:
         raise ReportError(f"{extraction_path.name}: split {extraction.get('split')!r}, expected {split!r}")
 
+    for system in ROWS:
+        if bench[system].get("system") != system:
+            raise ReportError(f"{split}-{system}.json: holds the results of {bench[system].get('system')!r}")
+
     datasets = {s: obj(bench[s].get("dataset")).get("sha256") for s in ROWS}
-    for system in ROWS[1:]:
+    for system in ROWS:
+        if not isinstance(datasets[system], str) or not datasets[system]:
+            raise ReportError(f"{split}-{system}.json: no dataset sha256")
         if datasets[system] != datasets[ROWS[0]]:
             raise ReportError(f"{split}-{system}.json: another dataset than {split}-{ROWS[0]}.json")
+    if split == FROZEN_SPLIT:
+        _frozen(
+            str(datasets[ROWS[0]]),
+            obj(extraction.get("sha256")),
+            f"{split}-{ROWS[0]}.json",
+            extraction_path.name,
+        )
+
+    _load_complete(load, load_path.name)
 
     _restoration_complete(f"{split}-nona-ner.json", bench["nona-ner"].get("restoration"), partial=False)
     _restoration_complete(f"{split}-nona.json", bench["nona"].get("restoration"), partial=True)
