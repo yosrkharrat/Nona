@@ -158,7 +158,7 @@ against gold, raw against each system (#155, #157, #159).
   owner's subscription: **one agent per system file**, so no agent sees two systems' versions of a
   conversation. Each gets [`extraction/PROMPT.md`](extraction/PROMPT.md), the same for every system, which
   says nothing about how systems change text. `dev`: 2026-12-05, four subagents on `claude-opus-5-5`, 60
-  answers each. `test` answers are recorded once, right before the published run.
+  answers each; `nona-ner`'s were recorded again on 2026-12-08, after #158 changed its requests. `test` answers are recorded once, right before the published run.
 - **The raw gate.** Raw must get all three fields on every `dev` conversation, so a miss through a system is
   the system's, not the task's. On `dev`: 60/60.
 - **Limits.** Short, templated conversations with one person and one phone each: a floor for what masking
