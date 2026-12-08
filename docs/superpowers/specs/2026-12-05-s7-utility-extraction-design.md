@@ -109,7 +109,9 @@ detection. `nona` (no NER) is left out of the published table but can be scored 
 **Request.** Two messages: a system message with the task instruction, then the conversation's turns as the system
 under test sends them (the payloads, in order, with their roles). The instruction is the application's own text and
 holds no personal data; it is the same for every system and is not anonymized (through the proxy it passes
-unchanged, and a test checks that). It says, in English:
+unchanged, and a test checks that; *as built: that test runs `nona` without NER; the first dev run found
+`nona-ner` masking* user, who *and* person *in it, and #158 fixed that with a real-model test of this
+instruction in `tests/model/test_gliner.py`*). It says, in English:
 
 > Today is Monday 7 December 2026. From the conversation, extract the appointment the user is arranging. Answer
 > with one JSON object and nothing else: `{"who": <the person's name as written in the conversation>, "when":

@@ -131,6 +131,41 @@ and property tests only.
 
 **`test`.** No answers yet; they wait for S7.
 
+## Extraction set
+
+`bench/data/extraction/` holds a second, smaller dataset for **utility loss** on task 1 of
+[04 §F](../../docs/design/04-deep-dives.md): *extract the appointment {who, when, phone}*, scored exactly
+against gold, raw against each system (#155, #157, #159).
+
+- **How it is made.** `python -m nona.bench.extraction generate` fills hand-written templates
+  (`src/nona/bench/extraction/templates.py`) with the main set's name and phone pools: each conversation names
+  the person of the appointment in full, gives exactly one phone number (that person's), and one appointment
+  time, and ends on a user turn. Some also name a second person, who isn't the answer (15 on `dev`, 20 on
+  `test`, where 10 name both in full). The gold (`<split>.gold.jsonl`, same order) holds the names the person goes by in the
+  conversation (full name, first name), the time as `YYYY-MM-DDTHH:MM`, and the phone as written.
+- **Times.** Written the way people say them, relative to a fixed *today*, Monday 7 December 2026, which the
+  task instruction states: day words up to six days ahead (*demain*, *jeudi*, *بعد غدوة*), absolute dates one
+  to two weeks ahead, and times in each language's own style (*15h30*, *3:30 pm*, «مع الخمسة إلا ربع متاع
+  العشية», *3al 16h45*). The Darija and Arabizi phrasings were checked by the owner, a native speaker.
+- **`dev`.** 60 conversations from 12 templates (seed 20261207, ids `xdev-…`): French 15, English, Arabic,
+  Darija in Arabic script and Darija in Arabizi 10 each, Arabizi mixed with French 5; 40 single-turn, 20
+  three-turn.
+- **`test`, frozen.** 90 conversations from 18 other templates (seed 20261208, ids `xtest-…`): French 20, the
+  four others 15 each, Darija mixed with French 10 (5 per script); 65 single-turn, 25 three-turn.
+  `extraction/test.sha256` names both files, so `score`, `export` and `import` refuse them without
+  `--published`, like `nona bench`. Before the freeze, the test templates were dry-run on a throwaway sample
+  (18 conversations, another seed, never committed): raw got all three fields on 18/18.
+- **Answers.** One file per system, `answers/<split>/<system>.jsonl`, written by Claude Code subagents on the
+  owner's subscription: **one agent per system file**, so no agent sees two systems' versions of a
+  conversation. Each gets [`extraction/PROMPT.md`](extraction/PROMPT.md), the same for every system, which
+  says nothing about how systems change text. `dev`: 2026-12-05, four subagents on `claude-opus-5-5`, 60
+  answers each; `nona-ner`'s were recorded again on 2026-12-08, after #158 changed its requests. `test` answers are recorded once, right before the published run.
+- **The raw gate.** Raw must get all three fields on every `dev` conversation, so a miss through a system is
+  the system's, not the task's. On `dev`: 60/60.
+- **Limits.** Short, templated conversations with one appointment and one phone each, and at most one other
+  person: a floor for what masking costs, not a ceiling. Exact scoring forgives spelling only (case, accents, spacing, phone format), never a
+  different person or minute.
+
 ## Uses
 
 - **Intended:** measuring what a pseudonymizing proxy sends upstream (leak, partial leak, over-masking,
@@ -169,7 +204,8 @@ Read the numbers with these in mind:
 - **Where:** in this repository, under the [Apache-2.0](../../LICENSE) licence like the code.
 - **Integrity:** `bench/data/test.sha256` holds the hash of `test.jsonl`; `shasum -a 256 -c
   bench/data/test.sha256` checks it from the repository root, and `tests/bench/test_generate.py` fails in CI
-  if the file and the hash disagree.
+  if the file and the hash disagree. `bench/data/extraction/test.sha256` does the same for the extraction
+  test set and its gold (`tests/bench/extraction/test_data.py`).
 - **Changes.** `dev` can grow at any time; the report prints each split's hash, so numbers from different
   versions aren't compared by mistake. `test` changes only to fix a labelling error, in a commit that changes
   `test.sha256`, says why, and invalidates every number published before it. An error can be reported as a
