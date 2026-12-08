@@ -1,0 +1,7 @@
+{
+  "state": {"testRunDurationMs": 81000},
+  "metrics": {
+    "status_504": {"type": "counter", "contains": "default", "values": {"count": 640, "rate": 7.9}},
+    "http_reqs": {"type": "counter", "contains": "default", "values": {"count": 640, "rate": 7.9}}
+  }
+}

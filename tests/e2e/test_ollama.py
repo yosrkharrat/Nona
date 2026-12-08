@@ -22,6 +22,8 @@ import openai
 import pytest
 from openai import OpenAI
 
+from nona.bench.load import LoadError
+from nona.bench.load.servers import free_port, start_process, stop_process
 from nona.config import build, load_config
 from nona.core.pseudonymize import restore
 
@@ -66,14 +68,7 @@ class Server:
     config: Path
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
-
-
-def _tail(log: Path, n: int = 20) -> str:
-    return "\n".join(log.read_text(errors="replace").splitlines()[-n:])
+_free_port = free_port
 
 
 def _write_config(path: Path, upstream: str) -> Path:
@@ -86,45 +81,16 @@ def _write_config(path: Path, upstream: str) -> Path:
 
 
 def start_server(config: Path, log: Path, port: int) -> subprocess.Popen[bytes]:
-    """`nona serve` as a subprocess, stdout and stderr merged into `log`; returns once `/healthz` answers.
-
-    Raises `RuntimeError` at once, with the exit code and the log's tail, if the process exits first."""
-    with log.open("wb") as sink:
-        proc = subprocess.Popen(  # noqa: S603 - our own interpreter and arguments
-            [sys.executable, "-m", "nona.cli", "serve", "--config", str(config), "--port", str(port)],
-            stdout=sink,
-            stderr=subprocess.STDOUT,
-        )
-    try:
-        deadline = time.monotonic() + STARTUP_S
-        while time.monotonic() < deadline:
-            code = proc.poll()
-            if code is not None:
-                raise RuntimeError(f"nona serve exited with code {code}:\n{_tail(log)}")
-            try:
-                if (
-                    httpx.get(f"http://127.0.0.1:{port}/healthz", timeout=1, trust_env=False).status_code
-                    == 200
-                ):
-                    return proc
-            except httpx.TransportError:
-                pass
-            time.sleep(0.2)
-        raise RuntimeError(f"nona serve not ready after {STARTUP_S} s:\n{_tail(log)}")
-    except BaseException:  # Ctrl-C included: no way out of here leaves the process running
-        stop_server(proc)
-        raise
+    """`nona serve` as a subprocess (`nona.bench.load.servers.start_process`), stdout and stderr merged into
+    `log`; returns once `/healthz` answers. `LoadError` at once, with the exit code and the log's tail, if the
+    process exits first."""
+    argv = [sys.executable, "-m", "nona.cli", "serve", "--config", str(config), "--port", str(port)]
+    return start_process(argv, log, f"http://127.0.0.1:{port}/healthz", STARTUP_S)
 
 
 def stop_server(proc: subprocess.Popen[bytes]) -> None:
     """Terminate, kill after 10 s, and check the process is gone."""
-    if proc.poll() is None:
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=10)
+    stop_process(proc)
     assert proc.returncode is not None
 
 
@@ -156,7 +122,7 @@ def _upstream_ready() -> None:
 def test_serve_that_exits_is_reported(tmp_path: Path) -> None:
     config = tmp_path / "bad.yaml"
     config.write_text("detection:\n  ner: sometimes\n")
-    with pytest.raises(RuntimeError, match=r"exited with code [1-9]"):
+    with pytest.raises(LoadError, match=r"exited with code [1-9]"):
         start_server(config, tmp_path / "bad.log", _free_port())
 
 
