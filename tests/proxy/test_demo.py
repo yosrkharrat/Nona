@@ -96,11 +96,11 @@ def test_page_loads_nothing_from_elsewhere_and_runs_no_inline_code() -> None:
     html = _asset("index.html")
     assert "http://" not in html
     assert "https://" not in html
-    assert re.search(r"<script[^>]*>\s*[^<\s]", html) is None  # every <script> is empty: src only
-    assert re.search(r"\son[a-z]+\s*=", html) is None  # no inline event handlers
+    assert re.search(r"<script[^>]*>\s*[^<\s]", html, re.IGNORECASE) is None  # every <script>: src only
+    assert re.search(r"\son[a-z]+\s*=", html, re.IGNORECASE) is None  # no inline event handlers
     assert '<script src="/demo/demo.js" defer></script>' in html
     assert '<link rel="stylesheet" href="/demo/demo.css">' in html
-    assert re.search(r'<textarea[^>]*dir="auto"', html)
+    assert re.search(r'<textarea[^>]*dir="auto"', html, re.IGNORECASE)
 
 
 def test_script_inserts_text_only_and_never_uses_offsets() -> None:
