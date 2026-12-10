@@ -1,0 +1,116 @@
+"""The workflows, read as data (S8 spec §5.3, ADR-0007): pinned actions everywhere; in release.yml no caches,
+one approval before every public write, and nothing that publishes outside a `v*` tag push."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOWS = ROOT / ".github" / "workflows"
+RELEASE = WORKFLOWS / "release.yml"
+PUBLISH = "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')"
+WRITES = {"id-token", "packages", "attestations", "contents"}
+
+
+def _load(path: Path) -> dict[str, Any]:
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["on"] = data.pop(True, data.get("on"))  # YAML 1.1 reads the `on:` key as True
+    return data
+
+
+def _steps(workflow: dict[str, Any]) -> list[dict[str, Any]]:
+    return [step for job in workflow["jobs"].values() for step in job.get("steps", [])]
+
+
+def _writes(job: dict[str, Any]) -> set[str]:
+    return {scope for scope, level in (job.get("permissions") or {}).items() if level == "write"}
+
+
+@pytest.fixture(scope="module")
+def release() -> dict[str, Any]:
+    return _load(RELEASE)
+
+
+@pytest.mark.parametrize("path", sorted(WORKFLOWS.glob("*.yml")), ids=lambda p: p.name)
+def test_actions_pinned_by_sha_and_read_only_by_default(path: Path) -> None:
+    workflow = _load(path)
+    assert workflow["permissions"] == {"contents": "read"}
+    for step in _steps(workflow):
+        if "uses" in step:
+            assert re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", step["uses"]), step["uses"]
+
+
+def test_triggers(release: dict[str, Any]) -> None:
+    on = release["on"]
+    assert on["push"] == {"tags": ["v*"]}
+    assert set(on["pull_request"]["paths"]) == {
+        ".github/workflows/release.yml",
+        "tools/release_check.py",
+        "CHANGELOG.md",
+    }
+    assert "workflow_dispatch" in on
+
+
+def test_no_caches(release: dict[str, Any]) -> None:
+    for step in _steps(release):
+        uses = step.get("uses", "")
+        assert not uses.startswith("actions/cache"), uses
+        if uses.startswith("astral-sh/setup-uv"):
+            assert step["with"]["enable-cache"] is False
+        if uses.startswith("actions/checkout"):
+            assert step["with"]["persist-credentials"] is False
+        assert "cache-from" not in step.get("run", "")
+        assert "cache-to" not in step.get("run", "")
+
+
+def test_job_order(release: dict[str, Any]) -> None:
+    needs = {name: set(job.get("needs", [])) for name, job in release["jobs"].items()}
+    assert needs == {
+        "verify": set(),
+        "dist": {"verify"},
+        "image": {"verify"},
+        "manifest": {"verify", "dist", "image"},
+        "pypi": {"verify", "dist", "manifest"},
+        "release": {"verify", "dist", "manifest", "pypi"},
+    }
+
+
+def test_publishing_jobs_only_on_a_tag_push(release: dict[str, Any]) -> None:
+    for name, job in release["jobs"].items():
+        if name == "image":
+            continue
+        if _writes(job) & WRITES:
+            assert job.get("if") == PUBLISH, name
+
+
+def test_image_pushes_only_on_a_tag_push(release: dict[str, Any]) -> None:
+    image = release["jobs"]["image"]
+    assert _writes(image) == {"packages"}
+    for step in image["steps"]:
+        run = step.get("run", "")
+        if "docker login" in run or "push=true" in run:
+            assert step.get("if") == PUBLISH, step.get("name")
+
+
+def test_one_approval_gate_then_pypi(release: dict[str, Any]) -> None:
+    jobs = release["jobs"]
+    assert jobs["manifest"]["environment"] == "release"
+    assert jobs["pypi"]["environment"]["name"] == "pypi"
+    assert _writes(jobs["pypi"]) == {"id-token"}
+    assert _writes(jobs["release"]) == {"contents"}
+    assert "environment" not in jobs["release"]
+    assert not _writes(jobs["verify"])
+    assert not _writes(jobs["dist"])
+
+
+def test_nothing_signs_or_attests_before_the_gate(release: dict[str, Any]) -> None:
+    for name in ("verify", "dist", "image"):
+        for step in release["jobs"][name]["steps"]:
+            text = f"{step.get('uses', '')} {step.get('run', '')}"
+            for word in ("cosign", "attest", "pypi-publish", "gh release"):
+                assert word not in text, (name, word)
