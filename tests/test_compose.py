@@ -124,7 +124,12 @@ def test_recent_traces_panel_settings_are_pinned() -> None:
     # is hidden (the trace ID opens the spans). It doesn't run Grafana: after a version bump, look again.
     dashboard = json.loads((DEMO / "grafana" / "nona.json").read_text(encoding="utf-8"))
     (panel,) = [p for p in dashboard["panels"] if p["title"] == "Recent traces"]
-    assert panel["targets"][0]["query"].endswith(" with (most_recent=true)")
-    assert "timeFrom" not in panel  # follows the dashboard's time picker
+    (target,) = panel["targets"]
+    assert target["query"] == (
+        '{resource.service.name="nona" && name="nona.request" && span.nona.route="/v1/chat/completions"}'
+        " with (most_recent=true)"
+    )
+    assert target["limit"] == 20  # the description says 20
+    assert not {"timeFrom", "timeShift"} & (panel.keys() | target.keys())  # follows the time picker
     assert panel["options"]["sortBy"] == [{"displayName": "Start time", "desc": True}]
     assert panel["transformations"] == [{"id": "organize", "options": {"excludeByName": {"nested": True}}}]

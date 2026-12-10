@@ -492,7 +492,7 @@
         "type": "tempo",
         "uid": "tempo"
       },
-      "description": "The 20 newest requests in the range, newest first. Open a trace ID for its spans, one per pipeline stage; attributes are enums only (ADR-0005).",
+      "description": "The 20 newest chat completion requests in the range, newest first. Open a trace ID for its spans, one per pipeline stage; attributes are enums only (ADR-0005).",
       "gridPos": {
         "x": 0,
         "y": 28,
