@@ -6,6 +6,8 @@ workflow checks before it builds anything.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-10
+
 ### Fixed
 - The first request after `nona serve` started could fail closed (`504 nona_detector_timeout`): the model's first
   detection is slow, over the 2 s deadline in the image. Detection now runs once on a synthetic text before the
