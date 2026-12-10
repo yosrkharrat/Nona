@@ -203,15 +203,18 @@ def test_outcomes_and_request_id_on_errors(
     assert not upstream.calls
 
 
-def test_detection_routes_count_every_outcome_from_zero() -> None:
-    # #187: a series that first appears at 1 (an event before Prometheus's first scrape) is invisible to
-    # `increase()`, so the dashboard showed 0 fail-closed after one. The detection routes start every
-    # outcome at 0; other routes still appear on first use.
+def test_chat_route_counts_every_outcome_from_zero() -> None:
+    # #187: a series that first appears at 1 is invisible to `increase()`, so the dashboard showed 0
+    # fail-closed after one. The chat route starts every outcome at 0: once Prometheus has scraped those,
+    # a first fail-closed counts. Other routes (the inspection one may not even be served) appear on use.
     registry = Telemetry().metrics.registry
-    for route in ("/v1/chat/completions", "/v1/nona/anonymize"):
-        for result in Outcome:
-            assert registry.get_sample_value("nona_requests_total", {"route": route, "outcome": result}) == 0
-    assert registry.get_sample_value("nona_requests_total", {"route": "/healthz", "outcome": "ok"}) is None
+    for result in Outcome:
+        sample = registry.get_sample_value(
+            "nona_requests_total", {"route": "/v1/chat/completions", "outcome": result}
+        )
+        assert sample == 0
+    for route in ("/v1/nona/anonymize", "/healthz"):
+        assert registry.get_sample_value("nona_requests_total", {"route": route, "outcome": "ok"}) is None
 
 
 def test_upstream_error_outcome(upstream: respx.MockRouter) -> None:

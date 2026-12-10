@@ -81,8 +81,9 @@ class Outcome(StrEnum):
 
 
 FAILED = frozenset({Outcome.FAIL_CLOSED, Outcome.UPSTREAM_ERROR, Outcome.INTERNAL_ERROR})  # span status ERROR
-# The routes that run detection: their request counters start at 0 for every outcome.
-DETECTION_ROUTES = ("/v1/chat/completions", "/v1/nona/anonymize")
+# Request counters that start at 0 for every outcome (#187): the chat route, always served. A series first
+# seen at 1 is invisible to `increase()`; from 0, an outcome counts once Prometheus has scraped the zero.
+ZERO_ROUTES = ("/v1/chat/completions",)
 
 
 class ProxyStage(StrEnum):
@@ -335,7 +336,7 @@ class Metrics:
         self.requests = Counter(
             "nona_requests", "Requests by route and outcome.", ["route", "outcome"], registry=self.registry
         )
-        for route in DETECTION_ROUTES:  # from 0, so a first fail-closed shows in `increase()` (#187)
+        for route in ZERO_ROUTES:
             for result in Outcome:
                 self.requests.labels(route, result.value)
         self.entities = Counter(

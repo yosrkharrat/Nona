@@ -269,6 +269,7 @@ def _load(path: Path | None, *, serving: bool = False) -> Loaded | int:
 def _serve(args: argparse.Namespace) -> int:
     import dataclasses
 
+    from nona.core.pipeline import DetectorError
     from nona.serve import run
 
     loaded = _load(args.config, serving=True)
@@ -284,7 +285,11 @@ def _serve(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
     server = loaded.config.server
-    run(loaded, host=server.host, port=args.port or server.port)
+    try:
+        run(loaded, host=server.host, port=args.port or server.port)
+    except DetectorError as exc:  # the warm-up (#187): names the recognizer only, never the text
+        print(f"error: {exc}; the port wasn't opened", file=sys.stderr)
+        return 1
     return 0
 
 

@@ -1,7 +1,7 @@
 """`nona serve` (02 §4, #114): a loaded config (`nona.config.build`, model included) handed to uvicorn.
 
-The model loads before this runs, and every profile detects once on a fixed synthetic text before the port
-opens (#187): a model's first detection is far slower than the next ones (over the 2 s detection deadline in
+The model loads before this runs, and detection runs once on a fixed synthetic text before the port opens
+(#187): a model's first detection is far slower than the next ones (over the 2 s detection deadline in
 the image), and it shouldn't be a client's request that fails closed for it. Nothing uvicorn or a library
 prints may carry request text (FR-19, deep dive G):
 
@@ -85,17 +85,17 @@ def _loopback_bind(host: str) -> bool:
 
 
 def warm_up(loaded: Loaded, telemetry: Telemetry) -> None:
-    """Every profile detects `WARMUP_TEXT` once, outside any deadline and any request metric. An exception
-    propagates: a detector failing here would fail every request closed, so the port shouldn't open."""
+    """The default profile detects `WARMUP_TEXT` once, outside any deadline and any request metric. One is
+    enough: every profile shares the recognizers (the model) and the detection cache. An exception propagates:
+    a detector failing here would fail every request closed, so the port shouldn't open."""
     start = time.perf_counter()
-    for profile in loaded.profiles.values():
-        profile.anonymize(WARMUP_TEXT)
+    loaded.profiles["default"].anonymize(WARMUP_TEXT)
     telemetry.log.info("warmup", duration_ms=round((time.perf_counter() - start) * 1000))
 
 
 def run(loaded: Loaded, *, host: str, port: int, uvicorn_run: Callable[..., Any] | None = None) -> None:
     """Logs the startup (the config file, or `defaults`), warns under `detection.ner: disabled` and on a
-    host that isn't loopback (NFR-4), warms every profile up, then serves until stopped."""
+    host that isn't loopback (NFR-4), warms detection up, then serves until stopped."""
     if uvicorn_run is None:
         import uvicorn
 

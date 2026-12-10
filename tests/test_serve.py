@@ -86,11 +86,12 @@ def test_defaults_logged_without_file(capsys: pytest.CaptureFixture[str]) -> Non
     assert startup["config"] == "defaults"
 
 
-def test_every_profile_detects_once_before_the_port_opens(
+def test_default_profile_detects_once_before_the_port_opens(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # #187: the first detection after the model loads is slow (over the 2 s deadline in the image), so a
-    # client's first request failed closed. Serving starts only after each profile has detected once.
+    # client's first request failed closed. Serving starts only after one detection. One is enough: the
+    # profiles share the recognizers (the model) and the detection cache, so a second would be a cache hit.
     loaded = _loaded(tmp_path, "detection:\n  ner: disabled\npolicies:\n  strict:\n    PERSON: redact\n")
     events: list[str] = []
     for name, profile in loaded.profiles.items():
@@ -105,8 +106,7 @@ def test_every_profile_detects_once_before_the_port_opens(
         events.append("serving")
 
     run(loaded, host="127.0.0.1", port=8787, uvicorn_run=uvicorn_run)
-    assert sorted(events[:-1]) == ["default", "strict"]
-    assert events[-1] == "serving"
+    assert events == ["default", "serving"]
 
 
 def test_warm_up_logged(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

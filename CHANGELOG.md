@@ -8,10 +8,11 @@ workflow checks before it builds anything.
 
 ### Fixed
 - The first request after `nona serve` started could fail closed (`504 nona_detector_timeout`): the model's first
-  detection is slow, over the 2 s deadline in the image. Every profile now detects a synthetic text once before
-  the port opens, logged as a `warmup` event ([#187](https://github.com/yosrkharrat/Nona/issues/187)).
-- `nona_requests_total` starts at 0 for every outcome on the detection routes, so a fail-closed request before
-  Prometheus's first scrape still shows on the dashboard (#187).
+  detection is slow, over the 2 s deadline in the image. Detection now runs once on a synthetic text before the
+  port opens, logged as a `warmup` event; if it fails, `nona serve` exits with an error instead of serving
+  ([#187](https://github.com/yosrkharrat/Nona/issues/187)).
+- `nona_requests_total` starts at 0 for every outcome on the chat route, so a first fail-closed request counts
+  in `increase()` once Prometheus has scraped the zero (a request before the first scrape still doesn't) (#187).
 
 ## [0.1.0] - 2026-12-10
 
