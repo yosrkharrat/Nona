@@ -3,8 +3,11 @@
 Through Nona the mock sees placeholders and quotes them; Nona restores them, so the client gets its own words
 back, and the reply it keeps in its history is new to the proxy, with the same personal data (spec §4.1).
 
-`python -m nona.bench.load.mock --port P` serves it on 127.0.0.1. `GET /stats` says how many completions it
-answered, so the driver can check every successful request reached it.
+`python -m nona.bench.load.mock --port P` serves it on 127.0.0.1; `--host 0.0.0.0` is for a container only
+(the Compose demo, where the mock is reached by service name and never published). `GET /stats` says how many
+completions it answered, so the driver can check every successful request reached it; `GET /last` returns the
+last request body it got, to loopback callers only, so the image's smoke check (run inside the mock's
+container) sees what Nona actually sent upstream (S8 spec §5.2).
 """
 
 from __future__ import annotations
@@ -13,9 +16,10 @@ import argparse
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 
 from nona.bench.restoration import completion_json
+from nona.proxy.inspect import is_loopback
 
 
 def reply_text(body: Mapping[str, Any]) -> str:
@@ -54,16 +58,25 @@ def mock_app() -> FastAPI:
     async def stats() -> dict[str, int]:  # pyright: ignore[reportUnusedFunction]
         return {"received": app.state.received}
 
+    @app.get("/last")
+    async def last(request: Request) -> dict[str, Any]:  # pyright: ignore[reportUnusedFunction]
+        # Loopback only: in the Compose demo the mock listens on every interface, and the last body is what
+        # Nona sent upstream, so a leaked mention would be readable from any container on the network.
+        if not is_loopback(request.client.host if request.client else None):
+            raise HTTPException(status_code=404)
+        return {"body": app.state.last_body}
+
     return app
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m nona.bench.load.mock", description=__doc__)
+    parser.add_argument("--host", default="127.0.0.1", help="address to bind (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, required=True)
     args = parser.parse_args(argv)
     import uvicorn
 
-    uvicorn.run(mock_app(), host="127.0.0.1", port=args.port, log_level="warning", access_log=False)
+    uvicorn.run(mock_app(), host=args.host, port=args.port, log_level="warning", access_log=False)
     return 0
 
 

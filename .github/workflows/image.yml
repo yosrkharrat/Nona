@@ -1,0 +1,93 @@
+# Builds the release image on PRs that touch it and checks it works as shipped (S8 spec §5.2). linux/amd64 only,
+# nothing pushed. The release itself (release.yml) builds both architectures from the tag.
+#
+# A narrow exception to "the image is built only on releases" (ADR-0007): a broken Dockerfile shows up here, not
+# on the tag. It can't be a required check, because it only runs on the PRs that touch these paths, so a red run
+# is held by review: don't merge over it.
+name: Image
+
+on:
+  pull_request:
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - pyproject.toml
+      - uv.lock
+      # src/** and the dev data too, so a detection change meets the reference in the PR that makes it (where the
+      # reference is remade on purpose), not in a later PR that touches the Dockerfile.
+      - src/**
+      - deploy/**
+      - bench/data/dev.jsonl
+      - bench/data/answers/dev.jsonl
+      - results/reference/**
+      - .github/workflows/image.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    name: Image check
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      IMAGE: nona:check
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Build
+        env:
+          PR: ${{ github.event.pull_request.number || 'manual' }}
+        run: |
+          docker build --pull --no-cache \
+            --build-arg VERSION="pr-$PR" \
+            --build-arg REVISION="$GITHUB_SHA" \
+            -t "$IMAGE" .
+
+      - name: Size (NFR-8)
+        run: |
+          unpacked=$(docker image inspect -f '{{.Size}}' "$IMAGE")
+          compressed=$(docker save "$IMAGE" | gzip -6 | wc -c)
+          echo "unpacked:   $((unpacked / 1000000)) MB"
+          echo "compressed: $((compressed / 1000000)) MB (gzip estimate; release.yml measures the registry's)"
+          {
+            echo "### Image size"
+            echo "- unpacked: $((unpacked / 1000000)) MB"
+            echo "- compressed (gzip estimate): $((compressed / 1000000)) MB, NFR-8 limit 1500 MB"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Runs as UID 10001
+        run: test "$(docker run --rm --entrypoint id "$IMAGE" -u)" = 10001
+
+      - name: Masked round trip through the load mock
+        run: |
+          docker network create nona-check
+          docker run -d --name mock --network nona-check --entrypoint python "$IMAGE" \
+            -m nona.bench.load.mock --host 0.0.0.0 --port 8000
+          docker run -d --name nona --network nona-check -p 127.0.0.1:8787:8787 "$IMAGE" \
+            serve --config /etc/nona/nona.yaml --upstream http://mock:8000/v1
+          python3 deploy/docker/smoke.py --mock-container mock
+
+      - name: Logs on failure
+        if: failure()
+        run: |
+          docker logs nona || true
+          docker logs mock || true
+
+      # The "as shipped" check: the same counts as the dev reference made on the Mac (results/reference/README.md).
+      # dev only; `test` is never run here.
+      - name: Dev benchmark inside the image matches the reference
+        run: |
+          docker rm -f nona mock
+          mkdir -p "$RUNNER_TEMP/run" && chmod 777 "$RUNNER_TEMP/run"
+          docker run --rm -v "$PWD/bench/data:/data:ro" -v "$RUNNER_TEMP/run:/out" "$IMAGE" \
+            bench --data /data --split dev --systems nona-ner --out /out
+          docker run --rm -v "$PWD/results/reference:/ref:ro" -v "$RUNNER_TEMP/run:/out:ro" \
+            --entrypoint python "$IMAGE" -m nona.bench.reference --reference /ref --run /out

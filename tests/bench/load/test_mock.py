@@ -92,3 +92,54 @@ def test_mock_reply_comes_back_restored() -> None:
     assert response.json()["choices"][0]["message"]["content"] == f"Noted: «{text}»"
     assert upstream.state.received == 1
     assert "sami.bensalah@example.tn" not in json.dumps(upstream.state.last_body)
+
+
+def _served_host(monkeypatch: Any, argv: list[str]) -> str:
+    import uvicorn
+
+    from nona.bench.load import mock
+
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: seen.update(kwargs))  # pyright: ignore[reportUnknownLambdaType]
+    assert mock.main(argv) == 0
+    return seen["host"]
+
+
+def test_main_binds_loopback_by_default(monkeypatch: Any) -> None:
+    assert _served_host(monkeypatch, ["--port", "8000"]) == "127.0.0.1"
+
+
+def test_main_binds_given_host(monkeypatch: Any) -> None:
+    assert _served_host(monkeypatch, ["--host", "0.0.0.0", "--port", "8000"]) == "0.0.0.0"  # noqa: S104
+
+
+def test_mock_last_returns_the_last_body() -> None:
+    """The image's smoke check reads what actually went upstream (S8 spec §5.2)."""
+    app = mock_app()
+    first = {"model": "load", "messages": [{"role": "user", "content": "PERSON_1 a3tih PHONE_1"}]}
+    second = {"model": "load", "messages": [{"role": "user", "content": "baad"}]}
+    responses = _post_all(
+        app,
+        [
+            ("GET", "/last", None),
+            ("POST", "/v1/chat/completions", first),
+            ("GET", "/last", None),
+            ("POST", "/v1/chat/completions", second),
+            ("GET", "/last", None),
+        ],
+    )
+    assert responses[0].json() == {"body": None}
+    assert responses[2].json() == {"body": first}
+    assert responses[4].json() == {"body": second}
+
+
+def test_mock_last_answers_loopback_only() -> None:
+    """In Compose the mock listens on every interface: another container must not read the last body."""
+    app = mock_app()
+
+    async def go() -> httpx.Response:
+        transport = httpx.ASGITransport(app=app, client=("172.18.0.5", 40000))
+        async with httpx.AsyncClient(transport=transport, base_url="http://mock") as client:
+            return await client.get("/last")
+
+    assert anyio.run(go).status_code == 404

@@ -1,0 +1,20 @@
+# Only what the image build needs goes into the context (S8 spec §5.1).
+.git
+.github
+.claude
+.superpowers
+.venv*
+.env*
+**/__pycache__
+**/.pytest_cache
+.ruff_cache
+.coverage
+bench/data
+bench/llmguard
+results
+tests
+docs
+load
+dist
+build
+models
