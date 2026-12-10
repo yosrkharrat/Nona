@@ -1,0 +1,46 @@
+# OpenSSF Scorecard (S8 spec §5.5, ADR-0007): checks this repository's supply-chain practices, publishes the
+# results for the README badge, and lists findings under Security → Code scanning. Not a required check.
+#
+# api.scorecard.dev only accepts results from a job without `run` steps, env, containers or services, using only
+# approved actions, on the default branch (tests/tools/test_release_workflow.py holds it to that). It runs with
+# the plain GITHUB_TOKEN: no stored token (ADR-0007), so Branch-Protection may score as inconclusive.
+name: Scorecard
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "27 6 * * 1" # Mondays
+  branch_protection_rule:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scorecard-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analysis:
+    name: Scorecard analysis
+    if: github.event.repository.default_branch == github.ref_name
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write # upload the SARIF to code scanning
+      id-token: write # publish the results (the badge) with this workflow's identity
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: true
+          fail_on_publish_error: true # a rejected publish fails the run instead of a silent stale badge
+      - uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        if: always() # the findings still reach code scanning when publishing failed
+        with:
+          sarif_file: results.sarif

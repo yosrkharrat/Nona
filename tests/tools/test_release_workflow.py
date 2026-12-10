@@ -146,3 +146,48 @@ def test_ci_checks_the_changelog_heading_on_every_pr() -> None:
     """A release PR that bumps the version without a changelog heading goes red in its own PR."""
     lint = _load(WORKFLOWS / "ci.yml")["jobs"]["lint"]
     assert any("tools/release_check.py --rehearsal" in s.get("run", "") for s in lint["steps"])
+
+
+def test_scorecard_publishes_with_job_level_writes_only() -> None:
+    """Scorecard (S8 spec §5.5): read-only by default, the two writes it needs on its job, results published
+    for the badge and uploaded to code scanning."""
+    scorecard = _load(WORKFLOWS / "scorecard.yml")
+    on = scorecard["on"]
+    assert on["push"] == {"branches": ["main"]}
+    assert "schedule" in on
+    assert "branch_protection_rule" in on
+    (job,) = scorecard["jobs"].values()
+    assert job["permissions"] == {"contents": "read", "security-events": "write", "id-token": "write"}
+    analysis = next(s for s in job["steps"] if s.get("uses", "").startswith("ossf/scorecard-action"))
+    assert analysis["with"]["publish_results"] is True
+    assert any(s.get("uses", "").startswith("github/codeql-action/upload-sarif") for s in job["steps"])
+    checkout = next(s for s in job["steps"] if s.get("uses", "").startswith("actions/checkout"))
+    assert checkout["with"]["persist-credentials"] is False
+
+
+def test_readme_shows_the_scorecard_badge() -> None:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "https://api.scorecard.dev/projects/github.com/yosrkharrat/Nona/badge" in readme
+
+
+def test_scorecard_job_meets_the_publishing_restrictions() -> None:
+    """api.scorecard.dev rejects results from a job with `run` steps, env, containers or unapproved actions,
+    and takes the default branch only; a rejected publish must fail the run, not just warn."""
+    scorecard = _load(WORKFLOWS / "scorecard.yml")
+    assert "env" not in scorecard
+    assert "defaults" not in scorecard
+    assert scorecard["concurrency"]["cancel-in-progress"] is True
+    (job,) = scorecard["jobs"].values()
+    assert job["if"] == "github.event.repository.default_branch == github.ref_name"
+    for key in ("env", "defaults", "container", "services"):
+        assert key not in job, key
+    approved = ("actions/checkout@", "actions/upload-artifact@", "github/codeql-action/upload-sarif@")
+    approved += ("ossf/scorecard-action@", "step-security/harden-runner@")
+    for step in job["steps"]:
+        assert "run" not in step
+        assert step["uses"].startswith(approved), step["uses"]
+        assert not step["uses"].startswith("actions/cache")
+    analysis = next(s for s in job["steps"] if s["uses"].startswith("ossf/scorecard-action"))
+    assert analysis["with"]["fail_on_publish_error"] is True
+    upload = next(s for s in job["steps"] if s["uses"].startswith("github/codeql-action/upload-sarif"))
+    assert upload["if"] == "always()"
