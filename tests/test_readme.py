@@ -66,11 +66,25 @@ def test_versions_in_the_commands_follow_pyproject() -> None:
         assert set(found) == {_version()}, (title, found)
 
 
-def test_links_work_on_the_pypi_page() -> None:
-    """PyPI renders this README without the repository: the GIF and the new sections use absolute links."""
-    assert "](docs/media/demo.gif)" not in README
-    for title in ("Try it", "Verify a release"):
-        links = re.findall(r"\]\(([^)]+)\)", _section(title))
-        assert links, title
-        for link in links:
-            assert link.startswith("https://"), (title, link)
+def _pypi_description() -> str:
+    """README.md as PyPI gets it: the build applies pyproject's fancy-pypi-readme substitutions."""
+    hook = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["hatch"]["metadata"]
+    config = hook["hooks"]["fancy-pypi-readme"]
+    assert [f["path"] for f in config["fragments"]] == ["README.md"]
+    text = README
+    for sub in config["substitutions"]:
+        text = re.sub(sub["pattern"], sub["replacement"], text)
+    return text
+
+
+def test_every_link_works_on_the_pypi_page() -> None:
+    """PyPI renders the description without the repository: every link and image must be absolute."""
+    description = _pypi_description()
+    targets = re.findall(r"\]\(([^)\s]+)\)", description)
+    assert len(targets) > 20
+    for target in targets:
+        assert target.startswith("https://"), target
+    assert (
+        "https://github.com/yosrkharrat/Nona/blob/main/docs/adr/0007-release-supply-chain.md" in description
+    )
+    assert "https://github.com/yosrkharrat/Nona#results" in description

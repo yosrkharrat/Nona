@@ -3,7 +3,7 @@
 name = "nona-proxy"
 version = "0.1.0"
 description = "Local proxy that pseudonymizes personal data before it reaches an LLM, and restores it in the answer."
-readme = "README.md"
+dynamic = ["readme"]  # README.md with absolute links, for PyPI (fancy-pypi-readme below)
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
@@ -100,8 +100,24 @@ url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
 [build-system]
-requires = ["hatchling>=1.26"]
+requires = ["hatchling>=1.26", "hatch-fancy-pypi-readme==25.1.0"]
 build-backend = "hatchling.build"
+
+# PyPI renders the description without the repository: relative links and anchors become absolute GitHub links
+# at build time (tests/test_readme.py applies the same rules and checks every link).
+[tool.hatch.metadata.hooks.fancy-pypi-readme]
+content-type = "text/markdown"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
+path = "README.md"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '\]\(#'
+replacement = '](https://github.com/yosrkharrat/Nona#'
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '\]\((?!https?://|#)([^)\s]+)\)'
+replacement = '](https://github.com/yosrkharrat/Nona/blob/main/\1)'
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/nona"]

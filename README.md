@@ -38,7 +38,9 @@ from openai import OpenAI
 client = OpenAI(base_url="http://127.0.0.1:8787/v1")  # your OPENAI_API_KEY as usual
 reply = client.chat.completions.create(
     model="gpt-4o-mini",
-    messages=[{"role": "user", "content": "Rédige un mail pour Camille Martin, son numéro est le 22 123 456"}],
+    messages=[
+        {"role": "user", "content": "Rédige un mail pour Camille Martin, son numéro est le 22 123 456"}
+    ],
 )
 print(reply.choices[0].message.content)  # the model saw PERSON_1 and PHONE_1; you read the names
 ```
@@ -96,8 +98,7 @@ identify someone without any name ([threat model](docs/design/01-requirements.md
   closed (504) from 8 concurrent clients ([#166](https://github.com/yosrkharrat/Nona/issues/166)).
 - Stateless (v0.1): the proxy restores the answers that go through it, but outside Python there is no way to
   restore a placeholder later, in another request ([02 §2](docs/design/02-api.md#2-inspection-api)).
-- Images are refused (422) by default rather than sent unscanned (`on_image: passthrough` sends them as they
-  are); audio and file parts are always refused.
+- Images, audio and file parts are refused (422) rather than sent unscanned.
 - The inspection API and the `/demo` page answer local callers only. Through Docker's default port mapping they
   answer 404; `--network host`, rootless Podman or a reverse proxy on the same machine can make every caller
   look local, so turn them off there (`server.inspection_api: false`).
@@ -116,7 +117,7 @@ the maintainer included, holds a key that can sign one: signatures and attestati
 short-lived OIDC identity. Check that what you run came from there:
 
 ```bash
-# The image: signed by this repository's release workflow, run for the v0.1.0 tag (needs cosign)
+# The image: signed by this repository's release workflow, run for this release's tag (needs cosign)
 cosign verify ghcr.io/yosrkharrat/nona:0.1.0 \
   --certificate-identity https://github.com/yosrkharrat/Nona/.github/workflows/release.yml@refs/tags/v0.1.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
