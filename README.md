@@ -1,5 +1,7 @@
 # Nona
 
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/yosrkharrat/Nona/badge)](https://scorecard.dev/viewer/?uri=github.com/yosrkharrat/Nona)
+
 **A local proxy that strips personal data before it reaches an LLM, and puts it back in the answer.**
 Built for messy, mixed-language text: French, English, Arabic, Tunisian Darija, Arabizi.
 
