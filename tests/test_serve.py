@@ -14,7 +14,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from nona.config import Loaded, build, load_config
-from nona.serve import SafeFormatter, run, safe_logging
+from nona.serve import WARMUP_TEXT, SafeFormatter, run, safe_logging
 
 
 @pytest.fixture(autouse=True)
@@ -84,6 +84,55 @@ def test_defaults_logged_without_file(capsys: pytest.CaptureFixture[str]) -> Non
     run(loaded, host="127.0.0.1", port=8787, uvicorn_run=FakeUvicorn())
     startup = next(line for line in _lines(capsys.readouterr().err) if line["event"] == "startup")
     assert startup["config"] == "defaults"
+
+
+def test_default_profile_detects_once_before_the_port_opens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #187: the first detection after the model loads is slow (over the 2 s deadline in the image), so a
+    # client's first request failed closed. Serving starts only after one detection. One is enough: the
+    # profiles share the recognizers (the model) and the detection cache, so a second would be a cache hit.
+    loaded = _loaded(tmp_path, "detection:\n  ner: disabled\npolicies:\n  strict:\n    PERSON: redact\n")
+    events: list[str] = []
+    for name, profile in loaded.profiles.items():
+        original = profile.anonymize
+        monkeypatch.setattr(
+            profile,
+            "anonymize",
+            lambda text, name=name, original=original: events.append(name) or original(text),
+        )
+
+    def uvicorn_run(app: FastAPI, **options: Any) -> None:
+        events.append("serving")
+
+    run(loaded, host="127.0.0.1", port=8787, uvicorn_run=uvicorn_run)
+    assert events == ["default", "serving"]
+    cache = loaded.profiles["strict"].cache  # shared: the other profile's first detection is already done
+    hits = cache.hits
+    loaded.profiles["strict"].anonymize(WARMUP_TEXT)
+    assert cache.hits == hits + 1
+
+
+def test_warm_up_logged(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    run(_loaded(tmp_path), host="127.0.0.1", port=8787, uvicorn_run=FakeUvicorn())
+    lines = _lines(capsys.readouterr().err)
+    warmup = next(line for line in lines if line["event"] == "warmup")
+    assert isinstance(warmup["duration_ms"], int)
+    assert "dropped_fields" not in warmup
+
+
+def test_failed_warm_up_stops_the_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A detector that fails here would fail every request closed: better not to open the port at all.
+    loaded = _loaded(tmp_path)
+
+    def broken(text: str) -> None:
+        raise RuntimeError("detector broken")
+
+    monkeypatch.setattr(loaded.profiles["default"], "anonymize", broken)
+    fake = FakeUvicorn()
+    with pytest.raises(RuntimeError):
+        run(loaded, host="127.0.0.1", port=8787, uvicorn_run=fake)
+    assert fake.app is None
 
 
 @pytest.mark.parametrize(

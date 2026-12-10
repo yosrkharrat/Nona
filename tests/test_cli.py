@@ -8,6 +8,7 @@ import pytest
 
 from nona import __version__
 from nona.cli import main
+from nona.core.pipeline import DetectorError
 
 
 def test_version_flag_prints_package_version(capsys: pytest.CaptureFixture[str]) -> None:
@@ -47,6 +48,24 @@ def _config(tmp_path: Path, text: str = DISABLED) -> str:
     path = tmp_path / "nona.yaml"
     path.write_text(text, encoding="utf-8")
     return str(path)
+
+
+def test_serve_warm_up_failure_exits_cleanly(
+    tmp_path: Path, served: _Calls, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # #187: a detector failing on the warm-up would fail every request closed. The port never opens, and the
+    # error names the recognizer only, like `nona scan`, instead of a traceback.
+    def broken(self: object, text: str) -> None:
+        raise DetectorError("ner") from RuntimeError("inner detail")
+
+    monkeypatch.setattr("nona.core.pipeline.Nona.anonymize", broken)
+    assert main(["serve", "--config", _config(tmp_path)]) == 1
+    err = capsys.readouterr().err
+    assert "error: recognizer 'ner' failed" in err
+    assert "detection.ner: disabled" in err  # the way out, as when the model fails to load
+    assert "inner detail" not in err
+    assert "Traceback" not in err
+    assert not served.calls
 
 
 def test_serve_missing_config(tmp_path: Path, served: _Calls, capsys: pytest.CaptureFixture[str]) -> None:
