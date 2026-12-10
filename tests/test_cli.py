@@ -62,6 +62,7 @@ def test_serve_warm_up_failure_exits_cleanly(
     assert main(["serve", "--config", _config(tmp_path)]) == 1
     err = capsys.readouterr().err
     assert "error: recognizer 'ner' failed" in err
+    assert "detection.ner: disabled" in err  # the way out, as when the model fails to load
     assert "inner detail" not in err
     assert "Traceback" not in err
     assert not served.calls

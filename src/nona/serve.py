@@ -86,8 +86,9 @@ def _loopback_bind(host: str) -> bool:
 
 def warm_up(loaded: Loaded, telemetry: Telemetry) -> None:
     """The default profile detects `WARMUP_TEXT` once, outside any deadline and any request metric. One is
-    enough: every profile shares the recognizers (the model) and the detection cache. An exception propagates:
-    a detector failing here would fail every request closed, so the port shouldn't open."""
+    enough: every profile shares the recognizers (the model) and the detection cache. An exception propagates,
+    with no retry, like a model that fails to load: a detector failing here would fail requests closed, so the
+    port doesn't open."""
     start = time.perf_counter()
     loaded.profiles["default"].anonymize(WARMUP_TEXT)
     telemetry.log.info("warmup", duration_ms=round((time.perf_counter() - start) * 1000))

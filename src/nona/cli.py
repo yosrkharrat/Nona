@@ -288,7 +288,12 @@ def _serve(args: argparse.Namespace) -> int:
     try:
         run(loaded, host=server.host, port=args.port or server.port)
     except DetectorError as exc:  # the warm-up (#187): names the recognizer only, never the text
-        print(f"error: {exc}; the port wasn't opened", file=sys.stderr)
+        hint = (
+            "\n(or set `detection.ner: disabled` in the config to run without it)"
+            if exc.detector == "ner"
+            else ""
+        )
+        print(f"error: {exc}; the port wasn't opened{hint}", file=sys.stderr)
         return 1
     return 0
 

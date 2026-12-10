@@ -14,7 +14,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from nona.config import Loaded, build, load_config
-from nona.serve import SafeFormatter, run, safe_logging
+from nona.serve import WARMUP_TEXT, SafeFormatter, run, safe_logging
 
 
 @pytest.fixture(autouse=True)
@@ -107,6 +107,10 @@ def test_default_profile_detects_once_before_the_port_opens(
 
     run(loaded, host="127.0.0.1", port=8787, uvicorn_run=uvicorn_run)
     assert events == ["default", "serving"]
+    cache = loaded.profiles["strict"].cache  # shared: the other profile's first detection is already done
+    hits = cache.hits
+    loaded.profiles["strict"].anonymize(WARMUP_TEXT)
+    assert cache.hits == hits + 1
 
 
 def test_warm_up_logged(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
