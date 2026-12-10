@@ -1,6 +1,8 @@
 """`nona serve` (02 §4, #114): a loaded config (`nona.config.build`, model included) handed to uvicorn.
 
-The model loads before this runs, so the port opens only once detection is ready. Nothing uvicorn or a library
+The model loads before this runs, and every profile detects once on a fixed synthetic text before the port
+opens (#187): a model's first detection is far slower than the next ones (over the 2 s detection deadline in
+the image), and it shouldn't be a client's request that fails closed for it. Nothing uvicorn or a library
 prints may carry request text (FR-19, deep dive G):
 
 - uvicorn's access log is off: it prints paths and query strings, which can hold anything a client sent;
@@ -16,6 +18,7 @@ from __future__ import annotations
 import ipaddress
 import logging
 import sys
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -25,6 +28,8 @@ from nona.proxy.telemetry import Telemetry
 
 _SHOWN = "uvicorn"  # loggers whose messages are printed: uvicorn's own carry no request content
 _QUIET = ("httpx", "httpcore")  # one line per upstream call at INFO: nothing the operator needs
+# Synthetic (no real person): a name for the NER model, a phone number and an email for the other detectors.
+WARMUP_TEXT = "Bonjour, ici Camille Martin, joignable au 22 123 456 ou à camille.martin@example.com."
 
 
 def _classes(exc: BaseException) -> str:
@@ -79,9 +84,18 @@ def _loopback_bind(host: str) -> bool:
         return False
 
 
+def warm_up(loaded: Loaded, telemetry: Telemetry) -> None:
+    """Every profile detects `WARMUP_TEXT` once, outside any deadline and any request metric. An exception
+    propagates: a detector failing here would fail every request closed, so the port shouldn't open."""
+    start = time.perf_counter()
+    for profile in loaded.profiles.values():
+        profile.anonymize(WARMUP_TEXT)
+    telemetry.log.info("warmup", duration_ms=round((time.perf_counter() - start) * 1000))
+
+
 def run(loaded: Loaded, *, host: str, port: int, uvicorn_run: Callable[..., Any] | None = None) -> None:
     """Logs the startup (the config file, or `defaults`), warns under `detection.ner: disabled` and on a
-    host that isn't loopback (NFR-4), then serves until stopped."""
+    host that isn't loopback (NFR-4), warms every profile up, then serves until stopped."""
     if uvicorn_run is None:
         import uvicorn
 
@@ -96,6 +110,7 @@ def run(loaded: Loaded, *, host: str, port: int, uvicorn_run: Callable[..., Any]
     if not _loopback_bind(host):
         telemetry.log.warning("exposed_host", host_loopback=False)
     try:
+        warm_up(loaded, telemetry)
         app = create_app(settings, loaded.profiles, ner=loaded.ner, telemetry=telemetry)
         uvicorn_run(app, host=host, port=port, access_log=False, log_config=None, server_header=False)
     finally:

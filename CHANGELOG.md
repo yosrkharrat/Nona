@@ -4,6 +4,15 @@ What changed in each release, written by hand from the Conventional Commit histo
 [docs/RELEASING.md](docs/RELEASING.md); each version has a `## [X.Y.Z] - date` heading, which the release
 workflow checks before it builds anything.
 
+## [Unreleased]
+
+### Fixed
+- The first request after `nona serve` started could fail closed (`504 nona_detector_timeout`): the model's first
+  detection is slow, over the 2 s deadline in the image. Every profile now detects a synthetic text once before
+  the port opens, logged as a `warmup` event ([#187](https://github.com/yosrkharrat/Nona/issues/187)).
+- `nona_requests_total` starts at 0 for every outcome on the detection routes, so a fail-closed request before
+  Prometheus's first scrape still shows on the dashboard (#187).
+
 ## [0.1.0] - 2026-12-10
 
 The first release: a local, OpenAI-compatible proxy that pseudonymizes personal data in French, English, Arabic,

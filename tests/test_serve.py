@@ -86,6 +86,51 @@ def test_defaults_logged_without_file(capsys: pytest.CaptureFixture[str]) -> Non
     assert startup["config"] == "defaults"
 
 
+def test_every_profile_detects_once_before_the_port_opens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #187: the first detection after the model loads is slow (over the 2 s deadline in the image), so a
+    # client's first request failed closed. Serving starts only after each profile has detected once.
+    loaded = _loaded(tmp_path, "detection:\n  ner: disabled\npolicies:\n  strict:\n    PERSON: redact\n")
+    events: list[str] = []
+    for name, profile in loaded.profiles.items():
+        original = profile.anonymize
+        monkeypatch.setattr(
+            profile,
+            "anonymize",
+            lambda text, name=name, original=original: events.append(name) or original(text),
+        )
+
+    def uvicorn_run(app: FastAPI, **options: Any) -> None:
+        events.append("serving")
+
+    run(loaded, host="127.0.0.1", port=8787, uvicorn_run=uvicorn_run)
+    assert sorted(events[:-1]) == ["default", "strict"]
+    assert events[-1] == "serving"
+
+
+def test_warm_up_logged(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    run(_loaded(tmp_path), host="127.0.0.1", port=8787, uvicorn_run=FakeUvicorn())
+    lines = _lines(capsys.readouterr().err)
+    warmup = next(line for line in lines if line["event"] == "warmup")
+    assert isinstance(warmup["duration_ms"], int)
+    assert "dropped_fields" not in warmup
+
+
+def test_failed_warm_up_stops_the_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A detector that fails here would fail every request closed: better not to open the port at all.
+    loaded = _loaded(tmp_path)
+
+    def broken(text: str) -> None:
+        raise RuntimeError("detector broken")
+
+    monkeypatch.setattr(loaded.profiles["default"], "anonymize", broken)
+    fake = FakeUvicorn()
+    with pytest.raises(RuntimeError):
+        run(loaded, host="127.0.0.1", port=8787, uvicorn_run=fake)
+    assert fake.app is None
+
+
 @pytest.mark.parametrize(
     ("host", "exposed"),
     [("0.0.0.0", True), ("::1", False), ("localhost", False), ("127.0.0.2", False)],  # noqa: S104

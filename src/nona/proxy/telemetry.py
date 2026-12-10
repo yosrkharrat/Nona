@@ -81,6 +81,8 @@ class Outcome(StrEnum):
 
 
 FAILED = frozenset({Outcome.FAIL_CLOSED, Outcome.UPSTREAM_ERROR, Outcome.INTERNAL_ERROR})  # span status ERROR
+# The routes that run detection: their request counters start at 0 for every outcome.
+DETECTION_ROUTES = ("/v1/chat/completions", "/v1/nona/anonymize")
 
 
 class ProxyStage(StrEnum):
@@ -279,7 +281,9 @@ SPAN_ATTRIBUTES: dict[str, Check] = {
     "nona.dry_run": _boolean,
 }
 LOG_FIELDS: dict[str, Check] = {
-    "event": _one_of(frozenset({"request", "internal_error", "startup", "ner_disabled", "exposed_host"})),
+    "event": _one_of(
+        frozenset({"request", "internal_error", "startup", "ner_disabled", "exposed_host", "warmup"})
+    ),
     "level": _one_of(frozenset({"debug", "info", "warning", "error", "critical"})),
     "timestamp": _matches(_ISO),
     "request_id": _matches(_HEX32),
@@ -331,6 +335,9 @@ class Metrics:
         self.requests = Counter(
             "nona_requests", "Requests by route and outcome.", ["route", "outcome"], registry=self.registry
         )
+        for route in DETECTION_ROUTES:  # from 0, so a first fail-closed shows in `increase()` (#187)
+            for result in Outcome:
+                self.requests.labels(route, result.value)
         self.entities = Counter(
             "nona_entities", "Masked mentions by entity type and source.", ["type", "source"],
             registry=self.registry,
