@@ -111,3 +111,23 @@ def test_main_binds_loopback_by_default(monkeypatch: Any) -> None:
 
 def test_main_binds_given_host(monkeypatch: Any) -> None:
     assert _served_host(monkeypatch, ["--host", "0.0.0.0", "--port", "8000"]) == "0.0.0.0"  # noqa: S104
+
+
+def test_mock_last_returns_the_last_body() -> None:
+    """The image's smoke check reads what actually went upstream (S8 spec §5.2)."""
+    app = mock_app()
+    first = {"model": "load", "messages": [{"role": "user", "content": "PERSON_1 a3tih PHONE_1"}]}
+    second = {"model": "load", "messages": [{"role": "user", "content": "baad"}]}
+    responses = _post_all(
+        app,
+        [
+            ("GET", "/last", None),
+            ("POST", "/v1/chat/completions", first),
+            ("GET", "/last", None),
+            ("POST", "/v1/chat/completions", second),
+            ("GET", "/last", None),
+        ],
+    )
+    assert responses[0].json() == {"body": None}
+    assert responses[2].json() == {"body": first}
+    assert responses[4].json() == {"body": second}

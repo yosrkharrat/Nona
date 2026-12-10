@@ -12,8 +12,12 @@ on:
       - .dockerignore
       - pyproject.toml
       - uv.lock
-      - src/nona/models.py
+      # src/** and the dev data too: a detection change must be compared with the reference in the PR that makes
+      # it (and remake the reference there, on purpose), not in a later PR that touches the Dockerfile.
+      - src/**
       - deploy/**
+      - bench/data/dev.jsonl
+      - bench/data/answers/dev.jsonl
       - results/reference/**
       - .github/workflows/image.yml
   workflow_dispatch:
@@ -68,11 +72,13 @@ jobs:
             -m nona.bench.load.mock --host 0.0.0.0 --port 8000
           docker run -d --name nona --network nona-check -p 127.0.0.1:8787:8787 "$IMAGE" \
             serve --config /etc/nona/nona.yaml --upstream http://mock:8000/v1
-          python3 deploy/docker/smoke.py --container nona
+          python3 deploy/docker/smoke.py --mock-container mock
 
       - name: Logs on failure
         if: failure()
-        run: docker logs nona || true
+        run: |
+          docker logs nona || true
+          docker logs mock || true
 
       # The "as shipped" check: the same counts as the dev reference made on the Mac (results/reference/README.md).
       # dev only; `test` is never run here.

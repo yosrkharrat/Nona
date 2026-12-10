@@ -5,7 +5,8 @@ back, and the reply it keeps in its history is new to the proxy, with the same p
 
 `python -m nona.bench.load.mock --port P` serves it on 127.0.0.1; `--host 0.0.0.0` is for a container only
 (the Compose demo, where the mock is reached by service name and never published). `GET /stats` says how many
-completions it answered, so the driver can check every successful request reached it.
+completions it answered, so the driver can check every successful request reached it; `GET /last` returns the
+last request body it got, so the image's smoke check sees what Nona actually sent upstream (S8 spec §5.2).
 """
 
 from __future__ import annotations
@@ -54,6 +55,10 @@ def mock_app() -> FastAPI:
     @app.get("/stats")
     async def stats() -> dict[str, int]:  # pyright: ignore[reportUnusedFunction]
         return {"received": app.state.received}
+
+    @app.get("/last")
+    async def last() -> dict[str, Any]:  # pyright: ignore[reportUnusedFunction]
+        return {"body": app.state.last_body}
 
     return app
 

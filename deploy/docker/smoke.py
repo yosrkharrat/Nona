@@ -6,10 +6,10 @@ Standard library only: it runs on the runner's Python, not in the project's envi
 1. waits for `/healthz` (the model takes a while to load);
 2. sends one chat whose message holds a synthetic name and phone: the mock quotes what it received, Nona
    restores it, so the reply must hold both values again;
-3. asks the inspection API inside the container (it only answers local callers) what Nona sends upstream for
-   the same text: placeholders, never the values.
+3. reads what the mock actually received for that chat (`GET /last`, inside the mock's container: its port
+   isn't published): placeholders, never the values.
 
-    python3 deploy/docker/smoke.py --container nona
+    python3 deploy/docker/smoke.py --mock-container mock
 """
 
 from __future__ import annotations
@@ -26,15 +26,10 @@ BASE = "http://127.0.0.1:8787"
 NAME = "Mariem Ouertani"
 PHONE = "22 123 456"
 TEXT = f"Bonjour, c'est {NAME}, rappelle-moi au {PHONE} demain."
-INSPECT = f"""
-import json, urllib.request
-request = urllib.request.Request(
-    "{BASE}/v1/nona/anonymize",
-    data=json.dumps({{"text": {TEXT!r}}}).encode(),
-    headers={{"Content-Type": "application/json"}},
+LAST = (
+    "import urllib.request; "
+    "print(urllib.request.urlopen('http://127.0.0.1:8000/last', timeout=30).read().decode())"
 )
-print(urllib.request.urlopen(request, timeout=60).read().decode())
-"""
 
 
 class SmokeError(Exception):
@@ -57,6 +52,8 @@ def wait_ready(timeout_s: float) -> None:
                 if json.loads(response.read()).get("ner") is True:
                     return
                 raise SmokeError("/healthz says NER is off: the image must run with the model")
+        except urllib.error.HTTPError as exc:
+            raise SmokeError(f"/healthz answered {exc.code}") from None
         except (urllib.error.URLError, ConnectionError, TimeoutError):
             if time.monotonic() > deadline:
                 raise SmokeError(f"no answer from {BASE}/healthz after {timeout_s:.0f} s") from None
@@ -74,38 +71,41 @@ def check_round_trip() -> None:
             raise SmokeError(f"the reply lacks {value!r}: restoration failed")
 
 
-def check_upstream_view(container: str) -> None:
+def check_mock_saw_placeholders(mock_container: str) -> None:
     out = subprocess.run(  # noqa: S603 - fixed argv
-        ["docker", "exec", container, "python", "-c", INSPECT],  # noqa: S607
+        ["docker", "exec", mock_container, "python", "-c", LAST],  # noqa: S607
         check=True,
         capture_output=True,
         text=True,
-        timeout=120,
+        timeout=60,
     ).stdout
-    text = json.loads(out)["text"]
+    body = json.loads(out)["body"]
+    if body is None:
+        raise SmokeError("the mock received nothing")
+    sent = json.dumps(body, ensure_ascii=False)
     for value in (NAME, PHONE):
-        if value in text:
-            raise SmokeError(f"{value!r} would reach the upstream: {text!r}")
+        if value in sent:
+            raise SmokeError(f"{value!r} reached the upstream: {sent}")
     for placeholder in ("PERSON_1", "PHONE_1"):
-        if placeholder not in text:
-            raise SmokeError(f"{placeholder} missing from what goes upstream: {text!r}")
+        if placeholder not in sent:
+            raise SmokeError(f"{placeholder} missing from what reached the upstream: {sent}")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--container", required=True, help="name of the running nona container")
+    parser.add_argument("--mock-container", required=True, help="name of the running mock container")
     parser.add_argument("--timeout", type=float, default=300, help="seconds to wait for /healthz")
     args = parser.parse_args(argv)
     try:
         wait_ready(args.timeout)
         check_round_trip()
-        check_upstream_view(args.container)
+        check_mock_saw_placeholders(args.mock_container)
     except (SmokeError, OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"smoke: FAILED: {exc}", file=sys.stderr)
         return 1
-    print("smoke: ok (ready with NER, values restored, placeholders upstream)")
+    print("smoke: ok (ready with NER, placeholders upstream, values restored)")
     return 0
 
 

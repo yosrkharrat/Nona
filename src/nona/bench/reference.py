@@ -38,7 +38,7 @@ MentionKey: TypeAlias = tuple[Any, ...]
 Outcome: TypeAlias = tuple[str, "str | None"]
 
 
-class ReferenceError(Exception):
+class ReferenceCheckError(Exception):
     """A results file is missing or unreadable."""
 
 
@@ -46,9 +46,9 @@ def _read_json(path: Path) -> dict[str, Any]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        raise ReferenceError(f"can't read {path}: {exc}") from None
+        raise ReferenceCheckError(f"can't read {path}: {exc}") from None
     if not isinstance(data, dict):
-        raise ReferenceError(f"{path}: not a results summary")
+        raise ReferenceCheckError(f"{path}: not a results summary")
     return data  # pyright: ignore[reportUnknownVariableType]
 
 
@@ -57,25 +57,33 @@ def _read_mentions(path: Path) -> Counter[tuple[MentionKey, Outcome]]:
         lines = path.read_text(encoding="utf-8").splitlines()
         rows = [json.loads(line) for line in lines if line.strip()]
     except (OSError, ValueError) as exc:
-        raise ReferenceError(f"can't read {path}: {exc}") from None
+        raise ReferenceCheckError(f"can't read {path}: {exc}") from None
     try:
         return Counter(
             (tuple(row[f] for f in KEY_FIELDS), (row["outcome"], row["placeholder"])) for row in rows
         )
     except (KeyError, TypeError) as exc:
-        raise ReferenceError(f"{path}: a mention line lacks {exc}") from None
+        raise ReferenceCheckError(f"{path}: a mention line lacks {exc}") from None
 
 
-def _count(summary: dict[str, Any], path: tuple[str, ...]) -> object:
+def _count(summary: dict[str, Any], path: tuple[str, ...], where: Path) -> object:
+    """The value at `path`; a missing one is an error, never a silent match of two `None`s."""
     value: object = summary
     for part in path:
-        value = value.get(part) if isinstance(value, dict) else None  # pyright: ignore[reportUnknownMemberType]
+        if not isinstance(value, dict) or part not in value:
+            raise ReferenceCheckError(f"{where}: no {'.'.join(path)} in the summary")
+        value = value[part]  # pyright: ignore[reportUnknownVariableType]
     return value
 
 
 def _label(key: MentionKey) -> str:
     conversation, turn, _role, _entity, type_, text = key
     return f"{conversation} turn {turn} {type_} {text!r}"
+
+
+def _order(value: Outcome) -> tuple[str, str]:
+    """Sort key: a mention without a placeholder (`None`) sorts first."""
+    return value[0], value[1] or ""
 
 
 def _outcome(value: Outcome) -> str:
@@ -85,18 +93,18 @@ def _outcome(value: Outcome) -> str:
 
 def compare(reference_dir: Path, run_dir: Path, name: str = DEFAULT_NAME) -> list[str]:
     """Each difference between the reference and the run, as one line; empty when they agree."""
-    reference = _read_json(reference_dir / f"{name}.json")
-    run = _read_json(run_dir / f"{name}.json")
-    ref_digest = _count(reference, ("dataset", "sha256"))
-    run_digest = _count(run, ("dataset", "sha256"))
+    ref_path, run_path = reference_dir / f"{name}.json", run_dir / f"{name}.json"
+    reference, run = _read_json(ref_path), _read_json(run_path)
+    ref_digest = _count(reference, ("dataset", "sha256"), ref_path)
+    run_digest = _count(run, ("dataset", "sha256"), run_path)
     if ref_digest != run_digest:
         return [f"dataset differs: reference {ref_digest}, run {run_digest}; nothing else compared"]
 
-    differences = [
-        f"{label}: {_count(reference, path)} → {_count(run, path)}"
-        for label, path in COUNTS
-        if _count(reference, path) != _count(run, path)
-    ]
+    differences: list[str] = []
+    for label, path in COUNTS:
+        before, after = _count(reference, path, ref_path), _count(run, path, run_path)
+        if before != after:
+            differences.append(f"{label}: {before} → {after}")
 
     ref_mentions = _read_mentions(reference_dir / f"{name}.outcomes.jsonl")
     run_mentions = _read_mentions(run_dir / "raw" / f"{name}.jsonl")
@@ -104,8 +112,8 @@ def compare(reference_dir: Path, run_dir: Path, name: str = DEFAULT_NAME) -> lis
     only_run = run_mentions - ref_mentions
     keys = sorted({key for key, _ in only_ref} | {key for key, _ in only_run}, key=repr)
     for key in keys:
-        before = sorted(value for (k, value), n in only_ref.items() if k == key for _ in range(n))
-        after = sorted(value for (k, value), n in only_run.items() if k == key for _ in range(n))
+        before = sorted((v for (k, v), n in only_ref.items() if k == key for _ in range(n)), key=_order)
+        after = sorted((v for (k, v), n in only_run.items() if k == key for _ in range(n)), key=_order)
         for old, new in zip(before, after, strict=False):
             differences.append(f"{_label(key)}: {_outcome(old)} → {_outcome(new)}")
         differences += [f"{_label(key)}: missing from the run" for _ in before[len(after) :]]
@@ -121,7 +129,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         differences = compare(args.reference, args.run, args.name)
-    except ReferenceError as exc:
+    except ReferenceCheckError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     if not differences:

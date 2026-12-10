@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from nona.bench.reference import compare, main
+from nona.bench.reference import ReferenceCheckError, compare, main
 
 NAME = "dev-nona-ner"
 
@@ -160,3 +160,26 @@ def test_cli_exit_codes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     err = capsys.readouterr().err
     assert "error:" in err
     assert "Traceback" not in err
+
+
+def test_repeated_mention_with_and_without_placeholder(tmp_path: Path) -> None:
+    """A repeated key can hold ('leaked', None) next to ('leaked', 'PERSON_2'): listing it must not crash."""
+    reference = _write(
+        tmp_path / "reference",
+        _summary(),
+        [_mention(outcome="leaked", placeholder=None), _mention(outcome="leaked", placeholder="PERSON_2")],
+        raw=False,
+    )
+    run = _write(tmp_path / "run", _summary(), [_mention(), _mention()], raw=True)
+    differences = compare(reference, run)
+    assert len(differences) == 2
+    assert all("protected" in d for d in differences)
+
+
+@pytest.mark.parametrize("missing", [("dataset", "sha256"), ("over_masking", "distractors")])
+def test_missing_summary_field_is_an_error(tmp_path: Path, missing: tuple[str, str]) -> None:
+    summary = _summary()
+    del summary[missing[0]][missing[1]]
+    reference, run = _pair(tmp_path, run_summary=summary)
+    with pytest.raises(ReferenceCheckError, match=missing[1]):
+        compare(reference, run)

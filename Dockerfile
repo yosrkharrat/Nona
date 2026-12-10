@@ -64,7 +64,8 @@ ENV PATH=/opt/venv/bin:$PATH \
 
 USER 10001:10001
 EXPOSE 8787
-# Loading the model takes a while; /healthz answers once it's loaded.
+# Loading the model takes a while; /healthz answers once it's loaded. The check assumes port 8787: if a mounted
+# config or `--port` changes it, override the health check too (`docker run --health-cmd …`, or in Compose).
 HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/healthz', timeout=4)"]
 ENTRYPOINT ["nona"]
