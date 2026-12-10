@@ -25,6 +25,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 _SECTION = re.compile(r"^## \[(?P<version>[^\]]+)\](?: - \S+)?\s*$", re.MULTILINE)
+# Where a section ends: any level-2 heading, or Keep a Changelog's link references at the bottom.
+_SECTION_END = re.compile(r"^(?:## |\[[^\]]+\]: )", re.MULTILINE)
+# A final release only: `latest` and the `X.Y` image tag assume one.
+_PLAIN = re.compile(r"\d+\.\d+\.\d+")
 
 
 class ReleaseError(Exception):
@@ -43,22 +47,30 @@ def project_version(pyproject: Path) -> str:
 
 
 def changelog_section(changelog: Path, version: str) -> str:
-    """The body of `## [version]`, up to the next `## ` heading, stripped."""
+    """The body of `## [version]`, up to the next `## ` heading or link reference, stripped; never empty."""
     try:
         text = changelog.read_text(encoding="utf-8")
     except OSError as exc:
         raise ReleaseError(f"can't read {changelog}: {exc}") from None
-    headings = list(_SECTION.finditer(text))
-    for i, heading in enumerate(headings):
+    for heading in _SECTION.finditer(text):
         if heading["version"] == version:
-            end = headings[i + 1].start() if i + 1 < len(headings) else len(text)
-            return text[heading.end() : end].strip()
+            end = _SECTION_END.search(text, heading.end())
+            body = text[heading.end() : end.start() if end else len(text)].strip()
+            if not body:
+                raise ReleaseError(
+                    f"CHANGELOG.md's section for {version} is empty: it becomes the release notes"
+                )
+            return body
     raise ReleaseError(f"CHANGELOG.md has no section for {version} (a `## [{version}] - <date>` heading)")
 
 
 def check(tag: str, pyproject: Path, changelog: Path | None, *, on_main: bool | None) -> str:
     """The version `tag` releases. `changelog=None` and `on_main=None` skip those checks (rehearsal)."""
     version = project_version(pyproject)
+    if not _PLAIN.fullmatch(version):
+        raise ReleaseError(
+            f"version {version} isn't a plain X.Y.Z release (no pre-releases or local versions)"
+        )
     if tag != f"v{version}":
         raise ReleaseError(f"tag {tag} doesn't match pyproject.toml's version {version}: expected v{version}")
     if changelog is not None:
@@ -71,7 +83,7 @@ def check(tag: str, pyproject: Path, changelog: Path | None, *, on_main: bool | 
 def tag_on_main(tag: str, repo: Path = ROOT) -> bool:
     """The tagged commit is reachable from `origin/main` (the workflow fetches both). A tag git can't resolve
     is an error, not a "no"."""
-    result = subprocess.run(  # noqa: S603 - fixed argv; the tag is a ref name, passed after --
+    result = subprocess.run(  # noqa: S603 - fixed argv; the `refs/tags/` prefix keeps the tag from reading as an option
         ["git", "merge-base", "--is-ancestor", f"refs/tags/{tag}^{{commit}}", "origin/main"],  # noqa: S607
         cwd=repo,
         capture_output=True,
@@ -96,6 +108,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--pyproject", type=Path, default=ROOT / "pyproject.toml")
     parser.add_argument("--changelog", type=Path, default=ROOT / "CHANGELOG.md")
     args = parser.parse_args(argv)
+    if args.notes and (args.tag or args.rehearsal):
+        parser.error(
+            "--notes goes with --version (or nothing: pyproject's version), not --tag or --rehearsal"
+        )
+    if args.version and not args.notes:
+        parser.error("--version only goes with --notes")
     try:
         if args.notes:
             version = args.version or project_version(args.pyproject)

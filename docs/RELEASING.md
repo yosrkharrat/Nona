@@ -59,7 +59,13 @@ Done once, by a repository admin, before the first release.
 
 ## If something fails
 
-- **Before PyPI** (verify, builds, signing, attestations): nothing irreversible happened. Fix it in a PR; then, as
-  admin, move the tag to the fixed commit (`git tag -d v0.1.0 && git push origin :refs/tags/v0.1.0`, then tag
-  again) and approve the new run. Leftover untagged digests in GHCR are harmless.
-- **PyPI or later**: PyPI never accepts the same version twice. Release the next patch version with the fix.
+- **Before the approval** (`verify`, `dist`, `image`): nothing public exists but untagged digests in GHCR, which are
+  harmless. Fix it in a PR; then, as admin, move the tag to the fixed commit
+  (`git tag -d v0.1.0 && git push origin :refs/tags/v0.1.0`, then tag and push again) and approve the new run.
+- **After the approval, before PyPI**: the image tags, the cosign signature (a permanent entry in the public Rekor
+  log) and the attestations for that digest already exist. If the cause is outside the workflow (the PyPI pending
+  publisher misconfigured, a registry hiccup), fix it and use *Re-run failed jobs* on the same run: same commit,
+  same digest. If the workflow itself must change, don't move the tag: the first digest would stay signed and
+  attested as `vX.Y.Z` next to the new one. Release the next patch version instead.
+- **PyPI or later**: PyPI never accepts the same version twice. Re-run failed jobs if PyPI has the files already
+  (the GitHub release step), otherwise release the next patch version.

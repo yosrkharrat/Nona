@@ -91,9 +91,20 @@ def test_cli_notes_and_errors(
 
 
 def _git(repo: Path, *args: str) -> None:
+    """git with its own identity and no signing: CI runners have no global identity."""
+    import os
     import subprocess
 
-    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)  # noqa: S603, S607
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.com",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.com",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }
+    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, env=env)  # noqa: S603, S607
 
 
 def test_tag_on_main_with_real_git(tmp_path: Path) -> None:
@@ -133,3 +144,38 @@ def test_tag_on_main_with_real_git(tmp_path: Path) -> None:
     assert tag_on_main("v0.1.1", repo=tmp_path) is False
     with pytest.raises(ReleaseError):
         tag_on_main("v9.9.9", repo=tmp_path)
+
+
+@pytest.mark.parametrize("version", ["0.2.0rc1", "1.0", "1.0.0.post1", "1.0.0+local"])
+def test_only_plain_versions_are_released(tmp_path: Path, version: str) -> None:
+    """`latest` and the `X.Y` image tag assume a final X.Y.Z release."""
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(f'[project]\nversion = "{version}"\n', encoding="utf-8")
+    with pytest.raises(ReleaseError, match=r"X\.Y\.Z"):
+        check(f"v{version}", pyproject, None, on_main=None)
+
+
+def test_section_stops_at_any_heading_or_link_reference(repo: tuple[Path, Path]) -> None:
+    _, changelog = repo
+    changelog.write_text(
+        "## [0.1.0] - 2026-12-12\n\n- The proxy.\n\n## Notes\n\nother\n\n[0.1.0]: https://example.com\n",
+        encoding="utf-8",
+    )
+    assert changelog_section(changelog, "0.1.0") == "- The proxy."
+
+
+def test_empty_section_is_an_error(repo: tuple[Path, Path]) -> None:
+    pyproject, changelog = repo
+    changelog.write_text("## [0.1.0] - 2026-12-12\n\n## [0.0.1] - 2026-11-14\n- x\n", encoding="utf-8")
+    with pytest.raises(ReleaseError, match="empty"):
+        check("v0.1.0", pyproject, changelog, on_main=True)
+
+
+@pytest.mark.parametrize(
+    "argv", [["--version", "0.1.0"], ["--tag", "v0.1.0", "--notes"], ["--rehearsal", "--notes"]]
+)
+def test_cli_rejects_flag_mixups(argv: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        main(argv)
+    assert exit_info.value.code == 2
+    assert "--notes" in capsys.readouterr().err

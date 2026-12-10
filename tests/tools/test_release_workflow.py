@@ -114,3 +114,10 @@ def test_nothing_signs_or_attests_before_the_gate(release: dict[str, Any]) -> No
             text = f"{step.get('uses', '')} {step.get('run', '')}"
             for word in ("cosign", "attest", "pypi-publish", "gh release"):
                 assert word not in text, (name, word)
+
+
+def test_manifest_creates_the_sbom_folder_before_syft(release: dict[str, Any]) -> None:
+    """sbom-action writes its output file without creating folders; this job has none of its own."""
+    steps = release["jobs"]["manifest"]["steps"]
+    syft = next(i for i, s in enumerate(steps) if s.get("uses", "").startswith("anchore/sbom-action"))
+    assert any("mkdir -p sbom" in s.get("run", "") for s in steps[:syft])
