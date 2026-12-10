@@ -1,0 +1,5 @@
+# The release image's config (S8 spec §5.1). Defaults everywhere, except that the server listens on every
+# interface: inside a container that is the only way to be reached, and Nona logs its `exposed_host` warning
+# (NFR-4). Publish the port on 127.0.0.1 only (`-p 127.0.0.1:8787:8787`), or mount your own config here.
+server:
+  host: 0.0.0.0
