@@ -111,7 +111,7 @@ packages = ["src/nona"]
 [tool.ruff]
 line-length = 110
 target-version = "py311"
-src = ["src", "tests"]
+src = ["src", "tests", "."]  # "." so `tools` (release scripts) sorts as first-party
 extend-exclude = ["docs"]  # docs/diagrams/generate.py is a drawing script, not product code
 
 [tool.ruff.lint]
@@ -135,7 +135,7 @@ select = [
 "src/nona/bench/generate.py" = ["RUF001"]
 
 [tool.pyright]
-include = ["src", "tests"]
+include = ["src", "tests", "tools"]
 pythonVersion = "3.11"
 typeCheckingMode = "standard"
 strict = ["src/nona/core"]  # NFR-10: strict typing on the core library
