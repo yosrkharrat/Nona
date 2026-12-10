@@ -174,7 +174,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(increase(nona_requests_total{outcome=\"fail_closed\"}[1h])) or vector(0)"
+          "expr": "sum(increase(nona_requests_total{route=\"/v1/chat/completions\",outcome=\"fail_closed\"}[1h])) or vector(0)"
         }
       ]
     },
@@ -182,7 +182,7 @@
       "id": 5,
       "type": "timeseries",
       "title": "Requests by outcome",
-      "description": "",
+      "description": "Chat completions only (Prometheus scrapes and health checks left out).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -221,7 +221,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (outcome) (rate(nona_requests_total[1m]))",
+          "expr": "sum by (outcome) (rate(nona_requests_total{route=\"/v1/chat/completions\"}[1m]))",
           "legendFormat": "{{outcome}}"
         }
       ]
@@ -507,7 +507,7 @@
             "uid": "tempo"
           },
           "queryType": "traceql",
-          "query": "{resource.service.name=\"nona\" && name=\"nona.request\"}",
+          "query": "{resource.service.name=\"nona\" && name=\"nona.request\" && span.nona.route=\"/v1/chat/completions\"}",
           "limit": 20
         }
       ]

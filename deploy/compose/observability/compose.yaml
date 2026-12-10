@@ -10,7 +10,8 @@
 name: nona-demo
 
 x-nona-image: &nona-image
-  # The release image; until it is published (and for a local change), Compose builds it from this checkout.
+  # The release image. Until it is published, Compose builds it from this checkout; after a code change, rebuild
+  # with `docker compose up -d --build` (an existing image of this name is otherwise reused).
   image: ghcr.io/yosrkharrat/nona:0.0.1
   build:
     context: ../../..

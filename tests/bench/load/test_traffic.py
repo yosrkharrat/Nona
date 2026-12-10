@@ -100,12 +100,13 @@ def test_stops_after_one_request_when_the_mock_did_not_see_it() -> None:
         assert len(_sent(router)) == 1
 
 
-def test_rechecks_the_mock_every_50_requests() -> None:
+def test_a_repoint_mid_run_is_caught_within_two_checks() -> None:
     with respx.mock(assert_all_called=False) as router:
         mock = Mock(router, stall_after=30)  # someone repointed Nona after the start
         with pytest.raises(TrafficError):
             _run(router, mock, FakeClock(), rate=100.0, max_requests=200)
-        assert len(_sent(router)) == 51  # the first request, then 50 more before the next check
+        # The window holding the repoint still moved the count; the next one didn't.
+        assert len(_sent(router)) == 101
 
 
 def test_errors_are_counted_and_the_loop_goes_on() -> None:
@@ -166,3 +167,50 @@ def test_cli_exit_codes(monkeypatch: pytest.MonkeyPatch) -> None:
     assert main(["--target", TARGET, "--mock", MOCK]) == 1
     monkeypatch.setattr("nona.bench.load.traffic.run", lambda *a, **k: Totals(sent=1, errors=0))
     assert main(["--target", TARGET, "--mock", MOCK, "--max", "1"]) == 0
+
+
+def test_stops_when_nona_fails_and_the_mock_saw_nothing() -> None:
+    """A real provider behind Nona answering 401 to the generator (it sends no key): every request fails and
+    the mock never hears of them. That must stop it too, not only unseen successes."""
+    with respx.mock(assert_all_called=False) as router:
+        mock = Mock(router)
+        refused = lambda request: httpx.Response(401, json={"error": {"code": "invalid_api_key"}})  # noqa: E731
+        with pytest.raises(TrafficError, match="only runs against the mock"):
+            _run(router, mock, FakeClock(), refused, rate=2.0, max_requests=10)
+        assert len(_sent(router)) == 1
+
+
+def test_a_mock_restart_is_not_a_real_provider() -> None:
+    """The mock's counter starts again at 0 when it restarts: re-baseline, don't stop."""
+    with respx.mock(assert_all_called=False) as router:
+        mock = Mock(router)
+        calls = 0
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            if calls == 30:
+                mock.received = 0  # restarted
+            mock.seen()
+            return _quote(request)
+
+        totals = _run(router, mock, FakeClock(), answer, rate=100.0, max_requests=120)
+    assert totals == Totals(sent=120, errors=0)
+
+
+def test_a_slow_request_is_not_repaid_with_a_burst() -> None:
+    clock = FakeClock()
+    with respx.mock(assert_all_called=False) as router:
+        mock = Mock(router)
+        calls = 0
+
+        def slow_once(request: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                clock.now += 30.0  # one request took 30 s
+            mock.seen()
+            return _quote(request)
+
+        _run(router, mock, clock, slow_once, rate=2.0, max_requests=6)
+    assert clock.slept == pytest.approx(2.0)  # the 4 gaps after the slow one still wait 0.5 s each

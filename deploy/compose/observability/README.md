@@ -8,6 +8,7 @@ placeholders go up and your own words come back. A small generator sends synthet
 cd deploy/compose/observability
 cp .env.example .env
 docker compose up -d        # the first run builds Nona's image from this checkout (a few minutes, ~1.3 GB)
+                            # after changing the code: docker compose up -d --build
 ```
 
 - **Grafana**: <http://127.0.0.1:3000> → Dashboards → *Nona*: requests by outcome, Nona's overhead (p50/p95), time
@@ -27,14 +28,15 @@ caller isn't loopback there): run `nona serve` on your machine for it.
 
 ## With a real provider
 
-In `.env`, empty `COMPOSE_PROFILES` (no mock, no synthetic traffic) and set `NONA_UPSTREAM`, for example
+First stop the demo (`docker compose --profile mock down`), so the mock and the traffic generator don't keep
+running. In `.env`, empty `COMPOSE_PROFILES` (no mock, no synthetic traffic) and set `NONA_UPSTREAM`, for example
 `https://api.openai.com/v1`. Then `docker compose up -d` and point your own client at `http://127.0.0.1:8787/v1`
-with your key in its `Authorization` header. Nona forwards that header and never stores it. The traffic generator
-refuses to run against anything but the mock, so it never spends your credits.
+with your key in its `Authorization` header. Nona forwards that header and never stores it. If the traffic generator
+is still running somehow, it stops on its own within a couple of checks, since the mock no longer sees its
+requests (and it sends no key, so a real provider refuses them).
 
 ## Stop and clean up
 
 ```bash
-docker compose down
-docker image rm ghcr.io/yosrkharrat/nona:0.0.1 grafana/otel-lgtm:0.41.1   # ~3 GB back
+docker compose --profile mock down --rmi all   # also removes Nona's and Grafana's images (~3 GB)
 ```

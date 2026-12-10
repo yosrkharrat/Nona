@@ -4,10 +4,12 @@ It walks the load test's dev chats (`nona.bench.load.chats`: synthetic, never `t
 turn, keeping each restored reply in the history, at a low steady rate, forever (or `--max` requests). When a
 set of chats runs out it builds the next one from the next seed.
 
-It refuses to talk to a real provider: Nona's upstream must be the load mock. Before the first request and
-then every `CHECK_EVERY` requests it reads the mock's `/stats`; if the mock didn't see every request Nona
-answered since the last check, Nona isn't sending to it, and the generator stops (exit 1) instead of spending
-someone's API credits. Log lines carry counts only, never message text.
+It refuses to talk to a real provider: Nona's upstream must be the load mock. It reads the mock's `/stats`
+before the first request, after it, and then every `CHECK_EVERY` requests: if requests went out since the last
+check and the mock's count didn't change, Nona isn't sending to the mock (whether its upstream answered or
+refused), and the generator stops (exit 1) instead of spending someone's API credits. A count that changed in
+either direction passes, so a restarted mock (its count starts again at 0) isn't mistaken for a provider; a
+repointed Nona is caught within two checks. Log lines carry counts only, never message text.
 
     python -m nona.bench.load.traffic --target http://nona:8787/v1 --mock http://mock:8000 --rate 2
 """
@@ -26,6 +28,8 @@ from nona.bench.load.chats import DEFAULT_SEED, build_chats
 
 CHECK_EVERY = 50
 CHATS_PER_SET = 16
+STATS_TRIES = 3
+STATS_RETRY_S = 2.0
 
 
 class TrafficError(Exception):
@@ -44,13 +48,18 @@ def _chats(seed: int, count: int) -> Iterator[tuple[str, ...]]:
         seed += 1
 
 
-def _received(client: httpx.Client, mock: str) -> int:
-    try:
-        response = client.get(f"{mock}/stats", timeout=10)
-        response.raise_for_status()
-        return int(response.json()["received"])
-    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
-        raise TrafficError(f"can't read the mock's /stats at {mock}: {type(exc).__name__}") from None
+def _received(client: httpx.Client, mock: str, sleep: Callable[[float], None]) -> int:
+    """The mock's count of completions, with a few retries (the mock may be restarting)."""
+    for attempt in range(STATS_TRIES):
+        try:
+            response = client.get(f"{mock}/stats", timeout=10)
+            response.raise_for_status()
+            return int(response.json()["received"])
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            if attempt == STATS_TRIES - 1:
+                raise TrafficError(f"can't read the mock's /stats at {mock}: {type(exc).__name__}") from None
+            sleep(STATS_RETRY_S)
+    raise AssertionError("unreachable")
 
 
 def run(
@@ -69,8 +78,8 @@ def run(
     """Send chats through `target` (Nona's base URL) at `rate` requests per second. Raises `TrafficError` when
     the mock at `mock` didn't see what Nona answered."""
     interval = 1.0 / rate
-    sent = errors = ok_since_check = 0
-    last_received = _received(client, mock)
+    sent = errors = 0
+    last_received = _received(client, mock, sleep)
     next_at = clock()
     for chat in _chats(seed, chats):
         history: list[dict[str, str]] = []
@@ -80,6 +89,7 @@ def run(
             if sent:
                 next_at += interval
                 sleep(max(0.0, next_at - clock()))
+                next_at = max(next_at, clock())  # a slow request is never repaid with a burst
             history.append({"role": "user", "content": message})
             try:
                 response = client.post(
@@ -90,7 +100,6 @@ def run(
                 response, reply = None, None
             sent += 1
             if isinstance(reply, str):
-                ok_since_check += 1
                 history.append({"role": "assistant", "content": reply})
             else:
                 errors += 1
@@ -98,13 +107,13 @@ def run(
                 status = response.status_code if response is not None else "no answer"
                 log(f"traffic: request {sent} failed ({status})")
             if sent == 1 or sent % CHECK_EVERY == 1:
-                received = _received(client, mock)
-                if received - last_received < ok_since_check:
+                received = _received(client, mock, sleep)
+                if received == last_received:
                     raise TrafficError(
-                        "traffic only runs against the mock: Nona answered requests the mock never saw, "
-                        "so its upstream is something else (a real provider?)"
+                        "traffic only runs against the mock: requests went out through Nona and the mock "
+                        "saw none of them, so Nona's upstream is something else (a real provider?)"
                     )
-                last_received, ok_since_check = received, 0
+                last_received = received
             if sent % CHECK_EVERY == 0:
                 log(f"traffic: {sent} requests sent, {errors} failed")
     raise AssertionError("unreachable: the chats never run out")
