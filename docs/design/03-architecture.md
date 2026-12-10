@@ -161,7 +161,7 @@ nona/
 | Load testing | k6 | Scriptable, reports percentiles, runs in CI (NFR-15) |
 | Work-platform bridge (S9) | Slack Bolt for Python in Socket Mode, the official `anthropic` SDK, in the `slack` extra | Socket Mode needs no public URL, so the bridge runs on a laptop like the proxy (§9) |
 | Quality | ruff, pyright, pre-commit, GitHub Actions, CodeQL, pip-audit | — |
-| Release | release-please, PyPI Trusted Publishing, GHCR multi-arch, cosign, SLSA provenance, CycloneDX SBOM, OpenSSF Scorecard | Verifiable releases for a tool that sees every prompt (ADR-0007) |
+| Release | maintainer-pushed tag (ADR-0007, amended), PyPI Trusted Publishing, GHCR multi-arch, cosign, SLSA provenance, CycloneDX SBOM, OpenSSF Scorecard | Verifiable releases for a tool that sees every prompt (ADR-0007) |
 | Deployment | Docker, docker-compose, Helm | Local, demo, and Kubernetes sidecar |
 | Bench | Ollama (small local model) for e2e and utility runs on the laptop, a hosted model for the published table | CI runners lack the RAM for a model server; CI uses a mock upstream |
 
@@ -176,7 +176,7 @@ nona/
 - `docker run -p 127.0.0.1:8787:8787 ghcr.io/<you>/nona` with a CPU-only image and the model baked in at build time
 - Sidecar pattern in Kubernetes or docker-compose: the app talks to `http://nona:8787/v1`.
 - Helm chart (`deploy/helm/nona`) for the sidecar or a shared gateway. Several replicas need the Redis session store for stateful mode (ADR-0006).
-- `docker compose -f deploy/compose/observability.yml up` starts Nona with Grafana, Prometheus and Tempo and a ready-made dashboard (ADR-0005).
+- `docker compose -f deploy/compose/observability/compose.yaml up` starts Nona with Grafana, Prometheus and Tempo and a ready-made dashboard (ADR-0005).
 - Every release image is signed and attested. Verify it with `cosign verify` or `gh attestation verify` before running it (ADR-0007).
 
 ## 9. Work-platform bridge (planned, S9)

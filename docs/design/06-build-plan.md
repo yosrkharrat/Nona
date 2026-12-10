@@ -20,7 +20,7 @@ S1 benchmark ─► S2 structured PII ─► S3 linking ─► S4 GLiNER + froze
 ## 2. How we work
 
 - **Flow:** one issue → one short branch → one PR, self-reviewed (`/code-review`) → green CI → squash merge.
-  Conventional Commits, so release-please can write the changelog (ADR-0007).
+  Conventional Commits, for a readable history to write the changelog from (ADR-0007, amended).
 - **Definition of done** for every PR:
   - tests, with property tests wherever the design names an invariant
   - pyright strict on `core/` and ruff clean
@@ -133,7 +133,7 @@ S1 benchmark ─► S2 structured PII ─► S3 linking ─► S4 GLiNER + froze
 - A CPU-only, non-root Dockerfile with the model baked in.
 - `deploy/compose/` with the Grafana LGTM stack and a provisioned dashboard.
 - A demo GIF (the split-screen page if there's time, FR-18).
-- The release workflow from ADR-0007: release-please, PyPI Trusted Publishing, a multi-arch GHCR image, cosign signing, provenance attestations and an SBOM.
+- The release workflow from ADR-0007 (amended 2026-12-10: a maintainer-pushed tag instead of release-please): PyPI Trusted Publishing, a multi-arch GHCR image, cosign signing, provenance attestations and an SBOM.
 - An OpenSSF Scorecard badge.
 - The README gets the results, the known failure modes, and how to verify a release.
 - Tag **v0.1.0**.
