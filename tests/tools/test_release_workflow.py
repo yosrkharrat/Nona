@@ -168,3 +168,26 @@ def test_scorecard_publishes_with_job_level_writes_only() -> None:
 def test_readme_shows_the_scorecard_badge() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert "https://api.scorecard.dev/projects/github.com/yosrkharrat/Nona/badge" in readme
+
+
+def test_scorecard_job_meets_the_publishing_restrictions() -> None:
+    """api.scorecard.dev rejects results from a job with `run` steps, env, containers or unapproved actions,
+    and takes the default branch only; a rejected publish must fail the run, not just warn."""
+    scorecard = _load(WORKFLOWS / "scorecard.yml")
+    assert "env" not in scorecard
+    assert "defaults" not in scorecard
+    assert scorecard["concurrency"]["cancel-in-progress"] is True
+    (job,) = scorecard["jobs"].values()
+    assert job["if"] == "github.event.repository.default_branch == github.ref_name"
+    for key in ("env", "defaults", "container", "services"):
+        assert key not in job, key
+    approved = ("actions/checkout@", "actions/upload-artifact@", "github/codeql-action/upload-sarif@")
+    approved += ("ossf/scorecard-action@", "step-security/harden-runner@")
+    for step in job["steps"]:
+        assert "run" not in step
+        assert step["uses"].startswith(approved), step["uses"]
+        assert not step["uses"].startswith("actions/cache")
+    analysis = next(s for s in job["steps"] if s["uses"].startswith("ossf/scorecard-action"))
+    assert analysis["with"]["fail_on_publish_error"] is True
+    upload = next(s for s in job["steps"] if s["uses"].startswith("github/codeql-action/upload-sarif"))
+    assert upload["if"] == "always()"
