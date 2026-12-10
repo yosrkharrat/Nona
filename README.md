@@ -7,6 +7,10 @@ Built for messy, mixed-language text: French, English, Arabic, Tunisian Darija, 
 
 > 🚧 **Status: early development.** The core library, names with GLiNER and the OpenAI-compatible proxy, streaming included, are in (S0–S7), and the benchmark's comparison with Presidio and LLM Guard is published below.
 
+![What you type on the left, what the LLM receives on the right: a name, a phone number and an email turn into PERSON_1, PHONE_1 and EMAIL_1 as you type](docs/media/demo.gif)
+
+The page above is `http://127.0.0.1:8787/demo` while `nona serve` runs (local callers only).
+
 ```
 You type:        "3andi rendez-vous m3a Sami Trabelsi ghodwa, a3tih 22 123 456"
 The LLM sees:    "3andi rendez-vous m3a PERSON_1 ghodwa, a3tih PHONE_1"
