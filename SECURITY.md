@@ -30,5 +30,5 @@ environment), which never ship.
 
 ## Supported versions
 
-The latest release only. The README's *Verify a release*
-shows how to check that what you run was built by this repository's release workflow.
+The latest release only. The README's *Verify a release* shows how to check that what you run was built by this
+repository's release workflow.
