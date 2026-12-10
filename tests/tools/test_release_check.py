@@ -155,14 +155,27 @@ def test_only_plain_versions_are_released(tmp_path: Path, version: str) -> None:
         check(f"v{version}", pyproject, None, on_main=None)
 
 
-def test_section_keeps_code_blocks_and_drops_trailing_link_references(repo: tuple[Path, Path]) -> None:
-    """Only the next `## [version]` heading ends a section: a `## ` comment in a code block stays."""
+def test_section_ends_at_the_next_level_2_heading(repo: tuple[Path, Path]) -> None:
+    """Any `## ` line ends a section, whatever follows it (`[YANKED]`, an en dash, `## Notes`)."""
     _, changelog = repo
-    body = "- Config:\n\n```bash\n## enable NER\nNONA_NER=1\n```\n- More."
     changelog.write_text(
-        f"## [0.1.0] - 2026-12-12\n\n{body}\n\n[0.1.0]: https://example.com/v0.1.0\n", encoding="utf-8"
+        "## [0.2.0] - 2026-12-20\n\n- New.\n\n## [0.1.0] - 2026-12-12 [YANKED]\n\n- Old.\n", encoding="utf-8"
     )
-    assert changelog_section(changelog, "0.1.0") == body
+    assert changelog_section(changelog, "0.2.0") == "- New."
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["- Config:\n\n```bash\nNONA_NER=1\n```", "- See [docs].\n\n[docs]: https://example.com/docs"],
+    ids=["code-fence", "link-reference"],
+)
+def test_section_refuses_what_it_cannot_cut_safely(repo: tuple[Path, Path], body: str) -> None:
+    """Code fences (a `## ` line inside one would end the section) and link references (they'd be cut off from
+    the file's bottom) are refused loudly rather than published wrong."""
+    _, changelog = repo
+    changelog.write_text(f"## [0.1.0] - 2026-12-12\n\n{body}\n", encoding="utf-8")
+    with pytest.raises(ReleaseError, match="plain"):
+        changelog_section(changelog, "0.1.0")
 
 
 def test_empty_section_is_an_error(repo: tuple[Path, Path]) -> None:

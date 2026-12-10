@@ -35,7 +35,8 @@ Done once, by a repository admin, before the first release.
    ## [0.1.0] - 2026-12-14
    ```
 
-   written from the Conventional Commit log since the last tag (`git log --oneline v0.0.0..HEAD`, or from the start).
+   plain Markdown (no code fences, no link references: the release notes are cut at the next `## ` line, and
+   the check refuses what it can't cut safely), written from the Conventional Commit log since the last tag (`git log --oneline v0.0.0..HEAD`, or from the start).
    The PR's *Release* rehearsal (it runs because `CHANGELOG.md` changed) builds the wheels and both images and
    publishes nothing. Merge when everything is green.
 2. **Tag.** On an up-to-date `main`:
@@ -62,13 +63,15 @@ Done once, by a repository admin, before the first release.
 What's public depends on how far the run got, not on the approval alone.
 
 - **Nothing tagged yet**: any failure in `verify`, `dist` or `image`, or in `manifest` before its *Multi-arch index
-  and tags* step. GHCR holds untagged digests only, which are harmless. Fix it in a PR; then, as admin, move the
+  and tags* step. (If that step itself failed, look in GHCR: if the `X.Y.Z` tag exists, read the next case.) GHCR
+  holds untagged digests only, which are harmless. Fix it in a PR; then, as admin, move the
   tag to the fixed commit (`git tag -d v0.1.0 && git push origin :refs/tags/v0.1.0`, then tag and push again) and
   approve the new run.
 - **Tagged, not on PyPI**: `manifest` got past *Multi-arch index and tags*, so the image tags exist, and once the
   cosign step ran, so does a permanent entry in the public Rekor log. If the cause is outside the workflow (the
   PyPI pending publisher misconfigured, a registry hiccup), fix it and use *Re-run failed jobs* on the same run:
-  same commit, same digest. If the workflow itself must change, don't move the tag, since the first digest would
+  same commit, same digest; a PyPI upload that stopped halfway completes on a re-run (`skip-existing`). If the
+  workflow itself must change, don't move the tag, since the first digest would
   stay signed as `vX.Y.Z` next to the new one. Release the next patch version instead.
 - **On PyPI**: PyPI never accepts the same version twice. If only the GitHub release step failed, delete any
   half-made release (`gh release delete vX.Y.Z --yes`, which keeps the tag) and re-run failed jobs.

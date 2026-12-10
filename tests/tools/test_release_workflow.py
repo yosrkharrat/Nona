@@ -121,3 +121,9 @@ def test_manifest_creates_the_sbom_folder_before_syft(release: dict[str, Any]) -
     steps = release["jobs"]["manifest"]["steps"]
     syft = next(i for i, s in enumerate(steps) if s.get("uses", "").startswith("anchore/sbom-action"))
     assert any("mkdir -p sbom" in s.get("run", "") for s in steps[:syft])
+
+
+def test_pypi_upload_can_be_rerun_after_a_partial_upload(release: dict[str, Any]) -> None:
+    """A re-run after the wheel went up but the sdist didn't must not fail on "File already exists"."""
+    publish = next(s for s in release["jobs"]["pypi"]["steps"] if "pypi-publish" in s.get("uses", ""))
+    assert publish["with"]["skip-existing"] is True

@@ -25,8 +25,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 _SECTION = re.compile(r"^## \[(?P<version>[^\]]+)\](?: - \S+)?\s*$", re.MULTILINE)
-# Keep a Changelog's link references (`[0.1.0]: https://…`), dropped from the end of the last section.
-_LINK_REFS = re.compile(r"(?:\n\[[^\]\n]+\]: \S+[ \t]*)+\s*\Z")
+# A section ends at the next level-2 heading, whatever follows `## `. What that rule can't cut safely is
+# refused: a code fence (a `## ` line inside it would end the section) and a link reference (Keep a Changelog
+# puts them at the bottom of the file, outside any section). CHANGELOG.md is written by hand, plain.
+_NEXT_HEADING = re.compile(r"^## ", re.MULTILINE)
+_NOT_PLAIN = re.compile(r"^(?:\s*```|\[[^\]\n]+\]: )", re.MULTILINE)
 # A final release only (`latest` and the `X.Y` image tag assume one), already in PEP 440 normal form, so the
 # tag, the image tags and PyPI's version are the same string.
 _PLAIN = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)")
@@ -48,20 +51,24 @@ def project_version(pyproject: Path) -> str:
 
 
 def changelog_section(changelog: Path, version: str) -> str:
-    """The body of `## [version]`, up to the next `## [` version heading (a `## ` line inside a code block is
-    text), without trailing link references, stripped; never empty."""
+    """The body of `## [version]`, up to the next `## ` heading, stripped. Refused when empty, or when it
+    holds a code fence or a link reference (see `_NOT_PLAIN`)."""
     try:
         text = changelog.read_text(encoding="utf-8")
     except OSError as exc:
         raise ReleaseError(f"can't read {changelog}: {exc}") from None
-    headings = list(_SECTION.finditer(text))
-    for i, heading in enumerate(headings):
+    for heading in _SECTION.finditer(text):
         if heading["version"] == version:
-            end = headings[i + 1].start() if i + 1 < len(headings) else len(text)
-            body = _LINK_REFS.sub("", text[heading.end() : end].rstrip()).strip()
+            end = _NEXT_HEADING.search(text, heading.end())
+            body = text[heading.end() : end.start() if end else len(text)].strip()
             if not body:
                 raise ReleaseError(
                     f"CHANGELOG.md's section for {version} is empty: it becomes the release notes"
+                )
+            if _NOT_PLAIN.search(body):
+                raise ReleaseError(
+                    f"CHANGELOG.md's section for {version} must be plain: no code fences or link references "
+                    "(the release notes are cut at the next `## ` line)"
                 )
             return body
     raise ReleaseError(f"CHANGELOG.md has no section for {version} (a `## [{version}] - <date>` heading)")
