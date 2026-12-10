@@ -492,13 +492,32 @@
         "type": "tempo",
         "uid": "tempo"
       },
-      "description": "One span per pipeline stage under nona.request; attributes are enums only (ADR-0005).",
+      "description": "Up to 20 requests from the last 2 minutes, newest first (Tempo's search isn't ordered, so the window keeps them recent). Open a trace ID for its spans, one per pipeline stage; attributes are enums only (ADR-0005).",
       "gridPos": {
         "x": 0,
         "y": 28,
         "w": 24,
         "h": 9
       },
+      "timeFrom": "2m",
+      "options": {
+        "sortBy": [
+          {
+            "displayName": "Start time",
+            "desc": true
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "nested": true
+            }
+          }
+        }
+      ],
       "targets": [
         {
           "refId": "A",

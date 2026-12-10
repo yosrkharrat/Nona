@@ -116,3 +116,13 @@ def test_dashboard_queries_only_metrics_nona_exports() -> None:
         assert any(name == family + suffix for family in families for suffix in suffixes), name
     titles = {p["title"] for p in dashboard["panels"]}
     assert {"Requests by outcome", "Overhead p50 / p95", "Masked entities by type"} <= titles
+
+
+def test_recent_traces_are_recent_and_readable() -> None:
+    # Tempo's search returns any matches in the range, not the newest: a short window keeps them recent, the
+    # table sorts them, and the raw span-set column is hidden (the trace ID opens the spans).
+    dashboard = json.loads((DEMO / "grafana" / "nona.json").read_text(encoding="utf-8"))
+    (panel,) = [p for p in dashboard["panels"] if p["title"] == "Recent traces"]
+    assert panel["timeFrom"] == "2m"
+    assert panel["options"]["sortBy"] == [{"displayName": "Start time", "desc": True}]
+    assert panel["transformations"] == [{"id": "organize", "options": {"excludeByName": {"nested": True}}}]
