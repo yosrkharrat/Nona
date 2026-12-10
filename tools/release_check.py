@@ -77,7 +77,7 @@ def tag_on_main(tag: str, repo: Path = ROOT) -> bool:
     """The tagged commit is reachable from `origin/main` (the workflow fetches both). A tag git can't resolve
     is an error, not a "no"."""
     result = subprocess.run(  # noqa: S603 - fixed argv; the `refs/tags/` prefix keeps the tag from reading as an option
-        ["git", "merge-base", "--is-ancestor", f"refs/tags/{tag}^{{commit}}", "origin/main"],  # noqa: S607
+        ["git", "merge-base", "--is-ancestor", f"refs/tags/{tag}^{{commit}}", "refs/remotes/origin/main"],  # noqa: S607
         cwd=repo,
         capture_output=True,
         check=False,

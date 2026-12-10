@@ -164,6 +164,9 @@ def test_tag_on_main_with_real_git(tmp_path: Path) -> None:
     assert tag_on_main("v0.1.1", repo=tmp_path) is False
     with pytest.raises(ReleaseError):
         tag_on_main("v9.9.9", repo=tmp_path)
+    # A tag named `origin/main` (pushable without admin rights) must not stand in for the remote branch.
+    _git(tmp_path, "tag", "origin/main", "side")
+    assert tag_on_main("v0.1.1", repo=tmp_path) is False
 
 
 @pytest.mark.parametrize("version", ["0.2.0rc1", "1.0", "1.0.0.post1", "1.0.0+local", "0.01.0", "01.2.3"])
