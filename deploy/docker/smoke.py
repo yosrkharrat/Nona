@@ -53,7 +53,11 @@ def wait_ready(timeout_s: float) -> None:
                     return
                 raise SmokeError("/healthz says NER is off: the image must run with the model")
         except urllib.error.HTTPError as exc:
-            raise SmokeError(f"/healthz answered {exc.code}") from None
+            if (
+                exc.code < 500 or time.monotonic() > deadline
+            ):  # a 4xx won't get better; a 5xx may, while loading
+                raise SmokeError(f"/healthz answered {exc.code}") from None
+            time.sleep(2)
         except (urllib.error.URLError, ConnectionError, TimeoutError):
             if time.monotonic() > deadline:
                 raise SmokeError(f"no answer from {BASE}/healthz after {timeout_s:.0f} s") from None
@@ -72,14 +76,20 @@ def check_round_trip() -> None:
 
 
 def check_mock_saw_placeholders(mock_container: str) -> None:
-    out = subprocess.run(  # noqa: S603 - fixed argv
-        ["docker", "exec", mock_container, "python", "-c", LAST],  # noqa: S607
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    ).stdout
-    body = json.loads(out)["body"]
+    try:
+        out = subprocess.run(  # noqa: S603 - fixed argv
+            ["docker", "exec", mock_container, "python", "-c", LAST],  # noqa: S607
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        ).stdout
+    except subprocess.CalledProcessError as exc:
+        raise SmokeError(f"reading the mock's /last failed: {exc.stderr.strip() or exc}") from None
+    try:
+        body = json.loads(out)["body"]
+    except (ValueError, KeyError, TypeError):
+        raise SmokeError(f"unexpected answer from the mock's /last: {out!r}") from None
     if body is None:
         raise SmokeError("the mock received nothing")
     sent = json.dumps(body, ensure_ascii=False)

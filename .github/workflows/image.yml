@@ -2,7 +2,8 @@
 # nothing pushed. The release itself (release.yml) builds both architectures from the tag.
 #
 # A narrow exception to "the image is built only on releases" (ADR-0007): a broken Dockerfile shows up here, not
-# on the tag. Not a required check, because it only runs on the PRs that touch these paths.
+# on the tag. It can't be a required check, because it only runs on the PRs that touch these paths, so a red run
+# is held by review: don't merge over it.
 name: Image
 
 on:
@@ -12,8 +13,8 @@ on:
       - .dockerignore
       - pyproject.toml
       - uv.lock
-      # src/** and the dev data too: a detection change must be compared with the reference in the PR that makes
-      # it (and remake the reference there, on purpose), not in a later PR that touches the Dockerfile.
+      # src/** and the dev data too, so a detection change meets the reference in the PR that makes it (where the
+      # reference is remade on purpose), not in a later PR that touches the Dockerfile.
       - src/**
       - deploy/**
       - bench/data/dev.jsonl

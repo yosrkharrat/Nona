@@ -183,3 +183,12 @@ def test_missing_summary_field_is_an_error(tmp_path: Path, missing: tuple[str, s
     reference, run = _pair(tmp_path, run_summary=summary)
     with pytest.raises(ReferenceCheckError, match=missing[1]):
         compare(reference, run)
+
+
+@pytest.mark.parametrize(
+    "bad", [{"outcome": None}, {"placeholder": 3}, {"text": ["Sami"]}], ids=["outcome", "placeholder", "text"]
+)
+def test_malformed_mention_is_an_error(tmp_path: Path, bad: dict[str, Any]) -> None:
+    reference, run = _pair(tmp_path, run_mentions=[_mention(**bad), _mention(text="22 123 456")])
+    with pytest.raises(ReferenceCheckError, match=r"line [0-9]+: malformed mention"):
+        compare(reference, run)

@@ -6,7 +6,8 @@ back, and the reply it keeps in its history is new to the proxy, with the same p
 `python -m nona.bench.load.mock --port P` serves it on 127.0.0.1; `--host 0.0.0.0` is for a container only
 (the Compose demo, where the mock is reached by service name and never published). `GET /stats` says how many
 completions it answered, so the driver can check every successful request reached it; `GET /last` returns the
-last request body it got, so the image's smoke check sees what Nona actually sent upstream (S8 spec §5.2).
+last request body it got, to loopback callers only, so the image's smoke check (run inside the mock's
+container) sees what Nona actually sent upstream (S8 spec §5.2).
 """
 
 from __future__ import annotations
@@ -15,9 +16,10 @@ import argparse
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 
 from nona.bench.restoration import completion_json
+from nona.proxy.inspect import is_loopback
 
 
 def reply_text(body: Mapping[str, Any]) -> str:
@@ -57,7 +59,11 @@ def mock_app() -> FastAPI:
         return {"received": app.state.received}
 
     @app.get("/last")
-    async def last() -> dict[str, Any]:  # pyright: ignore[reportUnusedFunction]
+    async def last(request: Request) -> dict[str, Any]:  # pyright: ignore[reportUnusedFunction]
+        # Loopback only: in the Compose demo the mock listens on every interface, and the last body is what
+        # Nona sent upstream, so a leaked mention would be readable from any container on the network.
+        if not is_loopback(request.client.host if request.client else None):
+            raise HTTPException(status_code=404)
         return {"body": app.state.last_body}
 
     return app

@@ -39,7 +39,7 @@ Outcome: TypeAlias = tuple[str, "str | None"]
 
 
 class ReferenceCheckError(Exception):
-    """A results file is missing or unreadable."""
+    """A results file is missing, unreadable, malformed, or lacks a compared field."""
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -54,16 +54,22 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 def _read_mentions(path: Path) -> Counter[tuple[MentionKey, Outcome]]:
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-        rows = [json.loads(line) for line in lines if line.strip()]
-    except (OSError, ValueError) as exc:
+        lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    except OSError as exc:
         raise ReferenceCheckError(f"can't read {path}: {exc}") from None
-    try:
-        return Counter(
-            (tuple(row[f] for f in KEY_FIELDS), (row["outcome"], row["placeholder"])) for row in rows
-        )
-    except (KeyError, TypeError) as exc:
-        raise ReferenceCheckError(f"{path}: a mention line lacks {exc}") from None
+    mentions: Counter[tuple[MentionKey, Outcome]] = Counter()
+    for number, line in enumerate(lines, 1):
+        try:
+            row = json.loads(line)
+            key = tuple(row[f] for f in KEY_FIELDS)
+            outcome, placeholder = row["outcome"], row["placeholder"]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ReferenceCheckError(f"{path}: line {number}: malformed mention line ({exc})") from None
+        scalars = all(isinstance(v, str | int) and not isinstance(v, bool) for v in key)
+        if not scalars or not isinstance(outcome, str) or not isinstance(placeholder, str | None):
+            raise ReferenceCheckError(f"{path}: line {number}: malformed mention line (field types)")
+        mentions[key, (outcome, placeholder)] += 1
+    return mentions
 
 
 def _count(summary: dict[str, Any], path: tuple[str, ...], where: Path) -> object:
