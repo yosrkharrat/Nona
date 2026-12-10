@@ -3,8 +3,9 @@
 Through Nona the mock sees placeholders and quotes them; Nona restores them, so the client gets its own words
 back, and the reply it keeps in its history is new to the proxy, with the same personal data (spec §4.1).
 
-`python -m nona.bench.load.mock --port P` serves it on 127.0.0.1. `GET /stats` says how many completions it
-answered, so the driver can check every successful request reached it.
+`python -m nona.bench.load.mock --port P` serves it on 127.0.0.1; `--host 0.0.0.0` is for a container only
+(the Compose demo, where the mock is reached by service name and never published). `GET /stats` says how many
+completions it answered, so the driver can check every successful request reached it.
 """
 
 from __future__ import annotations
@@ -59,11 +60,12 @@ def mock_app() -> FastAPI:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m nona.bench.load.mock", description=__doc__)
+    parser.add_argument("--host", default="127.0.0.1", help="address to bind (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, required=True)
     args = parser.parse_args(argv)
     import uvicorn
 
-    uvicorn.run(mock_app(), host="127.0.0.1", port=args.port, log_level="warning", access_log=False)
+    uvicorn.run(mock_app(), host=args.host, port=args.port, log_level="warning", access_log=False)
     return 0
 
 

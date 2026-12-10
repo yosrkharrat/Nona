@@ -92,3 +92,22 @@ def test_mock_reply_comes_back_restored() -> None:
     assert response.json()["choices"][0]["message"]["content"] == f"Noted: «{text}»"
     assert upstream.state.received == 1
     assert "sami.bensalah@example.tn" not in json.dumps(upstream.state.last_body)
+
+
+def _served_host(monkeypatch: Any, argv: list[str]) -> str:
+    import uvicorn
+
+    from nona.bench.load import mock
+
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: seen.update(kwargs))  # pyright: ignore[reportUnknownLambdaType]
+    assert mock.main(argv) == 0
+    return seen["host"]
+
+
+def test_main_binds_loopback_by_default(monkeypatch: Any) -> None:
+    assert _served_host(monkeypatch, ["--port", "8000"]) == "127.0.0.1"
+
+
+def test_main_binds_given_host(monkeypatch: Any) -> None:
+    assert _served_host(monkeypatch, ["--host", "0.0.0.0", "--port", "8000"]) == "0.0.0.0"  # noqa: S104
