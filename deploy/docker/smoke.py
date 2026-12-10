@@ -8,7 +8,8 @@ Standard library only: it runs on the runner's Python, not in the project's envi
    restores it, so the reply must hold both values again;
 3. reads what the mock actually received for that chat (`GET /last`, inside the mock's container: its port
    isn't published): placeholders, never the values;
-4. fetches the FR-18 page inside Nona's container (local there): the page's files ship in the image.
+4. fetches the FR-18 page's three files inside Nona's container (local there): they ship in the image; and
+   checks the page answers 404 from the host, through the port mapping.
 
     python3 deploy/docker/smoke.py --mock-container mock --nona-container nona
 """
@@ -33,10 +34,15 @@ LAST = (
 )
 
 
-DEMO = (
-    "import urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8787/demo', timeout=30); "
-    "print(r.status, r.headers['Content-Security-Policy'] is not None, b'/demo/demo.js' in r.read())"
-)
+# Each of the page's files, with a marker its real content holds: an empty or stale file doesn't pass.
+DEMO = """
+import urllib.request
+for path, marker in (("/demo", b"/demo/demo.js"), ("/demo/demo.js", b"/v1/nona/anonymize"),
+                     ("/demo/demo.css", b"mark.t-PERSON")):
+    r = urllib.request.urlopen("http://127.0.0.1:8787" + path, timeout=30)
+    print(path, r.status, r.headers["Content-Security-Policy"] is not None, marker in r.read())
+"""
+DEMO_OK = "/demo 200 True True\n/demo/demo.js 200 True True\n/demo/demo.css 200 True True"
 
 
 class SmokeError(Exception):
@@ -119,8 +125,16 @@ def check_demo_page(nona_container: str) -> None:
         ).stdout.strip()
     except subprocess.CalledProcessError as exc:
         raise SmokeError(f"fetching /demo in the container failed: {exc.stderr.strip() or exc}") from None
-    if out != "200 True True":
-        raise SmokeError(f"/demo inside the container: {out!r} (status, CSP header, page)")
+    if out != DEMO_OK:
+        raise SmokeError(f"the page's files inside the container: {out!r} (path, status, CSP, content)")
+    # From the host, through the port mapping, the caller isn't loopback: the page must not answer.
+    try:
+        urllib.request.urlopen(BASE + "/demo", timeout=10)  # noqa: S310 - fixed local URL
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return
+        raise SmokeError(f"/demo from the host answered {exc.code}, expected 404") from None
+    raise SmokeError("/demo answered the host through the port mapping: it must be local callers only")
 
 
 def main(argv: list[str] | None = None) -> int:

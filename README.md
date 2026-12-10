@@ -10,7 +10,8 @@ Built for messy, mixed-language text: French, English, Arabic, Tunisian Darija, 
 ![What you type on the left, what the LLM receives on the right: a name, a phone number and an email turn into PERSON_1, PHONE_1 and EMAIL_1 as you type](docs/media/demo.gif)
 
 The page above is `http://127.0.0.1:8787/demo` while `nona serve` runs. It answers local callers only, so it
-isn't reachable through Docker's port mapping: run `nona serve` on your machine to try it.
+isn't reachable through Docker's port mapping (default bridge network): run `nona serve` on your machine to
+try it.
 
 ```
 You type:        "3andi rendez-vous m3a Sami Trabelsi ghodwa, a3tih 22 123 456"

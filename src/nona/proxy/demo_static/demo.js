@@ -93,7 +93,16 @@ async function update() {
       signal: controller.signal,
     });
     const body = await response.json().catch(() => null);
-    if (!response.ok || body === null) {
+    if (inFlight !== controller) {
+      return; // a newer edit took over while this answer was read: it owns the page now
+    }
+    if (body === null) {
+      status.textContent = "Nona's answer couldn't be read (" + String(response.status) + ").";
+      output.replaceChildren();
+      found.replaceChildren();
+      return;
+    }
+    if (!response.ok) {
       status.textContent = "Nona refused: " + String(body?.error?.message ?? response.status);
       output.replaceChildren();
       found.replaceChildren();
@@ -102,7 +111,7 @@ async function update() {
     render(body.text, Array.isArray(body.entities) ? body.entities : []);
     status.textContent = "";
   } catch (error) {
-    if (error.name !== "AbortError") {
+    if (error.name !== "AbortError" && inFlight === controller) {
       status.textContent = "Can't reach Nona.";
       output.replaceChildren(); // never show the masking of an older text next to this one
       found.replaceChildren();

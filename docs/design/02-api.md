@@ -157,8 +157,9 @@ to a local caller, an ordinary 404 to anyone else. Three static files (`/demo`, 
 ship in the wheel; the page loads nothing from another origin and runs nothing inline
 (`Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; …`), and
 inserts the response as text. Open `http://127.0.0.1:8787/demo` while `nona serve` runs on the same machine;
-through Docker's port mapping the caller is the bridge gateway, not loopback, so the page (like the inspection
-API) answers 404 there.
+through Docker's port mapping on the default bridge network the caller is the bridge gateway, not loopback, so
+the page (like the inspection API) answers 404 there (the image check tests it). With `--network host` the
+caller is loopback and both answer: don't run the image that way on a shared machine.
 
 ### `POST /v1/nona/restore` (v0.2, with stateful sessions)
 `{ "text": "...PERSON_1..." }` with an `X-Nona-Session` header → `{ "text": "...Sami Trabelsi..." }`. For clients that
