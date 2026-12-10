@@ -150,6 +150,14 @@ Each entity also carries `"owner"`: the placeholder of the person an email belon
 This endpoint returns original values. That is acceptable because it binds to localhost only, and it can be
 disabled (`inspection_api: false`).
 
+### `GET /demo` (FR-18, S8)
+The split-screen page: what you type on the left, what the LLM would receive on the right, placeholders
+highlighted. It calls `POST /v1/nona/anonymize`, so it follows the same rules: only with `inspection_api` on, only
+to a local caller, an ordinary 404 to anyone else. Three static files (`/demo`, `/demo/demo.js`, `/demo/demo.css`)
+ship in the wheel; the page loads nothing from another origin and runs nothing inline
+(`Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; …`), and
+inserts the response as text. Open `http://127.0.0.1:8787/demo` while `nona serve` runs.
+
 ### `POST /v1/nona/restore` (v0.2, with stateful sessions)
 `{ "text": "...PERSON_1..." }` with an `X-Nona-Session` header → `{ "text": "...Sami Trabelsi..." }`. For clients that
 don't use the Python library.
