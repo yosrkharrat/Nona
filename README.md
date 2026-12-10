@@ -7,7 +7,7 @@ Built for messy, mixed-language text: French, English, Arabic, Tunisian Darija, 
 
 > **Status: v0.1.** The core library, names with GLiNER, the OpenAI-compatible proxy with streaming, the published comparison with Presidio and LLM Guard, and signed releases on PyPI and GHCR. Early software: read *What these numbers don't say* below before relying on it.
 
-![What you type on the left, what the LLM receives on the right: a name, a phone number and an email turn into PERSON_1, PHONE_1 and EMAIL_1 as you type](docs/media/demo.gif)
+![What you type on the left, what the LLM receives on the right: a name, a phone number and an email turn into PERSON_1, PHONE_1 and EMAIL_1 as you type](https://raw.githubusercontent.com/yosrkharrat/Nona/main/docs/media/demo.gif)
 
 The page above is `http://127.0.0.1:8787/demo` while `nona serve` runs. It answers local callers only, so it
 isn't reachable through Docker's port mapping on a bridge network: run `nona serve` on your machine to
@@ -45,7 +45,7 @@ print(reply.choices[0].message.content)  # the model saw PERSON_1 and PHONE_1; y
 
 Point it elsewhere by adding `serve --config /etc/nona/nona.yaml --upstream <base-url>` after the image name
 (the config keeps Nona listening inside the container), or mount your own
-[`nona.yaml`](docs/design/02-api.md#5-configuration-nonayaml) on `/etc/nona/nona.yaml`. Publish the port on
+[`nona.yaml`](https://github.com/yosrkharrat/Nona/blob/main/docs/design/02-api.md#5-configuration-nonayaml) on `/etc/nona/nona.yaml`. Publish the port on
 `127.0.0.1` as above: Nona has no authentication of its own.
 
 **pip** (Python 3.11+; CPU-only torch first, from PyTorch's index, or Linux gets the CUDA build):
@@ -56,10 +56,6 @@ pip install "nona-proxy[ner]==0.1.0"
 nona models pull      # the pinned model, ~1.2 GB, every file checked against its SHA-256
 nona serve            # http://127.0.0.1:8787/v1, and the demo page at /demo
 ```
-
-**With Grafana**: [`deploy/compose/observability`](deploy/compose/observability/README.md) runs Nona, a mock LLM
-(no key needed) and Grafana with a ready-made dashboard: requests, Nona's overhead, time per pipeline stage, what
-it masked, traces.
 
 ## Results
 
@@ -100,9 +96,11 @@ identify someone without any name ([threat model](docs/design/01-requirements.md
   closed (504) from 8 concurrent clients ([#166](https://github.com/yosrkharrat/Nona/issues/166)).
 - Stateless (v0.1): the proxy restores the answers that go through it, but outside Python there is no way to
   restore a placeholder later, in another request ([02 §2](docs/design/02-api.md#2-inspection-api)).
-- Images are refused (422) rather than sent unscanned; audio and files always are.
-- The inspection API and the `/demo` page answer local callers only, and only through Docker's NAT, not
-  `--network host`; behind a reverse proxy on the same machine, turn them off (`server.inspection_api: false`).
+- Images are refused (422) by default rather than sent unscanned (`on_image: passthrough` sends them as they
+  are); audio and file parts are always refused.
+- The inspection API and the `/demo` page answer local callers only. Through Docker's default port mapping they
+  answer 404; `--network host`, rootless Podman or a reverse proxy on the same machine can make every caller
+  look local, so turn them off there (`server.inspection_api: false`).
 
 The published numbers were measured on an Apple M4 (macOS, arm64). The release image runs the same pinned model
 on Linux CPU torch; CI checks that it gives exactly the same `dev` counts, mention by mention, on linux/amd64
@@ -111,15 +109,16 @@ on Linux CPU torch; CI checks that it gives exactly the same `dev` counts, menti
 
 ## Verify a release
 
-Every release is built by [`release.yml`](.github/workflows/release.yml) from a `v*` tag on `main`, after one
-maintainer approval ([ADR-0007](docs/adr/0007-release-supply-chain.md), [RELEASING](docs/RELEASING.md)). No one,
+Every release is built by [`release.yml`](https://github.com/yosrkharrat/Nona/blob/main/.github/workflows/release.yml) from a `v*` tag on `main`, after
+one maintainer approval ([ADR-0007](https://github.com/yosrkharrat/Nona/blob/main/docs/adr/0007-release-supply-chain.md),
+[RELEASING](https://github.com/yosrkharrat/Nona/blob/main/docs/RELEASING.md)). No one,
 the maintainer included, holds a key that can sign one: signatures and attestations come from the workflow's
 short-lived OIDC identity. Check that what you run came from there:
 
 ```bash
-# The image: signed by this repository's release workflow, from a v* tag (needs cosign)
+# The image: signed by this repository's release workflow, run for the v0.1.0 tag (needs cosign)
 cosign verify ghcr.io/yosrkharrat/nona:0.1.0 \
-  --certificate-identity-regexp '^https://github\.com/yosrkharrat/Nona/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-identity https://github.com/yosrkharrat/Nona/.github/workflows/release.yml@refs/tags/v0.1.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
 # Its build provenance and SBOM (needs the GitHub CLI)
@@ -132,9 +131,10 @@ gh attestation verify dist/nona_proxy-0.1.0-py3-none-any.whl --repo yosrkharrat/
 ```
 
 Pin the workflow and the tag, as above: `--repo` alone would also accept an attestation made by any other
-workflow of the repository, run from any branch. PyPI also shows each file's attestation (PEP 740) under
+workflow of the repository, run from any branch, and a signature check without the tag would accept another
+release's image. PyPI also shows each file's attestation (PEP 740) under
 *Provenance* on the [project page](https://pypi.org/project/nona-proxy/). Security issues:
-[SECURITY.md](SECURITY.md).
+[SECURITY.md](https://github.com/yosrkharrat/Nona/blob/main/SECURITY.md).
 
 ## Design docs
 1. [Requirements](docs/design/01-requirements.md): functional, non-functional, threat model
@@ -158,7 +158,7 @@ progress are in the [build plan](docs/design/06-build-plan.md).
 - [x] **S5**: OpenAI-compatible proxy (`nona serve`, `nona.yaml`), instrumented from the start ([ADR-0005](docs/adr/0005-observability.md)); the benchmark now measures on the wire
 - [x] **S6**: streaming restoration (`stream: true` through the proxy, placeholders cut across chunks restored), the restoration failure rate in `nona bench`, and an end-to-end test against a local Ollama model ([tests/e2e](tests/e2e/README.md))
 - [x] **S7**: Presidio and LLM Guard baselines, utility loss, k6 load test, and the [published comparison](#results) on the frozen `test` split
-- [ ] **S8**: signed release ([ADR-0007](docs/adr/0007-release-supply-chain.md)) → **v0.1**
+- [x] **S8**: signed release ([ADR-0007](docs/adr/0007-release-supply-chain.md)), container image, `/demo` page → **v0.1**
 - Later, if a number or a user asks for it: encrypted Redis sessions ([ADR-0006](docs/adr/0006-encrypted-session-store.md)), tool calls, ONNX int8, Helm chart, TypeScript client, MCP server
 
 ## Development

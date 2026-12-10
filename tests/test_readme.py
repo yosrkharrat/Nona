@@ -35,14 +35,13 @@ def test_try_it_publishes_on_localhost_only() -> None:
     assert "pip install" in text
     # --index-url, not --extra-index-url (see the note in pyproject.toml)
     assert "--index-url https://download.pytorch.org/whl/cpu" in text
-    assert "deploy/compose/observability" in text
 
 
-def test_cosign_pins_the_release_workflow_and_tag() -> None:
+def test_cosign_pins_the_release_workflow_at_this_tag() -> None:
     text = _section("Verify a release")
     assert "cosign verify" in text
-    identity = r"'^https://github\.com/yosrkharrat/Nona/\.github/workflows/release\.yml@refs/tags/v'"
-    assert f"--certificate-identity-regexp {identity}" in text
+    identity = f"https://github.com/{WORKFLOW}@refs/tags/v{_version()}"
+    assert f"--certificate-identity {identity}" in text
     assert "--certificate-oidc-issuer https://token.actions.githubusercontent.com" in text
 
 
@@ -56,8 +55,22 @@ def test_attestations_pin_the_signer_workflow_and_tag() -> None:
         assert "--source-ref refs/tags/v" in command, command
 
 
+VERSIONED = re.compile(r"nona(?:[-_]proxy)?(?:\[\w+\])?(?:==|:|-)(\d+\.\d+\.\d+)|refs/tags/v(\d+\.\d+\.\d+)")
+
+
 def test_versions_in_the_commands_follow_pyproject() -> None:
-    """Bumped with the release PR, like compose.yaml's image tag."""
-    for text in (_section("Try it"), _section("Verify a release")):
-        for version in re.findall(r"nona(?:-proxy)?[:=]{1,2}(\d+\.\d+\.\d+)", text):
-            assert version == _version()
+    """Every versioned name (image tag, pip pin, wheel file, tag ref) is bumped with the release PR."""
+    for title in ("Try it", "Verify a release"):
+        found = [a or b for a, b in VERSIONED.findall(_section(title))]
+        assert found, title
+        assert set(found) == {_version()}, (title, found)
+
+
+def test_links_work_on_the_pypi_page() -> None:
+    """PyPI renders this README without the repository: the GIF and the new sections use absolute links."""
+    assert "](docs/media/demo.gif)" not in README
+    for title in ("Try it", "Verify a release"):
+        links = re.findall(r"\]\(([^)]+)\)", _section(title))
+        assert links, title
+        for link in links:
+            assert link.startswith("https://"), (title, link)

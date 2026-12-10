@@ -41,4 +41,4 @@ frozen synthetic test set and published next to Presidio's and LLM Guard's, fail
   amended): PyPI Trusted Publishing, a multi-arch GHCR image signed with cosign, SLSA provenance and CycloneDX
   SBOMs, one approval before anything public. SHA-pinned actions, Dependabot, pip-audit, CodeQL, OpenSSF
   Scorecard.
-- A Compose demo with Grafana, and the README's *Verify a release*.
+- The README's *Try it* and *Verify a release*.
