@@ -118,11 +118,13 @@ def test_dashboard_queries_only_metrics_nona_exports() -> None:
     assert {"Requests by outcome", "Overhead p50 / p95", "Masked entities by type"} <= titles
 
 
-def test_recent_traces_are_recent_and_readable() -> None:
-    # Tempo's search returns any matches in the range, not the newest: a short window keeps them recent, the
-    # table sorts them, and the raw span-set column is hidden (the trace ID opens the spans).
+def test_recent_traces_panel_settings_are_pinned() -> None:
+    # Pins the settings checked on a live run (Tempo 3.1.1 in otel-lgtm 0.41.1): without the hint, Tempo's
+    # search returns any matches in the range, not the newest; the table sorts them; the raw span-set column
+    # is hidden (the trace ID opens the spans). It doesn't run Grafana: after a version bump, look again.
     dashboard = json.loads((DEMO / "grafana" / "nona.json").read_text(encoding="utf-8"))
     (panel,) = [p for p in dashboard["panels"] if p["title"] == "Recent traces"]
-    assert panel["timeFrom"] == "2m"
+    assert panel["targets"][0]["query"].endswith(" with (most_recent=true)")
+    assert "timeFrom" not in panel  # follows the dashboard's time picker
     assert panel["options"]["sortBy"] == [{"displayName": "Start time", "desc": True}]
     assert panel["transformations"] == [{"id": "organize", "options": {"excludeByName": {"nested": True}}}]

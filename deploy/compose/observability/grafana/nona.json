@@ -492,14 +492,13 @@
         "type": "tempo",
         "uid": "tempo"
       },
-      "description": "Up to 20 requests from the last 2 minutes, newest first (Tempo's search isn't ordered, so the window keeps them recent). Open a trace ID for its spans, one per pipeline stage; attributes are enums only (ADR-0005).",
+      "description": "The 20 newest requests in the range, newest first. Open a trace ID for its spans, one per pipeline stage; attributes are enums only (ADR-0005).",
       "gridPos": {
         "x": 0,
         "y": 28,
         "w": 24,
         "h": 9
       },
-      "timeFrom": "2m",
       "options": {
         "sortBy": [
           {
@@ -526,7 +525,7 @@
             "uid": "tempo"
           },
           "queryType": "traceql",
-          "query": "{resource.service.name=\"nona\" && name=\"nona.request\" && span.nona.route=\"/v1/chat/completions\"}",
+          "query": "{resource.service.name=\"nona\" && name=\"nona.request\" && span.nona.route=\"/v1/chat/completions\"} with (most_recent=true)",
           "limit": 20
         }
       ]
