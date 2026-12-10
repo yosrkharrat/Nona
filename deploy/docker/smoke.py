@@ -7,9 +7,10 @@ Standard library only: it runs on the runner's Python, not in the project's envi
 2. sends one chat whose message holds a synthetic name and phone: the mock quotes what it received, Nona
    restores it, so the reply must hold both values again;
 3. reads what the mock actually received for that chat (`GET /last`, inside the mock's container: its port
-   isn't published): placeholders, never the values.
+   isn't published): placeholders, never the values;
+4. fetches the FR-18 page inside Nona's container (local there): the page's files ship in the image.
 
-    python3 deploy/docker/smoke.py --mock-container mock
+    python3 deploy/docker/smoke.py --mock-container mock --nona-container nona
 """
 
 from __future__ import annotations
@@ -29,6 +30,12 @@ TEXT = f"Bonjour, c'est {NAME}, rappelle-moi au {PHONE} demain."
 LAST = (
     "import urllib.request; "
     "print(urllib.request.urlopen('http://127.0.0.1:8000/last', timeout=30).read().decode())"
+)
+
+
+DEMO = (
+    "import urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8787/demo', timeout=30); "
+    "print(r.status, r.headers['Content-Security-Policy'] is not None, b'/demo/demo.js' in r.read())"
 )
 
 
@@ -101,21 +108,38 @@ def check_mock_saw_placeholders(mock_container: str) -> None:
             raise SmokeError(f"{placeholder} missing from what reached the upstream: {sent}")
 
 
+def check_demo_page(nona_container: str) -> None:
+    try:
+        out = subprocess.run(  # noqa: S603 - fixed argv
+            ["docker", "exec", nona_container, "python", "-c", DEMO],  # noqa: S607
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        ).stdout.strip()
+    except subprocess.CalledProcessError as exc:
+        raise SmokeError(f"fetching /demo in the container failed: {exc.stderr.strip() or exc}") from None
+    if out != "200 True True":
+        raise SmokeError(f"/demo inside the container: {out!r} (status, CSP header, page)")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("--mock-container", required=True, help="name of the running mock container")
+    parser.add_argument("--nona-container", required=True, help="name of the running nona container")
     parser.add_argument("--timeout", type=float, default=300, help="seconds to wait for /healthz")
     args = parser.parse_args(argv)
     try:
         wait_ready(args.timeout)
         check_round_trip()
         check_mock_saw_placeholders(args.mock_container)
+        check_demo_page(args.nona_container)
     except (SmokeError, OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"smoke: FAILED: {exc}", file=sys.stderr)
         return 1
-    print("smoke: ok (ready with NER, placeholders upstream, values restored)")
+    print("smoke: ok (ready with NER, placeholders upstream, values restored, /demo served)")
     return 0
 
 

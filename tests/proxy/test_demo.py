@@ -128,3 +128,18 @@ def test_examples_are_synthetic() -> None:
     js = _asset("demo.js")
     for match in re.finditer(r"[\w.+-]+@((?:[\w-]+\.)+[a-z]+)", js):
         assert match.group(1).startswith("example."), match.group(0)
+
+
+def test_missing_files_never_stop_the_proxy_with_the_page_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The files are read only when the page is registered, so a packaging slip can't break `nona serve` with
+    `inspection_api: false`."""
+    from nona.proxy import demo
+
+    def missing() -> dict[str, bytes]:
+        raise FileNotFoundError("demo_static")
+
+    monkeypatch.setattr(demo, "load_files", missing)
+    with _client(settings=ProxySettings(inspection_api=False)) as client:
+        assert client.get("/healthz").status_code == 200
+    with pytest.raises(FileNotFoundError):
+        create_app(ProxySettings(), Nona(), ner=False)

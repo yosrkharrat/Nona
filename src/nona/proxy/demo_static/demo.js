@@ -92,8 +92,8 @@ async function update() {
       body: JSON.stringify({ text }),
       signal: controller.signal,
     });
-    const body = await response.json();
-    if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    if (!response.ok || body === null) {
       status.textContent = "Nona refused: " + String(body?.error?.message ?? response.status);
       output.replaceChildren();
       found.replaceChildren();
@@ -104,6 +104,8 @@ async function update() {
   } catch (error) {
     if (error.name !== "AbortError") {
       status.textContent = "Can't reach Nona.";
+      output.replaceChildren(); // never show the masking of an older text next to this one
+      found.replaceChildren();
     }
   } finally {
     if (inFlight === controller) {
@@ -120,6 +122,7 @@ function schedule() {
 input.addEventListener("input", schedule);
 for (const button of document.querySelectorAll("[data-example]")) {
   button.addEventListener("click", () => {
+    clearTimeout(timer); // a debounce pending from typing would resend the same text
     input.value = EXAMPLES[button.dataset.example] ?? "";
     input.focus();
     update();

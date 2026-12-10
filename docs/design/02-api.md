@@ -156,7 +156,9 @@ highlighted. It calls `POST /v1/nona/anonymize`, so it follows the same rules: o
 to a local caller, an ordinary 404 to anyone else. Three static files (`/demo`, `/demo/demo.js`, `/demo/demo.css`)
 ship in the wheel; the page loads nothing from another origin and runs nothing inline
 (`Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; …`), and
-inserts the response as text. Open `http://127.0.0.1:8787/demo` while `nona serve` runs.
+inserts the response as text. Open `http://127.0.0.1:8787/demo` while `nona serve` runs on the same machine;
+through Docker's port mapping the caller is the bridge gateway, not loopback, so the page (like the inspection
+API) answers 404 there.
 
 ### `POST /v1/nona/restore` (v0.2, with stateful sessions)
 `{ "text": "...PERSON_1..." }` with an `X-Nona-Session` header → `{ "text": "...Sami Trabelsi..." }`. For clients that
