@@ -71,15 +71,21 @@ function render(text, entities) {
   }
 }
 
+function clear(message) {
+  output.replaceChildren();
+  found.replaceChildren();
+  status.textContent = message;
+}
+
+// One rule for overlapping edits: a request that was aborted (a newer edit took over) never touches the page.
 async function update() {
   const text = input.value;
   if (inFlight) {
     inFlight.abort();
+    inFlight = null;
   }
   if (text.trim() === "") {
-    output.replaceChildren();
-    found.replaceChildren();
-    status.textContent = "";
+    clear("");
     return;
   }
   const controller = new AbortController();
@@ -93,28 +99,20 @@ async function update() {
       signal: controller.signal,
     });
     const body = await response.json().catch(() => null);
-    if (inFlight !== controller) {
-      return; // a newer edit took over while this answer was read: it owns the page now
-    }
-    if (body === null) {
-      status.textContent = "Nona's answer couldn't be read (" + String(response.status) + ").";
-      output.replaceChildren();
-      found.replaceChildren();
+    if (controller.signal.aborted) {
       return;
     }
     if (!response.ok) {
-      status.textContent = "Nona refused: " + String(body?.error?.message ?? response.status);
-      output.replaceChildren();
-      found.replaceChildren();
-      return;
+      clear("Nona refused: " + String(body?.error?.message ?? response.status));
+    } else if (body === null || typeof body.text !== "string") {
+      clear("Nona's answer couldn't be read (" + String(response.status) + ").");
+    } else {
+      render(body.text, Array.isArray(body.entities) ? body.entities : []);
+      status.textContent = "";
     }
-    render(body.text, Array.isArray(body.entities) ? body.entities : []);
-    status.textContent = "";
   } catch (error) {
-    if (error.name !== "AbortError" && inFlight === controller) {
-      status.textContent = "Can't reach Nona.";
-      output.replaceChildren(); // never show the masking of an older text next to this one
-      found.replaceChildren();
+    if (!controller.signal.aborted) {
+      clear("Can't reach Nona.");
     }
   } finally {
     if (inFlight === controller) {

@@ -129,8 +129,10 @@ def check_demo_page(nona_container: str) -> None:
         raise SmokeError(f"the page's files inside the container: {out!r} (path, status, CSP, content)")
     # From the host, through the port mapping, the caller isn't loopback: the page must not answer.
     try:
-        urllib.request.urlopen(BASE + "/demo", timeout=10)  # noqa: S310 - fixed local URL
+        with urllib.request.urlopen(BASE + "/demo", timeout=10):  # noqa: S310 - fixed local URL
+            pass
     except urllib.error.HTTPError as exc:
+        exc.close()
         if exc.code == 404:
             return
         raise SmokeError(f"/demo from the host answered {exc.code}, expected 404") from None
@@ -153,7 +155,10 @@ def main(argv: list[str] | None = None) -> int:
     except (SmokeError, OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"smoke: FAILED: {exc}", file=sys.stderr)
         return 1
-    print("smoke: ok (ready with NER, placeholders upstream, values restored, /demo served)")
+    print(
+        "smoke: ok (ready with NER, placeholders upstream, values restored, "
+        "/demo served inside and 404 from the host)"
+    )
     return 0
 
 
