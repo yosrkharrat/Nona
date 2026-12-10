@@ -1,7 +1,7 @@
 [project]
 # Distribution name on PyPI. `nona` is taken (build plan Q1); the import name and the command stay `nona`.
 name = "nona-proxy"
-version = "0.1.0"
+version = "0.1.1"
 description = "Local proxy that pseudonymizes personal data before it reaches an LLM, and restores it in the answer."
 dynamic = ["readme"]  # README.md with absolute links, for PyPI (fancy-pypi-readme below)
 license = "Apache-2.0"

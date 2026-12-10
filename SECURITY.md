@@ -30,5 +30,5 @@ environment), which never ship.
 
 ## Supported versions
 
-The latest release only (none yet: v0.1.0 is being prepared). From v0.1.0 on, the README's *Verify a release*
+The latest release only. The README's *Verify a release*
 shows how to check that what you run was built by this repository's release workflow.

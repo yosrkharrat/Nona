@@ -4,7 +4,7 @@ What changed in each release, written by hand from the Conventional Commit histo
 [docs/RELEASING.md](docs/RELEASING.md); each version has a `## [X.Y.Z] - date` heading, which the release
 workflow checks before it builds anything.
 
-## [Unreleased]
+## [0.1.1] - 2026-12-10
 
 ### Fixed
 - The first request after `nona serve` started could fail closed (`504 nona_detector_timeout`): the model's first
