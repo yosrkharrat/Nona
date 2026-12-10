@@ -1,0 +1,44 @@
+# Changelog
+
+What changed in each release, written by hand from the Conventional Commit history. Releases follow
+[docs/RELEASING.md](docs/RELEASING.md); each version has a `## [X.Y.Z] - date` heading, which the release
+workflow checks before it builds anything.
+
+## [0.1.0] - 2026-12-10
+
+The first release: a local, OpenAI-compatible proxy that pseudonymizes personal data in French, English, Arabic,
+Tunisian Darija and Arabizi before it reaches an LLM, and restores it in the answer. Its leak rate is measured on a
+frozen synthetic test set and published next to Presidio's and LLM Guard's, failures included.
+
+### Detection and pseudonymization (S1–S4)
+- Structured recognizers: email, phone (Tunisian and French numbering), IP, IBAN, RIB and card (checksums), CIN
+  (gated by a context word), with a normalizer that keeps an exact offset map.
+- Names and places: a gazetteer with Darija and French context cues, and the GLiNER multilingual model
+  (`urchade/gliner_multi-v2.1`, pinned; `nona models pull` checks every file's SHA-256), with span cleaning for
+  Arabic script and Arabizi.
+- Multi-turn entity linking ([ADR-0004](docs/adr/0004-causal-entity-linking.md)): one placeholder per person across
+  a conversation, emails linked to the person they spell, look-ahead propagation; a detection cache.
+- `Nona.anonymize()` / `restore()`, fail closed when a detector fails ([ADR-0003](docs/adr/0003-fail-closed.md)).
+
+### The proxy (S5–S6)
+- `nona serve`: `/v1/chat/completions` and `/v1/models`, configured by `nona.yaml`; every text field of a request
+  is scanned (messages, tool calls and results, names, metadata), unknown shapes refused.
+- `stream: true`, restored event by event, placeholders cut across chunks included.
+- `POST /v1/nona/anonymize` and the `/demo` split-screen page (FR-18), local callers only.
+- Observability without personal data ([ADR-0005](docs/adr/0005-observability.md)): OpenTelemetry spans per stage,
+  Prometheus `/metrics`, allowlisted JSON logs, and a test that no personal value reaches any of them (FR-19).
+
+### The benchmark (S1, S4, S6–S7)
+- `nona bench`: leak rate, over-masking, linking and restoration failure rates, measured on the wire through the
+  proxy; a synthetic dataset with a frozen `test` split and a datasheet.
+- Presidio and LLM Guard baselines, utility loss on an extraction task, a k6 load test, and the published
+  comparison on the frozen `test` split (Nona with NER: 8.4% of direct identifiers leak; the baselines 30–38%).
+
+### Release and supply chain (S0, S8)
+- A CPU-only, non-root container image with the benchmarked model inside, checked in CI to give the reference
+  `dev` counts on Linux.
+- Signed and attested releases from a maintainer-pushed tag ([ADR-0007](docs/adr/0007-release-supply-chain.md),
+  amended): PyPI Trusted Publishing, a multi-arch GHCR image signed with cosign, SLSA provenance and CycloneDX
+  SBOMs, one approval before anything public. SHA-pinned actions, Dependabot, pip-audit, CodeQL, OpenSSF
+  Scorecard.
+- The README's *Try it* and *Verify a release*.
