@@ -1,0 +1,275 @@
+# Release (S8 spec §5.3, ADR-0007 as amended): a maintainer pushes `vX.Y.Z` on a commit of `main`, and this
+# workflow turns it into wheels and an sdist on PyPI, a multi-arch image on GHCR, and a GitHub release, all signed
+# or attested by this workflow's identity. No stored credential: PyPI, Sigstore and GHCR use the run's short-lived
+# OIDC token or GITHUB_TOKEN.
+#
+#   verify → dist, image (pushed by digest only) → manifest [environment `release`: the one approval] → pypi → release
+#
+# Nothing public happens before the approval: before it, GHCR holds untagged digests only. After it: tags, the
+# Rekor entry, attestations, then PyPI (the only step that can't be undone: a version is never re-uploaded), then
+# the GitHub release. Any other event (a PR touching this file, the check script or CHANGELOG.md, or a manual run)
+# is a rehearsal: it builds everything and publishes nothing. No caches anywhere (ADR-0007).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - tools/release_check.py
+      - CHANGELOG.md
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/yosrkharrat/nona
+  NFR8_BYTES: "1500000000" # NFR-8: compressed image ≤ 1.5 GB per platform
+
+jobs:
+  verify:
+    name: Verify the tag
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # every branch and tag, so the tag can be checked against origin/main
+      - id: check
+        env:
+          PUBLISH: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+        run: |
+          if [ "$PUBLISH" = "true" ]; then
+            version=$(python3 tools/release_check.py --tag "$GITHUB_REF_NAME")
+          else
+            version=$(python3 tools/release_check.py --rehearsal) # also the changelog heading, once CHANGELOG.md exists
+            echo "Rehearsal: nothing will be published." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  dist:
+    name: Wheel, sdist and SBOM
+    needs: [verify]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.4"
+          enable-cache: false
+      - run: uv build --no-cache --out-dir dist
+      # The resolved dependencies of an install with the extras the image uses, from uv.lock (CycloneDX 1.5).
+      - env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          mkdir sbom
+          uv export --locked --no-dev --extra ner --extra otlp --format cyclonedx1.5 \
+            --preview-features sbom-export --no-cache > "sbom/nona-proxy-$VERSION.cdx.json"
+      - run: ls -l dist sbom
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-dist
+          path: sbom/
+          if-no-files-found: error
+
+  image:
+    name: Image (${{ matrix.arch }})
+    needs: [verify]
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm # native: emulating arm64 with the model inside would take hours
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write # used only by the push step, which runs on a tag push only
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build (rehearsal)
+        if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) }}
+        run: |
+          docker buildx build --pull --no-cache --provenance=false --sbom=false \
+            --platform "linux/${{ matrix.arch }}" \
+            --build-arg VERSION="$VERSION" --build-arg REVISION="$GITHUB_SHA" \
+            --output type=docker,name=nona:rehearsal .
+          bytes=$(docker save nona:rehearsal | gzip -6 | wc -c)
+          echo "linux/${{ matrix.arch }}: $((bytes / 1000000)) MB compressed (gzip estimate)" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$bytes" -le "$NFR8_BYTES"
+
+      - name: Log in to GHCR
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          TOKEN: ${{ github.token }}
+        run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      # Pushed by digest only: no tag exists until `manifest` runs, after the approval. Buildx's own provenance
+      # and SBOM are off; the attestations are made with this workflow's identity in `manifest`.
+      - name: Build and push by digest
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        run: |
+          docker buildx build --pull --no-cache --provenance=false --sbom=false \
+            --platform "linux/${{ matrix.arch }}" \
+            --build-arg VERSION="$VERSION" --build-arg REVISION="$GITHUB_SHA" \
+            --metadata-file meta.json \
+            --output "type=image,name=$IMAGE,push-by-digest=true,name-canonical=true,push=true" .
+          digest=$(python3 -c "import json; print(json.load(open('meta.json'))['containerimage.digest'])")
+          bytes=$(docker buildx imagetools inspect --raw "$IMAGE@$digest" \
+            | python3 -c "import json,sys; m=json.load(sys.stdin); print(sum(l['size'] for l in m['layers']) + m['config']['size'])")
+          echo "linux/${{ matrix.arch }}: $digest, $((bytes / 1000000)) MB compressed" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$bytes" -le "$NFR8_BYTES"
+          mkdir digests && echo "$digest" > "digests/${{ matrix.arch }}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: digest-${{ matrix.arch }}
+          path: digests/
+          if-no-files-found: error
+
+  manifest:
+    name: Tag, sign and attest (after approval)
+    needs: [verify, dist, image]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    environment: release # required reviewer: the maintainer. Make the GHCR package public before approving (docs/RELEASING.md).
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-*
+          path: digests
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Log in to GHCR
+        env:
+          TOKEN: ${{ github.token }}
+        run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Multi-arch index and tags
+        id: index
+        run: |
+          minor="${VERSION%.*}"
+          docker buildx imagetools create -t "$IMAGE:$VERSION" -t "$IMAGE:$minor" -t "$IMAGE:latest" \
+            "$IMAGE@$(cat digests/amd64)" "$IMAGE@$(cat digests/arm64)"
+          digest=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' \
+            | python3 -c "import json,sys; print(json.load(sys.stdin)['digest'])")
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "$IMAGE@$digest ($VERSION, $minor, latest)" >> "$GITHUB_STEP_SUMMARY"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign the index (keyless, this workflow's identity)
+        run: cosign sign --yes "$IMAGE@${{ steps.index.outputs.digest }}"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.index.outputs.digest }}
+          push-to-registry: true
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+      - run: mkdir -p sbom # sbom-action writes its output file but creates no folder
+      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ env.IMAGE }}@${{ steps.index.outputs.digest }}
+          format: cyclonedx-json
+          output-file: sbom/nona-image-${{ needs.verify.outputs.version }}.cdx.json
+          registry-username: ${{ github.actor }}
+          registry-password: ${{ github.token }}
+          upload-artifact: false
+          upload-release-assets: false
+          dependency-snapshot: false
+      - uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.index.outputs.digest }}
+          sbom-path: sbom/nona-image-${{ needs.verify.outputs.version }}.cdx.json
+          push-to-registry: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-image
+          path: sbom/
+          if-no-files-found: error
+
+  pypi:
+    name: PyPI (Trusted Publishing)
+    needs: [verify, dist, manifest]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    environment:
+      name: pypi # the environment the PyPI trusted publisher names; no reviewer of its own: `release` gated
+      url: https://pypi.org/project/nona-proxy/${{ needs.verify.outputs.version }}/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          skip-existing: true # a re-run after a partial upload (wheel up, sdist not) completes instead of failing
+
+  release:
+    name: GitHub release
+    needs: [verify, dist, manifest, pypi]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sbom-*
+          path: sbom
+          merge-multiple: true
+      # Fixed notes: the curated list is CHANGELOG.md as tagged (nothing parsed); the verify commands are in the README.
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Nona $VERSION" \
+            --notes "What changed: [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/CHANGELOG.md). How to check this release came from this repository's CI: [Verify a release](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/README.md#verify-a-release)." \
+            dist/* sbom/*

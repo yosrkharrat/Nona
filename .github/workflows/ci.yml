@@ -27,6 +27,8 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run ruff check .
       - run: uv run pyright
+      # A version bump needs its CHANGELOG.md heading in the same PR (docs/RELEASING.md); cheap, so on every PR.
+      - run: uv run python tools/release_check.py --rehearsal
 
   test:
     name: Tests (Python ${{ matrix.python }})
