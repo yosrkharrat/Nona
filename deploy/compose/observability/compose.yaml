@@ -1,0 +1,73 @@
+# Nona with Grafana's all-in-one observability image (S8 spec §5.6, ADR-0005). No API key needed: by default Nona
+# talks to the load test's mock, which quotes what it receives (placeholders), and a traffic generator sends
+# synthetic dev chats so the dashboard fills up. Everything is published on 127.0.0.1 only.
+#
+#   cp .env.example .env
+#   docker compose up -d          # Grafana: http://127.0.0.1:3000 (dashboard "Nona"), Nona: http://127.0.0.1:8787
+#   docker compose down
+#
+# README.md here says how to point Nona at a real provider instead.
+name: nona-demo
+
+x-nona-image: &nona-image
+  # The release image (`docker compose pull` fetches it). Without it, Compose builds it from this checkout; after
+  # a code change, rebuild with `docker compose up -d --build` (an existing image of this name is otherwise reused).
+  image: ghcr.io/yosrkharrat/nona:0.1.0
+  build:
+    context: ../../..
+
+services:
+  nona:
+    <<: *nona-image
+    command: ["serve", "--config", "/etc/nona/compose.yaml", "--upstream", "${NONA_UPSTREAM:-http://mock:8000/v1}"]
+    volumes:
+      - ./nona.yaml:/etc/nona/compose.yaml:ro
+    ports:
+      - "127.0.0.1:8787:8787"
+    depends_on:
+      lgtm:
+        condition: service_started
+    restart: unless-stopped
+
+  mock:
+    <<: *nona-image
+    profiles: [mock]
+    entrypoint: ["python", "-m", "nona.bench.load.mock"]
+    command: ["--host", "0.0.0.0", "--port", "8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+  traffic:
+    <<: *nona-image
+    profiles: [mock]
+    entrypoint: ["python", "-m", "nona.bench.load.traffic"]
+    # The same NONA_UPSTREAM Nona gets: the generator refuses to start unless it is the mock.
+    command: ["--target", "http://nona:8787/v1", "--nona-upstream", "${NONA_UPSTREAM:-http://mock:8000/v1}", "--rate", "2"]
+    healthcheck:
+      disable: true
+    depends_on:
+      nona:
+        condition: service_healthy
+      mock:
+        condition: service_healthy
+    restart: "no" # it exits on purpose when Nona's upstream isn't the mock
+
+  lgtm:
+    image: grafana/otel-lgtm:0.41.1@sha256:1b852b77d7bcadb7699bfe7c78a51d059dff85168de674728cf7abf4474645e5
+    environment:
+      # Nothing leaves this machine: no plugin downloads, no usage reports, no update checks.
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+    volumes:
+      - ./prometheus.yaml:/otel-lgtm/prometheus.yaml:ro
+      - ./grafana/dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/nona.yaml:ro
+      - ./grafana/nona.json:/otel-lgtm/nona-dashboard.json:ro
+    ports:
+      - "127.0.0.1:3000:3000"
+    restart: unless-stopped

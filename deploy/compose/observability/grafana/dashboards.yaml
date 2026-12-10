@@ -1,0 +1,8 @@
+# Adds Nona's dashboard next to the LGTM image's own (provisioning/dashboards/ holds both files).
+apiVersion: 1
+providers:
+  - name: Nona
+    type: file
+    options:
+      path: /otel-lgtm/nona-dashboard.json
+      foldersFromFilesStructure: false

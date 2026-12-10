@@ -1,0 +1,7 @@
+# Nona's config in the Compose demo. Defaults, except: listen on every interface inside the container (the port
+# is published on 127.0.0.1 only), and send traces to the LGTM image's OpenTelemetry endpoint (ADR-0005). The
+# upstream comes from `--upstream` (compose.yaml), so `.env` can switch it.
+server:
+  host: 0.0.0.0
+observability:
+  otlp_endpoint: http://lgtm:4318
