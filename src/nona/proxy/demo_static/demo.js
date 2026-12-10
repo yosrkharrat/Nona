@@ -102,12 +102,15 @@ async function update() {
     if (controller.signal.aborted) {
       return;
     }
-    if (!response.ok) {
+    if (body === null) {
+      clear("The answer couldn't be read (" + String(response.status) + ").");
+    } else if (!response.ok) {
       clear("Nona refused: " + String(body?.error?.message ?? response.status));
-    } else if (body === null || typeof body.text !== "string") {
-      clear("Nona's answer couldn't be read (" + String(response.status) + ").");
+    } else if (typeof body.text !== "string") {
+      clear("The answer couldn't be read (" + String(response.status) + ").");
     } else {
-      render(body.text, Array.isArray(body.entities) ? body.entities : []);
+      const entities = Array.isArray(body.entities) ? body.entities : [];
+      render(body.text, entities.filter((e) => e !== null && typeof e === "object"));
       status.textContent = "";
     }
   } catch (error) {
@@ -123,6 +126,11 @@ async function update() {
 
 function schedule() {
   clearTimeout(timer);
+  if (inFlight) {
+    inFlight.abort(); // its answer would be for older text
+    inFlight = null;
+  }
+  status.textContent = "Masking…";
   timer = setTimeout(update, DELAY_MS);
 }
 

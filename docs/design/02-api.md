@@ -159,8 +159,9 @@ ship in the wheel; the page loads nothing from another origin and runs nothing i
 inserts the response as text. Open `http://127.0.0.1:8787/demo` while `nona serve` runs on the same machine;
 through Docker's port mapping on a bridge network (the default one or your own) the caller is the gateway, not
 loopback, so the page (like the inspection API) answers 404 there (the image check tests it on its own bridge
-network). With `--network host` the
-caller is loopback and both answer: don't run the image that way on a shared machine.
+network). That holds for Docker's NAT; other setups can present a host caller as loopback (`--network host`,
+rootless Podman with pasta), and then both answer anyone on that machine: on a shared machine, use Docker's
+bridge or set `server.inspection_api: false`.
 
 ### `POST /v1/nona/restore` (v0.2, with stateful sessions)
 `{ "text": "...PERSON_1..." }` with an `X-Nona-Session` header → `{ "text": "...Sami Trabelsi..." }`. For clients that
