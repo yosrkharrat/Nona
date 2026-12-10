@@ -54,7 +54,18 @@ if TYPE_CHECKING:
     from nona.proxy.settings import ProxySettings
 
 OTHER = "other"
-ROUTES = frozenset({"/v1/chat/completions", "/v1/models", "/healthz", "/metrics", "/v1/nona/anonymize"})
+ROUTES = frozenset(
+    {
+        "/v1/chat/completions",
+        "/v1/models",
+        "/healthz",
+        "/metrics",
+        "/v1/nona/anonymize",
+        "/demo",  # the FR-18 page and its two files (nona.proxy.demo)
+        "/demo/demo.js",
+        "/demo/demo.css",
+    }
+)
 METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
 CUSTOM = "custom"
 RECOGNIZERS = frozenset({r.name for r in default_recognizers()} | {NER})

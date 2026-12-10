@@ -22,6 +22,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from nona.core.pipeline import Nona
 from nona.core.walker import MalformedPayloadError, UnsupportedContentError
 from nona.proxy.chat import complete
+from nona.proxy.demo import DEMO_PATHS, add_demo_routes
 from nona.proxy.errors import ErrorCode, NonaError, error_body
 from nona.proxy.inspect import INSPECT_PATH, anonymize_route, is_local
 from nona.proxy.settings import ProxySettings
@@ -322,7 +323,8 @@ def create_app(
 
     @app.exception_handler(StarletteHTTPException)
     async def _http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
-        if exc.status_code == 405 and request.url.path == INSPECT_PATH and not is_local(request):
+        local_only = request.url.path == INSPECT_PATH or request.url.path in DEMO_PATHS
+        if exc.status_code == 405 and local_only and not is_local(request):
             exc = StarletteHTTPException(404, "Not Found")  # no answer shows an outsider the route exists
         code: ErrorCode = _HTTP_CODES.get(exc.status_code, "nona_http_error")
         _failed(request, code)
@@ -360,6 +362,7 @@ def create_app(
             inspect_anonymize,
             methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         )
+        add_demo_routes(app)  # the FR-18 page, under the same rules (nona.proxy.demo)
 
     if settings.metrics:
 

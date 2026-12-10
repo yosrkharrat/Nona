@@ -7,9 +7,11 @@ Standard library only: it runs on the runner's Python, not in the project's envi
 2. sends one chat whose message holds a synthetic name and phone: the mock quotes what it received, Nona
    restores it, so the reply must hold both values again;
 3. reads what the mock actually received for that chat (`GET /last`, inside the mock's container: its port
-   isn't published): placeholders, never the values.
+   isn't published): placeholders, never the values;
+4. fetches the FR-18 page's three files inside Nona's container (local there): they ship in the image; and
+   checks the page answers 404 from the host, through the port mapping.
 
-    python3 deploy/docker/smoke.py --mock-container mock
+    python3 deploy/docker/smoke.py --mock-container mock --nona-container nona
 """
 
 from __future__ import annotations
@@ -30,6 +32,17 @@ LAST = (
     "import urllib.request; "
     "print(urllib.request.urlopen('http://127.0.0.1:8000/last', timeout=30).read().decode())"
 )
+
+
+# Each of the page's files, with a marker its real content holds: an empty or stale file doesn't pass.
+DEMO = """
+import urllib.request
+for path, marker in (("/demo", b"/demo/demo.js"), ("/demo/demo.js", b"/v1/nona/anonymize"),
+                     ("/demo/demo.css", b"mark.t-PERSON")):
+    r = urllib.request.urlopen("http://127.0.0.1:8787" + path, timeout=30)
+    print(path, r.status, r.headers["Content-Security-Policy"] is not None, marker in r.read())
+"""
+DEMO_OK = "/demo 200 True True\n/demo/demo.js 200 True True\n/demo/demo.css 200 True True"
 
 
 class SmokeError(Exception):
@@ -101,21 +114,51 @@ def check_mock_saw_placeholders(mock_container: str) -> None:
             raise SmokeError(f"{placeholder} missing from what reached the upstream: {sent}")
 
 
+def check_demo_page(nona_container: str) -> None:
+    try:
+        out = subprocess.run(  # noqa: S603 - fixed argv
+            ["docker", "exec", nona_container, "python", "-c", DEMO],  # noqa: S607
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        ).stdout.strip()
+    except subprocess.CalledProcessError as exc:
+        raise SmokeError(f"fetching /demo in the container failed: {exc.stderr.strip() or exc}") from None
+    if out != DEMO_OK:
+        raise SmokeError(f"the page's files inside the container: {out!r} (path, status, CSP, content)")
+    # From the host, through the port mapping, the caller isn't loopback: the page must not answer.
+    try:
+        with urllib.request.urlopen(BASE + "/demo", timeout=10):  # noqa: S310 - fixed local URL
+            pass
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        if exc.code == 404:
+            return
+        raise SmokeError(f"/demo from the host answered {exc.code}, expected 404") from None
+    raise SmokeError("/demo answered the host through the port mapping: it must be local callers only")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("--mock-container", required=True, help="name of the running mock container")
+    parser.add_argument("--nona-container", required=True, help="name of the running nona container")
     parser.add_argument("--timeout", type=float, default=300, help="seconds to wait for /healthz")
     args = parser.parse_args(argv)
     try:
         wait_ready(args.timeout)
         check_round_trip()
         check_mock_saw_placeholders(args.mock_container)
+        check_demo_page(args.nona_container)
     except (SmokeError, OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"smoke: FAILED: {exc}", file=sys.stderr)
         return 1
-    print("smoke: ok (ready with NER, placeholders upstream, values restored)")
+    print(
+        "smoke: ok (ready with NER, placeholders upstream, values restored, "
+        "/demo served inside and 404 from the host)"
+    )
     return 0
 
 

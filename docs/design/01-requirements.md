@@ -72,7 +72,7 @@ Priority: **M** = must (v0.1), **S** = should (v0.2), **C** = could (later).
 | FR-15 | `POST /v1/nona/anonymize` returns the anonymized text plus the entity spans (this powers the demo and debugging) | M | — |
 | FR-16 | CLI: `serve`, `scan <file>`, `bench` | M | — |
 | FR-17 | Python library API usable without the proxy | M | — |
-| FR-18 | Split-screen demo page: what you type vs what the LLM receives, with substitutions highlighted live | S | 10-second GIF in the README |
+| FR-18 | Split-screen demo page: what you type vs what the LLM receives, with substitutions highlighted live (`GET /demo`, local callers only, 02 §2) | S | 10-second GIF in the README |
 | FR-19 | Audit events with **no PII**: counts per entity type, detector latency, request id | S | A leak test greps logs, trace spans and metric labels for every gold PII value and finds none |
 
 ### Benchmark
