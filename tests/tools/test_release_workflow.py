@@ -129,9 +129,20 @@ def test_pypi_upload_can_be_rerun_after_a_partial_upload(release: dict[str, Any]
     assert publish["with"]["skip-existing"] is True
 
 
-def test_release_notes_are_generated_not_parsed(release: dict[str, Any]) -> None:
+def test_release_notes_link_the_changelog_at_the_tag(release: dict[str, Any]) -> None:
+    """Fixed notes pointing at CHANGELOG.md as tagged: nothing parsed, not a list of every PR merged."""
+    import shlex
+
     run = next(
         s["run"] for s in release["jobs"]["release"]["steps"] if "gh release create" in s.get("run", "")
     )
-    assert "--generate-notes" in run
-    assert "--notes" not in run.replace("--generate-notes", "")
+    argv = shlex.split(run.replace("\\\n", " "))
+    assert not {"-F", "--notes-file", "--generate-notes"} & set(argv)
+    notes = argv[argv.index("--notes") + 1]
+    assert "blob/$GITHUB_REF_NAME/CHANGELOG.md" in notes
+
+
+def test_ci_checks_the_changelog_heading_on_every_pr() -> None:
+    """A release PR that bumps the version without a changelog heading goes red in its own PR."""
+    lint = _load(WORKFLOWS / "ci.yml")["jobs"]["lint"]
+    assert any("tools/release_check.py --rehearsal" in s.get("run", "") for s in lint["steps"])

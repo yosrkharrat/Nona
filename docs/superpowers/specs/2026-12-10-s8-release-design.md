@@ -153,8 +153,8 @@ Jobs (no `actions/cache`, no `setup-uv` cache, `persist-credentials: false` on c
    `0.1.0`, `0.1` and `latest`; `cosign sign` the index digest keyless (identity: this workflow on the tag ref);
    `actions/attest-build-provenance` with `push-to-registry: true`; syft CycloneDX SBOM of the image, attached with
    `actions/attest-sbom`; fails if either platform's compressed size is over the NFR-8 number in force.
-6. **release** (`contents: write`): GitHub release for the tag, body = that version's `CHANGELOG.md` section, assets =
-   dists + both SBOMs.
+6. **release** (`contents: write`): GitHub release for the tag, assets = dists + both SBOMs; body = fixed links to
+   `CHANGELOG.md` as tagged and to the README's "Verify a release" (changed in review: no Markdown parsing).
 
 Order (builder check, §8): `verify` → (`dist`, `image`) → `manifest` → `pypi` → `release`.
 - **One approval gates every public write.** `manifest` runs in environment `release`, whose required reviewer is
