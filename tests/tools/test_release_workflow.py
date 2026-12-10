@@ -127,3 +127,11 @@ def test_pypi_upload_can_be_rerun_after_a_partial_upload(release: dict[str, Any]
     """A re-run after the wheel went up but the sdist didn't must not fail on "File already exists"."""
     publish = next(s for s in release["jobs"]["pypi"]["steps"] if "pypi-publish" in s.get("uses", ""))
     assert publish["with"]["skip-existing"] is True
+
+
+def test_release_notes_are_generated_not_parsed(release: dict[str, Any]) -> None:
+    run = next(
+        s["run"] for s in release["jobs"]["release"]["steps"] if "gh release create" in s.get("run", "")
+    )
+    assert "--generate-notes" in run
+    assert "--notes" not in run.replace("--generate-notes", "")

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.release_check import ReleaseError, changelog_section, check, main
+from tools.release_check import ReleaseError, check, has_section, main
 
 CHANGELOG = """# Changelog
 
@@ -64,22 +64,42 @@ def test_rehearsal_skips_main_and_changelog(repo: tuple[Path, Path]) -> None:
     assert check("v0.1.0", pyproject, None, on_main=None) == "0.1.0"
 
 
-def test_changelog_section_is_only_that_version(repo: tuple[Path, Path]) -> None:
-    _, changelog = repo
-    assert changelog_section(changelog, "0.1.0") == "### Added\n- The proxy."
-    assert changelog_section(changelog, "0.0.1") == "- Skeleton."
-    with pytest.raises(ReleaseError):
-        changelog_section(changelog, "0.2.0")
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "## [0.1.0] - 2026-12-12",
+        "## [0.1.0] \u2013 2026-12-12",
+        "## [0.1.0] - 2026-12-12 [YANKED]",
+        "## [0.1.0]",
+    ],
+)
+def test_any_heading_for_the_version_counts(tmp_path: Path, heading: str) -> None:
+    changelog = tmp_path / "CHANGELOG.md"
+    changelog.write_text(f"# Changelog\n\n{heading}\n\n```\n## not a heading\n```\n", encoding="utf-8")
+    has_section(changelog, "0.1.0")
+    with pytest.raises(ReleaseError, match="no section"):
+        has_section(changelog, "0.1.1")
 
 
-def test_cli_notes_and_errors(
+def test_cli_rehearsal_checks_the_changelog_when_there_is_one(
+    repo: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The release PR's rehearsal catches a missing heading before the tag; before any changelog exists
+    (workflow PRs), it doesn't ask for one."""
+    pyproject, changelog = repo
+    args = ["--pyproject", str(pyproject), "--changelog", str(changelog), "--rehearsal"]
+    changelog.write_text("# Changelog\n\n## [0.0.1] - 2026-11-14\n- x\n", encoding="utf-8")
+    assert main(args) == 1
+    assert "no section for 0.1.0" in capsys.readouterr().err
+    changelog.unlink()
+    assert main(args) == 0
+
+
+def test_cli_errors_and_rehearsal(
     repo: tuple[Path, Path], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pyproject, changelog = repo
     args = ["--pyproject", str(pyproject), "--changelog", str(changelog)]
-    assert main([*args, "--version", "0.1.0", "--notes"]) == 0
-    assert capsys.readouterr().out.strip() == "### Added\n- The proxy."
-
     monkeypatch.setattr("tools.release_check.tag_on_main", lambda tag: False)
     assert main([*args, "--tag", "v0.1.0"]) == 1
     err = capsys.readouterr().err
@@ -153,44 +173,3 @@ def test_only_plain_versions_are_released(tmp_path: Path, version: str) -> None:
     pyproject.write_text(f'[project]\nversion = "{version}"\n', encoding="utf-8")
     with pytest.raises(ReleaseError, match=r"X\.Y\.Z"):
         check(f"v{version}", pyproject, None, on_main=None)
-
-
-def test_section_ends_at_the_next_level_2_heading(repo: tuple[Path, Path]) -> None:
-    """Any `## ` line ends a section, whatever follows it (`[YANKED]`, an en dash, `## Notes`)."""
-    _, changelog = repo
-    changelog.write_text(
-        "## [0.2.0] - 2026-12-20\n\n- New.\n\n## [0.1.0] - 2026-12-12 [YANKED]\n\n- Old.\n", encoding="utf-8"
-    )
-    assert changelog_section(changelog, "0.2.0") == "- New."
-
-
-@pytest.mark.parametrize(
-    "body",
-    ["- Config:\n\n```bash\nNONA_NER=1\n```", "- See [docs].\n\n[docs]: https://example.com/docs"],
-    ids=["code-fence", "link-reference"],
-)
-def test_section_refuses_what_it_cannot_cut_safely(repo: tuple[Path, Path], body: str) -> None:
-    """Code fences (a `## ` line inside one would end the section) and link references (they'd be cut off from
-    the file's bottom) are refused loudly rather than published wrong."""
-    _, changelog = repo
-    changelog.write_text(f"## [0.1.0] - 2026-12-12\n\n{body}\n", encoding="utf-8")
-    with pytest.raises(ReleaseError, match="plain"):
-        changelog_section(changelog, "0.1.0")
-
-
-def test_empty_section_is_an_error(repo: tuple[Path, Path]) -> None:
-    pyproject, changelog = repo
-    changelog.write_text("## [0.1.0] - 2026-12-12\n\n## [0.0.1] - 2026-11-14\n- x\n", encoding="utf-8")
-    with pytest.raises(ReleaseError, match="empty"):
-        check("v0.1.0", pyproject, changelog, on_main=True)
-
-
-@pytest.mark.parametrize(
-    "argv",
-    [["--version", "0.1.0"], ["--version", ""], ["--tag", "v0.1.0", "--notes"], ["--rehearsal", "--notes"]],
-)
-def test_cli_rejects_flag_mixups(argv: list[str], capsys: pytest.CaptureFixture[str]) -> None:
-    with pytest.raises(SystemExit) as exit_info:
-        main(argv)
-    assert exit_info.value.code == 2
-    assert "--notes" in capsys.readouterr().err
