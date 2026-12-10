@@ -18,7 +18,8 @@ follow as fast as the issue allows, and you're credited unless you'd rather not 
   that isn't just a detection miss of the kind the published leak rate already measures (for example, a request
   shape that skips scanning, or a restore step that exposes values to the wrong party).
 - Personal data in Nona's logs, traces or metrics (FR-19, ADR-0005).
-- The inspection API (`/v1/nona/anonymize`) or the demo page answering a caller that isn't local.
+- The inspection API (`/v1/nona/anonymize`) answering a caller that isn't local, except behind a reverse proxy
+  on the same machine that adds no forwarding header (documented: turn `server.inspection_api` off there).
 - Anything that would let someone publish, sign or attest a release that didn't come from a tag on `main` through
   `.github/workflows/release.yml` (ADR-0007).
 
@@ -28,5 +29,5 @@ environment), which never ship.
 
 ## Supported versions
 
-The latest release only. Check that what you run is a real release with the commands in the README's
-*Verify a release*.
+The latest release only (none yet: v0.1.0 is being prepared). From v0.1.0 on, the README's *Verify a release*
+shows how to check that what you run was built by this repository's release workflow.
