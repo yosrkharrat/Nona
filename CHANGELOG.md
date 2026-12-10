@@ -41,4 +41,6 @@ frozen synthetic test set and published next to Presidio's and LLM Guard's, fail
   amended): PyPI Trusted Publishing, a multi-arch GHCR image signed with cosign, SLSA provenance and CycloneDX
   SBOMs, one approval before anything public. SHA-pinned actions, Dependabot, pip-audit, CodeQL, OpenSSF
   Scorecard.
+- A Compose demo: Nona, a mock LLM, a synthetic traffic generator and Grafana (`grafana/otel-lgtm`) with a
+  provisioned dashboard; ports on 127.0.0.1 only, no outbound calls.
 - The README's *Try it* and *Verify a release*.

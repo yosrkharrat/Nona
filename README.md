@@ -59,6 +59,10 @@ nona models pull      # the pinned model, ~1.2 GB, every file checked against it
 nona serve            # http://127.0.0.1:8787/v1, and the demo page at /demo
 ```
 
+**With Grafana**: [`deploy/compose/observability`](https://github.com/yosrkharrat/Nona/blob/main/deploy/compose/observability/README.md)
+runs Nona, a mock LLM (no key needed) and Grafana with a ready-made dashboard: requests, Nona's overhead, time per
+pipeline stage, what it masked, traces.
+
 ## Results
 
 <!-- nona:results:start -->

@@ -7,8 +7,8 @@ placeholders go up and your own words come back. A small generator sends synthet
 ```bash
 cd deploy/compose/observability
 cp .env.example .env
-docker compose up -d        # the first run builds Nona's image from this checkout (a few minutes, ~1.3 GB)
-                            # after changing the code: docker compose up -d --build
+docker compose pull         # the release images (~3 GB); skip it to build Nona's from this checkout instead
+docker compose up -d        # after changing the code: docker compose up -d --build
 ```
 
 - **Grafana**: <http://127.0.0.1:3000> → Dashboards → *Nona*: requests by outcome, Nona's overhead (p50/p95), time
