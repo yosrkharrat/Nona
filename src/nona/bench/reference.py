@@ -1,0 +1,137 @@
+"""The image's "as shipped" check (S8 spec §5.2): does a dev run give the committed reference's counts?
+
+The published numbers were measured on a Mac. The release image runs the same pinned model on Linux CPU torch,
+where kernels differ; a score right at the threshold could flip. The image check runs `nona bench --split dev
+--systems nona-ner` inside the image and compares it here with `results/reference/`, made once on the Mac.
+
+Compared: the dataset's digest, the summary's leak and over-masking counts, and each gold mention's outcome
+and placeholder. Provenance (commit, Python, package versions) is expected to differ and is not compared.
+`test` is never involved.
+
+`python -m nona.bench.reference --reference results/reference --run <out>` prints each difference and exits 1,
+or prints "same" and exits 0.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections import Counter
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any, TypeAlias
+
+DEFAULT_NAME = "dev-nona-ner"
+
+# (label, path into the summary) of each count compared
+COUNTS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("leaked mentions", ("leak_rate", "hits")),
+    ("partly leaked mentions", ("partial_leak_rate", "hits")),
+    ("held-out names leaked", ("held_out_person_leak_rate", "hits")),
+    ("over-masked tokens", ("over_masking", "tokens", "hits")),
+    ("over-masked distractors", ("over_masking", "distractors", "hits")),
+)
+KEY_FIELDS = ("conversation", "turn", "role", "entity", "type", "text")
+
+MentionKey: TypeAlias = tuple[Any, ...]
+Outcome: TypeAlias = tuple[str, "str | None"]
+
+
+class ReferenceError(Exception):
+    """A results file is missing or unreadable."""
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ReferenceError(f"can't read {path}: {exc}") from None
+    if not isinstance(data, dict):
+        raise ReferenceError(f"{path}: not a results summary")
+    return data  # pyright: ignore[reportUnknownVariableType]
+
+
+def _read_mentions(path: Path) -> Counter[tuple[MentionKey, Outcome]]:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+        rows = [json.loads(line) for line in lines if line.strip()]
+    except (OSError, ValueError) as exc:
+        raise ReferenceError(f"can't read {path}: {exc}") from None
+    try:
+        return Counter(
+            (tuple(row[f] for f in KEY_FIELDS), (row["outcome"], row["placeholder"])) for row in rows
+        )
+    except (KeyError, TypeError) as exc:
+        raise ReferenceError(f"{path}: a mention line lacks {exc}") from None
+
+
+def _count(summary: dict[str, Any], path: tuple[str, ...]) -> object:
+    value: object = summary
+    for part in path:
+        value = value.get(part) if isinstance(value, dict) else None  # pyright: ignore[reportUnknownMemberType]
+    return value
+
+
+def _label(key: MentionKey) -> str:
+    conversation, turn, _role, _entity, type_, text = key
+    return f"{conversation} turn {turn} {type_} {text!r}"
+
+
+def _outcome(value: Outcome) -> str:
+    outcome, placeholder = value
+    return f"{outcome} ({placeholder})" if placeholder else outcome
+
+
+def compare(reference_dir: Path, run_dir: Path, name: str = DEFAULT_NAME) -> list[str]:
+    """Each difference between the reference and the run, as one line; empty when they agree."""
+    reference = _read_json(reference_dir / f"{name}.json")
+    run = _read_json(run_dir / f"{name}.json")
+    ref_digest = _count(reference, ("dataset", "sha256"))
+    run_digest = _count(run, ("dataset", "sha256"))
+    if ref_digest != run_digest:
+        return [f"dataset differs: reference {ref_digest}, run {run_digest}; nothing else compared"]
+
+    differences = [
+        f"{label}: {_count(reference, path)} → {_count(run, path)}"
+        for label, path in COUNTS
+        if _count(reference, path) != _count(run, path)
+    ]
+
+    ref_mentions = _read_mentions(reference_dir / f"{name}.outcomes.jsonl")
+    run_mentions = _read_mentions(run_dir / "raw" / f"{name}.jsonl")
+    only_ref = ref_mentions - run_mentions
+    only_run = run_mentions - ref_mentions
+    keys = sorted({key for key, _ in only_ref} | {key for key, _ in only_run}, key=repr)
+    for key in keys:
+        before = sorted(value for (k, value), n in only_ref.items() if k == key for _ in range(n))
+        after = sorted(value for (k, value), n in only_run.items() if k == key for _ in range(n))
+        for old, new in zip(before, after, strict=False):
+            differences.append(f"{_label(key)}: {_outcome(old)} → {_outcome(new)}")
+        differences += [f"{_label(key)}: missing from the run" for _ in before[len(after) :]]
+        differences += [f"{_label(key)}: extra in the run" for _ in after[len(before) :]]
+    return differences
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m nona.bench.reference", description=__doc__)
+    parser.add_argument("--reference", type=Path, required=True, help="folder with the committed reference")
+    parser.add_argument("--run", type=Path, required=True, help="the `nona bench --out` folder of the run")
+    parser.add_argument("--name", default=DEFAULT_NAME, help=f"results stem (default: {DEFAULT_NAME})")
+    args = parser.parse_args(argv)
+    try:
+        differences = compare(args.reference, args.run, args.name)
+    except ReferenceError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if not differences:
+        print(f"same: {args.name} gives the reference's counts and outcomes")
+        return 0
+    print(f"{len(differences)} difference(s) from the reference:")
+    for line in differences:
+        print(f"  {line}")
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
