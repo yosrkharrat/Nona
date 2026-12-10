@@ -5,9 +5,9 @@
 **A local proxy that strips personal data before it reaches an LLM, and puts it back in the answer.**
 Built for messy, mixed-language text: French, English, Arabic, Tunisian Darija, Arabizi.
 
-> 🚧 **Status: early development.** The core library, names with GLiNER and the OpenAI-compatible proxy, streaming included, are in (S0–S7), and the benchmark's comparison with Presidio and LLM Guard is published below.
+> **Status: v0.1.** The core library, names with GLiNER, the OpenAI-compatible proxy with streaming, the published comparison with Presidio and LLM Guard, and signed releases on PyPI and GHCR. Early software: read *What these numbers don't say* below before relying on it.
 
-![What you type on the left, what the LLM receives on the right: a name, a phone number and an email turn into PERSON_1, PHONE_1 and EMAIL_1 as you type](docs/media/demo.gif)
+![What you type on the left, what the LLM receives on the right: a name, a phone number and an email turn into PERSON_1, PHONE_1 and EMAIL_1 as you type](https://raw.githubusercontent.com/yosrkharrat/Nona/main/docs/media/demo.gif)
 
 The page above is `http://127.0.0.1:8787/demo` while `nona serve` runs. It answers local callers only, so it
 isn't reachable through Docker's port mapping on a bridge network: run `nona serve` on your machine to
@@ -20,6 +20,44 @@ You get back:    "...Sami Trabelsi..."   (restored locally)
 ```
 
 Nona **reduces exposure**. It does not guarantee anonymity. Its leak rate is measured and published below, failures included.
+
+## Try it
+
+Nona sits between your app and any OpenAI-compatible API. Your app keeps its own API key: Nona forwards the
+`Authorization` header and stores nothing.
+
+**Docker** (CPU only, the pinned model inside, about 1.3 GB):
+
+```bash
+docker run --rm -p 127.0.0.1:8787:8787 ghcr.io/yosrkharrat/nona:0.1.0   # upstream: api.openai.com
+```
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8787/v1")  # your OPENAI_API_KEY as usual
+reply = client.chat.completions.create(
+    model="gpt-4o-mini",
+    messages=[
+        {"role": "user", "content": "Rédige un mail pour Camille Martin, son numéro est le 22 123 456"}
+    ],
+)
+print(reply.choices[0].message.content)  # the model saw PERSON_1 and PHONE_1; you read the names
+```
+
+Point it elsewhere by adding `serve --config /etc/nona/nona.yaml --upstream <base-url>` after the image name
+(the config keeps Nona listening inside the container), or mount your own
+[`nona.yaml`](https://github.com/yosrkharrat/Nona/blob/main/docs/design/02-api.md#5-configuration-nonayaml) on `/etc/nona/nona.yaml`. Publish the port on
+`127.0.0.1` as above: Nona has no authentication of its own.
+
+**pip** (Python 3.11+; CPU-only torch first, from PyTorch's index, or Linux gets the CUDA build):
+
+```bash
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install "nona-proxy[ner]==0.1.0"
+nona models pull      # the pinned model, ~1.2 GB, every file checked against its SHA-256
+nona serve            # http://127.0.0.1:8787/v1, and the demo page at /demo
+```
 
 ## Results
 
@@ -58,6 +96,46 @@ identify someone without any name ([threat model](docs/design/01-requirements.md
   ([#105](https://github.com/yosrkharrat/Nona/issues/105)).
 - Capacity: with the NER model, throughput stays at about 9 requests per second on a laptop, and requests fail
   closed (504) from 8 concurrent clients ([#166](https://github.com/yosrkharrat/Nona/issues/166)).
+- Stateless (v0.1): the proxy restores the answers that go through it, but outside Python there is no way to
+  restore a placeholder later, in another request ([02 §2](docs/design/02-api.md#2-inspection-api)).
+- Images, audio and file parts are refused (422) rather than sent unscanned.
+- The inspection API and the `/demo` page answer local callers only. Through Docker's default port mapping they
+  answer 404; `--network host`, rootless Podman or a reverse proxy on the same machine can make every caller
+  look local, so turn them off there (`server.inspection_api: false`).
+
+The published numbers were measured on an Apple M4 (macOS, arm64). The release image runs the same pinned model
+on Linux CPU torch; CI checks that it gives exactly the same `dev` counts, mention by mention, on linux/amd64
+([results/reference](results/reference/README.md)). linux/arm64 runs the same files, without that check.
+
+
+## Verify a release
+
+Every release is built by [`release.yml`](https://github.com/yosrkharrat/Nona/blob/main/.github/workflows/release.yml) from a `v*` tag on `main`, after
+one maintainer approval ([ADR-0007](https://github.com/yosrkharrat/Nona/blob/main/docs/adr/0007-release-supply-chain.md),
+[RELEASING](https://github.com/yosrkharrat/Nona/blob/main/docs/RELEASING.md)). No one,
+the maintainer included, holds a key that can sign one: signatures and attestations come from the workflow's
+short-lived OIDC identity. Check that what you run came from there:
+
+```bash
+# The image: signed by this repository's release workflow, run for this release's tag (needs cosign)
+cosign verify ghcr.io/yosrkharrat/nona:0.1.0 \
+  --certificate-identity https://github.com/yosrkharrat/Nona/.github/workflows/release.yml@refs/tags/v0.1.0 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+# Its build provenance and SBOM (needs the GitHub CLI)
+gh attestation verify oci://ghcr.io/yosrkharrat/nona:0.1.0 --repo yosrkharrat/Nona --signer-workflow yosrkharrat/Nona/.github/workflows/release.yml --source-ref refs/tags/v0.1.0
+gh attestation verify oci://ghcr.io/yosrkharrat/nona:0.1.0 --repo yosrkharrat/Nona --signer-workflow yosrkharrat/Nona/.github/workflows/release.yml --source-ref refs/tags/v0.1.0 --predicate-type https://cyclonedx.org/bom
+
+# A wheel from PyPI
+pip download "nona-proxy==0.1.0" --no-deps --dest dist/
+gh attestation verify dist/nona_proxy-0.1.0-py3-none-any.whl --repo yosrkharrat/Nona --signer-workflow yosrkharrat/Nona/.github/workflows/release.yml --source-ref refs/tags/v0.1.0
+```
+
+Pin the workflow and the tag, as above: `--repo` alone would also accept an attestation made by any other
+workflow of the repository, run from any branch, and a signature check without the tag would accept another
+release's image. PyPI also shows each file's attestation (PEP 740) under
+*Provenance* on the [project page](https://pypi.org/project/nona-proxy/). Security issues:
+[SECURITY.md](https://github.com/yosrkharrat/Nona/blob/main/SECURITY.md).
 
 ## Design docs
 1. [Requirements](docs/design/01-requirements.md): functional, non-functional, threat model
@@ -81,7 +159,7 @@ progress are in the [build plan](docs/design/06-build-plan.md).
 - [x] **S5**: OpenAI-compatible proxy (`nona serve`, `nona.yaml`), instrumented from the start ([ADR-0005](docs/adr/0005-observability.md)); the benchmark now measures on the wire
 - [x] **S6**: streaming restoration (`stream: true` through the proxy, placeholders cut across chunks restored), the restoration failure rate in `nona bench`, and an end-to-end test against a local Ollama model ([tests/e2e](tests/e2e/README.md))
 - [x] **S7**: Presidio and LLM Guard baselines, utility loss, k6 load test, and the [published comparison](#results) on the frozen `test` split
-- [ ] **S8**: signed release ([ADR-0007](docs/adr/0007-release-supply-chain.md)) → **v0.1**
+- [x] **S8**: signed release ([ADR-0007](docs/adr/0007-release-supply-chain.md)), container image, `/demo` page → **v0.1**
 - Later, if a number or a user asks for it: encrypted Redis sessions ([ADR-0006](docs/adr/0006-encrypted-session-store.md)), tool calls, ONNX int8, Helm chart, TypeScript client, MCP server
 
 ## Development
