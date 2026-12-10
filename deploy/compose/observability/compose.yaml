@@ -45,7 +45,8 @@ services:
     <<: *nona-image
     profiles: [mock]
     entrypoint: ["python", "-m", "nona.bench.load.traffic"]
-    command: ["--target", "http://nona:8787/v1", "--mock", "http://mock:8000", "--rate", "2"]
+    # The same NONA_UPSTREAM Nona gets: the generator refuses to start unless it is the mock.
+    command: ["--target", "http://nona:8787/v1", "--nona-upstream", "${NONA_UPSTREAM:-http://mock:8000/v1}", "--rate", "2"]
     healthcheck:
       disable: true
     depends_on:
@@ -53,7 +54,7 @@ services:
         condition: service_healthy
       mock:
         condition: service_healthy
-    restart: "no" # it stops on purpose when Nona's upstream isn't the mock
+    restart: "no" # it exits on purpose when Nona's upstream isn't the mock
 
   lgtm:
     image: grafana/otel-lgtm:0.41.1@sha256:1b852b77d7bcadb7699bfe7c78a51d059dff85168de674728cf7abf4474645e5

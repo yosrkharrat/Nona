@@ -62,10 +62,18 @@ def test_mock_and_traffic_run_only_with_the_mock_profile(compose: dict[str, Any]
     assert "profiles" not in services["lgtm"]
 
 
-def test_nona_upstream_defaults_to_the_mock(compose: dict[str, Any]) -> None:
-    command = compose["services"]["nona"]["command"]
-    assert command[command.index("--upstream") + 1] == "${NONA_UPSTREAM:-http://mock:8000/v1}"
-    assert command[command.index("--config") + 1] == "/etc/nona/compose.yaml"
+def test_nona_upstream_defaults_to_the_mock_and_traffic_checks_the_same_value(
+    compose: dict[str, Any],
+) -> None:
+    from nona.bench.load.traffic import is_mock
+
+    nona = compose["services"]["nona"]["command"]
+    traffic = compose["services"]["traffic"]["command"]
+    upstream = "${NONA_UPSTREAM:-http://mock:8000/v1}"
+    assert nona[nona.index("--upstream") + 1] == upstream
+    assert traffic[traffic.index("--nona-upstream") + 1] == upstream
+    assert is_mock("http://mock:8000/v1")
+    assert nona[nona.index("--config") + 1] == "/etc/nona/compose.yaml"
 
 
 def test_nona_config() -> None:

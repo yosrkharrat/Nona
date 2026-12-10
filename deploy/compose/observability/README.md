@@ -31,9 +31,9 @@ caller isn't loopback there): run `nona serve` on your machine for it.
 First stop the demo (`docker compose --profile mock down`), so the mock and the traffic generator don't keep
 running. In `.env`, empty `COMPOSE_PROFILES` (no mock, no synthetic traffic) and set `NONA_UPSTREAM`, for example
 `https://api.openai.com/v1`. Then `docker compose up -d` and point your own client at `http://127.0.0.1:8787/v1`
-with your key in its `Authorization` header. Nona forwards that header and never stores it. If the traffic generator
-is still running somehow, it stops on its own within a couple of checks, since the mock no longer sees its
-requests (and it sends no key, so a real provider refuses them).
+with your key in its `Authorization` header. Nona forwards that header and never stores it. The traffic generator
+gets the same `NONA_UPSTREAM` and refuses to start unless it is the mock; it never sends a key either, so a real
+provider would refuse its requests anyway.
 
 ## Stop and clean up
 
