@@ -146,7 +146,7 @@ def test_tag_on_main_with_real_git(tmp_path: Path) -> None:
         tag_on_main("v9.9.9", repo=tmp_path)
 
 
-@pytest.mark.parametrize("version", ["0.2.0rc1", "1.0", "1.0.0.post1", "1.0.0+local"])
+@pytest.mark.parametrize("version", ["0.2.0rc1", "1.0", "1.0.0.post1", "1.0.0+local", "0.01.0", "01.2.3"])
 def test_only_plain_versions_are_released(tmp_path: Path, version: str) -> None:
     """`latest` and the `X.Y` image tag assume a final X.Y.Z release."""
     pyproject = tmp_path / "pyproject.toml"
@@ -155,13 +155,14 @@ def test_only_plain_versions_are_released(tmp_path: Path, version: str) -> None:
         check(f"v{version}", pyproject, None, on_main=None)
 
 
-def test_section_stops_at_any_heading_or_link_reference(repo: tuple[Path, Path]) -> None:
+def test_section_keeps_code_blocks_and_drops_trailing_link_references(repo: tuple[Path, Path]) -> None:
+    """Only the next `## [version]` heading ends a section: a `## ` comment in a code block stays."""
     _, changelog = repo
+    body = "- Config:\n\n```bash\n## enable NER\nNONA_NER=1\n```\n- More."
     changelog.write_text(
-        "## [0.1.0] - 2026-12-12\n\n- The proxy.\n\n## Notes\n\nother\n\n[0.1.0]: https://example.com\n",
-        encoding="utf-8",
+        f"## [0.1.0] - 2026-12-12\n\n{body}\n\n[0.1.0]: https://example.com/v0.1.0\n", encoding="utf-8"
     )
-    assert changelog_section(changelog, "0.1.0") == "- The proxy."
+    assert changelog_section(changelog, "0.1.0") == body
 
 
 def test_empty_section_is_an_error(repo: tuple[Path, Path]) -> None:
@@ -172,7 +173,8 @@ def test_empty_section_is_an_error(repo: tuple[Path, Path]) -> None:
 
 
 @pytest.mark.parametrize(
-    "argv", [["--version", "0.1.0"], ["--tag", "v0.1.0", "--notes"], ["--rehearsal", "--notes"]]
+    "argv",
+    [["--version", "0.1.0"], ["--version", ""], ["--tag", "v0.1.0", "--notes"], ["--rehearsal", "--notes"]],
 )
 def test_cli_rejects_flag_mixups(argv: list[str], capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exit_info:

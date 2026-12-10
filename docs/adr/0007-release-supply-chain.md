@@ -59,9 +59,9 @@ So a release is:
    reviewer is the maintainer. After that come the image tags, the cosign signature (Rekor), the provenance and SBOM
    attestations, then PyPI, then the GitHub release.
 5. **PyPI goes last**, because it can't be undone: a version can never be uploaded again. A failure before the
-   approval is fixed in a PR and the tag moved, since nothing public exists yet. After the approval the signature is
-   in the public Rekor log, so a failure there is re-run as is when its cause is outside the workflow, and otherwise
-   becomes the next patch version ([docs/RELEASING.md](../RELEASING.md)).
+   image is tagged is fixed in a PR and the tag moved, since nothing public exists yet. Once the image is tagged and
+   signed (the signature is in the public Rekor log), a failure is re-run as is when its cause is outside the
+   workflow, and otherwise becomes the next patch version ([docs/RELEASING.md](../RELEASING.md)).
 
 Any other event (a PR touching the workflow, the check script or `CHANGELOG.md`, or a manual run) is a rehearsal: it
 builds everything and publishes nothing. Each publishing job gets only the permissions it uses: `manifest` gets

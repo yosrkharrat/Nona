@@ -25,10 +25,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 _SECTION = re.compile(r"^## \[(?P<version>[^\]]+)\](?: - \S+)?\s*$", re.MULTILINE)
-# Where a section ends: any level-2 heading, or Keep a Changelog's link references at the bottom.
-_SECTION_END = re.compile(r"^(?:## |\[[^\]]+\]: )", re.MULTILINE)
-# A final release only: `latest` and the `X.Y` image tag assume one.
-_PLAIN = re.compile(r"\d+\.\d+\.\d+")
+# Keep a Changelog's link references (`[0.1.0]: https://…`), dropped from the end of the last section.
+_LINK_REFS = re.compile(r"(?:\n\[[^\]\n]+\]: \S+[ \t]*)+\s*\Z")
+# A final release only (`latest` and the `X.Y` image tag assume one), already in PEP 440 normal form, so the
+# tag, the image tags and PyPI's version are the same string.
+_PLAIN = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)")
 
 
 class ReleaseError(Exception):
@@ -47,15 +48,17 @@ def project_version(pyproject: Path) -> str:
 
 
 def changelog_section(changelog: Path, version: str) -> str:
-    """The body of `## [version]`, up to the next `## ` heading or link reference, stripped; never empty."""
+    """The body of `## [version]`, up to the next `## [` version heading (a `## ` line inside a code block is
+    text), without trailing link references, stripped; never empty."""
     try:
         text = changelog.read_text(encoding="utf-8")
     except OSError as exc:
         raise ReleaseError(f"can't read {changelog}: {exc}") from None
-    for heading in _SECTION.finditer(text):
+    headings = list(_SECTION.finditer(text))
+    for i, heading in enumerate(headings):
         if heading["version"] == version:
-            end = _SECTION_END.search(text, heading.end())
-            body = text[heading.end() : end.start() if end else len(text)].strip()
+            end = headings[i + 1].start() if i + 1 < len(headings) else len(text)
+            body = _LINK_REFS.sub("", text[heading.end() : end].rstrip()).strip()
             if not body:
                 raise ReleaseError(
                     f"CHANGELOG.md's section for {version} is empty: it becomes the release notes"
@@ -108,22 +111,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--pyproject", type=Path, default=ROOT / "pyproject.toml")
     parser.add_argument("--changelog", type=Path, default=ROOT / "CHANGELOG.md")
     args = parser.parse_args(argv)
-    if args.notes and (args.tag or args.rehearsal):
-        parser.error(
-            "--notes goes with --version (or nothing: pyproject's version), not --tag or --rehearsal"
-        )
-    if args.version and not args.notes:
+    tag: str | None = args.tag
+    version: str | None = args.version
+    if args.notes and version is None:
+        parser.error("--notes goes with --version, not --tag or --rehearsal")
+    if version is not None and not args.notes:
         parser.error("--version only goes with --notes")
     try:
-        if args.notes:
-            version = args.version or project_version(args.pyproject)
+        if version is not None:
             print(changelog_section(args.changelog, version))
-            return 0
-        if args.rehearsal:
-            version = project_version(args.pyproject)
-            print(check(f"v{version}", args.pyproject, None, on_main=None))
-            return 0
-        print(check(args.tag, args.pyproject, args.changelog, on_main=tag_on_main(args.tag)))
+        elif args.rehearsal:
+            pyproject_version = project_version(args.pyproject)
+            print(check(f"v{pyproject_version}", args.pyproject, None, on_main=None))
+        elif tag is not None:
+            print(check(tag, args.pyproject, args.changelog, on_main=tag_on_main(tag)))
     except ReleaseError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

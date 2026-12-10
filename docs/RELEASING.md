@@ -42,7 +42,7 @@ Done once, by a repository admin, before the first release.
 
    ```bash
    git switch main && git pull --ff-only
-   python3 tools/release_check.py --rehearsal      # prints the version
+   uv run python tools/release_check.py --rehearsal      # prints the version (needs Python 3.11+)
    git tag -a v0.1.0 -m "Nona 0.1.0"
    git push origin v0.1.0
    ```
@@ -59,13 +59,18 @@ Done once, by a repository admin, before the first release.
 
 ## If something fails
 
-- **Before the approval** (`verify`, `dist`, `image`): nothing public exists but untagged digests in GHCR, which are
-  harmless. Fix it in a PR; then, as admin, move the tag to the fixed commit
-  (`git tag -d v0.1.0 && git push origin :refs/tags/v0.1.0`, then tag and push again) and approve the new run.
-- **After the approval, before PyPI**: the image tags, the cosign signature (a permanent entry in the public Rekor
-  log) and the attestations for that digest already exist. If the cause is outside the workflow (the PyPI pending
-  publisher misconfigured, a registry hiccup), fix it and use *Re-run failed jobs* on the same run: same commit,
-  same digest. If the workflow itself must change, don't move the tag: the first digest would stay signed and
-  attested as `vX.Y.Z` next to the new one. Release the next patch version instead.
-- **PyPI or later**: PyPI never accepts the same version twice. Re-run failed jobs if PyPI has the files already
-  (the GitHub release step), otherwise release the next patch version.
+What's public depends on how far the run got, not on the approval alone.
+
+- **Nothing tagged yet**: any failure in `verify`, `dist` or `image`, or in `manifest` before its *Multi-arch index
+  and tags* step. GHCR holds untagged digests only, which are harmless. Fix it in a PR; then, as admin, move the
+  tag to the fixed commit (`git tag -d v0.1.0 && git push origin :refs/tags/v0.1.0`, then tag and push again) and
+  approve the new run.
+- **Tagged, not on PyPI**: `manifest` got past *Multi-arch index and tags*, so the image tags exist, and once the
+  cosign step ran, so does a permanent entry in the public Rekor log. If the cause is outside the workflow (the
+  PyPI pending publisher misconfigured, a registry hiccup), fix it and use *Re-run failed jobs* on the same run:
+  same commit, same digest. If the workflow itself must change, don't move the tag, since the first digest would
+  stay signed as `vX.Y.Z` next to the new one. Release the next patch version instead.
+- **On PyPI**: PyPI never accepts the same version twice. If only the GitHub release step failed, delete any
+  half-made release (`gh release delete vX.Y.Z --yes`, which keeps the tag) and re-run failed jobs.
+
+Every release moves the image's `latest` and `X.Y` tags, so patch releases go on the newest line only.
