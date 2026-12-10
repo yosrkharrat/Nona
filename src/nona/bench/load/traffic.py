@@ -2,13 +2,15 @@
 
 It walks the load test's dev chats (`nona.bench.load.chats`: synthetic, never `test`) through Nona turn by
 turn, keeping each restored reply in the history, at a low steady rate, forever (or `--max` requests). When a
-set of chats runs out it builds the next one from the next seed. A failed request is counted and logged
-(counts and status only, never message text), and the loop goes on: Nona may be restarting.
+set of chats runs out it builds the next one from the next seed. A failed request is counted and the loop goes
+on (Nona may be restarting); the first failure of a run is logged, then a summary every `LOG_EVERY` requests.
+Log lines carry counts and statuses only, never message text.
 
-It only runs against the load mock. Compose passes it the same `NONA_UPSTREAM` value Nona gets, and it refuses
-to start unless that is the mock (`http://mock:<port>/v1`): it never sends a request through a Nona pointed at
-a real provider. And it never sends credentials, so even a stale generator left running after Nona was
-repointed gets refused by a real provider instead of spending anything.
+It only runs against the load mock. Compose passes it the same `NONA_UPSTREAM` value Nona gets, and it
+refuses to start unless that value is the mock (`http://mock:<port>/v1`). That checks what Compose declares,
+not Nona's live upstream: a generator left running while Nona is repointed keeps going (the demo's README says
+to stop the demo first). It never sends credentials, so a real provider refuses such requests rather than
+bill them.
 
     python -m nona.bench.load.traffic --target http://nona:8787/v1 --nona-upstream http://mock:8000/v1
 """
@@ -64,6 +66,7 @@ def run(
     """Send chats through `target` (Nona's base URL) at about `rate` per second, without credentials."""
     interval = 1.0 / rate
     sent = errors = 0
+    failing = False
     next_at = clock()
     for chat in _chats(seed, chats):
         history: list[dict[str, str]] = []
@@ -76,23 +79,27 @@ def run(
                 next_at = max(next_at, clock() - interval)  # a long stall isn't repaid with a burst
             history.append({"role": "user", "content": message})
             reply: object = None
-            status: object = "no answer"
+            failure = "no answer"
             try:
                 response = client.post(
                     f"{target}/chat/completions", json={"model": "demo", "messages": history}, timeout=60
                 )
-                status = response.status_code
+                failure = str(response.status_code)
                 if response.is_success:
+                    failure += ", unreadable answer"
                     reply = response.json()["choices"][0]["message"]["content"]
             except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
                 pass
             sent += 1
             if isinstance(reply, str):
                 history.append({"role": "assistant", "content": reply})
+                failing = False
             else:
                 errors += 1
                 history.pop()
-                log(f"traffic: request {sent} failed ({status})")
+                if not failing:  # the first of a run of failures; the summaries count the rest
+                    log(f"traffic: request {sent} failed ({failure})")
+                failing = True
             if sent % LOG_EVERY == 0:
                 log(f"traffic: {sent} requests sent, {errors} failed")
     raise AssertionError("unreachable: the chats never run out")

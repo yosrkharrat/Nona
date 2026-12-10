@@ -171,3 +171,62 @@ def test_refuses_to_start_unless_nonas_upstream_is_the_mock(
 def test_starts_against_the_mock(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("nona.bench.load.traffic.run", lambda *a, **k: Totals(sent=1, errors=0))
     assert main(["--target", TARGET, "--nona-upstream", MOCK_UPSTREAM, "--max", "1"]) == 0
+
+
+def test_the_cli_client_has_no_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The client `main` builds carries no auth and no default headers, so no key can ever leave with it."""
+    built: list[dict[str, Any]] = []
+    real_client = httpx.Client
+
+    def capture(*args: Any, **kwargs: Any) -> httpx.Client:
+        built.append(kwargs)
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr("nona.bench.load.traffic.httpx.Client", capture)
+    monkeypatch.setattr("nona.bench.load.traffic.run", lambda *a, **k: Totals(sent=0, errors=0))
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-should-never-be-read")
+    assert main(["--target", TARGET, "--nona-upstream", MOCK_UPSTREAM, "--max", "1"]) == 0
+    (kwargs,) = built
+    assert "auth" not in kwargs
+    assert "headers" not in kwargs
+
+
+def test_a_long_outage_logs_a_summary_not_a_line_per_request() -> None:
+    lines: list[str] = []
+    clock = FakeClock()
+
+    def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    with respx.mock(assert_all_called=False) as router:
+        router.post(f"{TARGET}/chat/completions").mock(side_effect=down)
+        with httpx.Client() as client:
+            run(
+                TARGET,
+                client=client,
+                rate=100.0,
+                max_requests=120,
+                sleep=clock.sleep,
+                clock=clock.clock,
+                log=lines.append,
+            )
+    assert len(lines) <= 3  # the first failure, then the every-50 summaries
+    assert "no answer" in lines[0]
+
+
+def test_a_bad_body_is_logged_as_such() -> None:
+    lines: list[str] = []
+    clock = FakeClock()
+    with respx.mock(assert_all_called=False) as router:
+        router.post(f"{TARGET}/chat/completions").mock(return_value=httpx.Response(200, json={"choices": []}))
+        with httpx.Client() as client:
+            run(
+                TARGET,
+                client=client,
+                rate=100.0,
+                max_requests=1,
+                sleep=clock.sleep,
+                clock=clock.clock,
+                log=lines.append,
+            )
+    assert lines == ["traffic: request 1 failed (200, unreadable answer)"]
