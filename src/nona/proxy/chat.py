@@ -422,25 +422,25 @@ def _relay(
 
     content_type = reply.headers.get("content-type")
     mime = _mime(reply.headers)
+    textual = bool(reply.content) and _textual(mime)
     with record.observer.stage(ProxyStage.RESTORE):
-        try:
-            if not _is_json(mime):
+        try:  # JSON if typed or shaped as JSON (a completion labelled `text/json`), like stream events
+            if not (_is_json(mime) or (textual and json_like(reply.text))):
                 raise UnreadableError
             answer = loads_answer(reply.content)
         except UnreadableError:
-            if reply.content and _textual(mime):  # restored as text, re-encoded and labelled UTF-8
-                # By shape, whatever the type, as for stream events: a JSON answer labelled `text/json` must
-                # stay valid; a plain-text error starting with `[` only shows `O\"Brien` (02 §1)
+            if textual:  # restored as text, re-encoded and labelled UTF-8
+                # JSON that can't be read gets its values escaped; so does plain text that only looks like it
+                # (`[gateway] …` shows `O\"Brien`, 02 §1)
                 escape = json_string_body if json_like(reply.text) else None
                 text = restore(reply.text, escape)
                 content, media_type = text.encode(), f"{mime or 'text/plain'}; charset=utf-8"
             else:  # empty or binary: relayed byte for byte
                 content, media_type = reply.content, content_type
         else:
-            content, media_type = (
-                dumps(_restore_json(answer, reply.is_success, restore)).encode(),
-                "application/json",
-            )
+            restored = dumps(_restore_json(answer, reply.is_success, restore)).encode()
+            media_type = "application/json" if _is_json(mime) else f"{mime}; charset=utf-8"
+            content = restored
     for kind, n in unknown.items():
         metrics.restore_unknown.labels(kind.value).inc(n)
     seconds = max(0.0, time.perf_counter() - started - upstream_s)

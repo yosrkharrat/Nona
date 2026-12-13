@@ -9,7 +9,7 @@ JSON with only its strings restored: every float, `NaN` and `Infinity` (a Python
 `-0` comes back as `0`; a repeated key keeps its last value, as every client's parser does. An answer
 nested deeper than `MAX_ANSWER_DEPTH` is `UnreadableError`: walking it could exceed Python's stack, so the
 caller restores it as text, each value escaped with `json_string_body` if the text is `json_like` (a
-placeholder can only sit inside a JSON string), whatever its content type.
+placeholder can only sit inside a JSON string), whatever its textual content type.
 """
 
 from __future__ import annotations
@@ -162,7 +162,7 @@ def dumps(value: JSON, *, separators: tuple[str, str] = (", ", ": ")) -> str:
 def json_like(text: str) -> bool:
     """`text` reads as JSON (an object, an array or a string), even if it can't be parsed: restored as text,
     its values are then escaped with `json_string_body`. Anything else is restored as is."""
-    return text.lstrip().startswith(("{", "[", '"'))
+    return text.lstrip("\ufeff \t\r\n").startswith(("{", "[", '"'))  # JSON whitespace, and a byte order mark
 
 
 def json_string_body(value: str) -> str:

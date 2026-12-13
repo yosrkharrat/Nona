@@ -250,12 +250,33 @@ def test_tool_arguments_too_deep_are_left_as_written_and_not_counted(
 
 
 @pytest.mark.parametrize("content_type", ["text/json", "text/plain"])
-def test_json_shaped_text_is_escaped_whatever_its_type(upstream: respx.MockRouter, content_type: str) -> None:
-    """The shape decides: a completion labelled `text/json` stays valid JSON (02 §1)."""
-    raw = answer(choice("CUSTOM_1", False), False)
+@pytest.mark.parametrize("bom", [b"", b"\xef\xbb\xbf"])
+def test_json_shaped_text_is_read_as_json_whatever_its_type(
+    upstream: respx.MockRouter, content_type: str, bom: bytes
+) -> None:
+    """The shape decides: a completion labelled `text/json` is walked as one, tool arguments included."""
+    call = {"id": "c", "type": "function", "function": {"name": "f", "arguments": '{"name": "CUSTOM_1"}'}}
+    message = {"role": "assistant", "content": "CUSTOM_1", "tool_calls": [call]}
+    raw = json.dumps({"id": "CUSTOM_1", "choices": [{"index": 0, "message": message}]}).encode()
+    headers = {"content-type": content_type}
+    upstream.post("/chat/completions").respond(200, content=bom + raw, headers=headers)
+    o = observed()
+    response = o.client.post("/v1/chat/completions", json=ask(o.client, TEXT))
+    out = json.loads(response.content.decode("utf-8-sig"))
+    assert out["choices"][0]["message"]["content"] == QUOTED
+    assert json.loads(out["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]) == {
+        "name": QUOTED
+    }
+    assert out["id"] == "CUSTOM_1"  # outside the choices, as for any completion
+    assert response.headers["content-type"] == f"{content_type}; charset=utf-8"
+
+
+def test_plain_text_that_only_looks_like_json_shows_escapes(upstream: respx.MockRouter) -> None:
+    """The documented cost of deciding by shape (02 §1)."""
+    raw = "[gateway] no route for CUSTOM_1"
     upstream.post("/chat/completions").respond(
-        200, content=raw.encode(), headers={"content-type": content_type}
+        502, content=raw.encode(), headers={"content-type": "text/plain"}
     )
     o = observed()
     response = o.client.post("/v1/chat/completions", json=ask(o.client, TEXT))
-    assert json.loads(response.text)["choices"][0]["message"]["content"] == QUOTED
+    assert response.text == '[gateway] no route for O\\"Brien'

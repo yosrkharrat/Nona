@@ -71,8 +71,9 @@ value, as every client's parser does; a string holding a lone surrogate (`"\ud83
 chunks) goes out `\u`-escaped, since it can't be sent as UTF-8. JSON that can't be read (cut short, or nested
 deeper than 128 levels) is restored as text, each value escaped as a JSON string would hold it, so `O"Brien`
 can't break it. Text that doesn't start with `{`, `[` or `"` is restored as is. The shape decides, not the content
-type (stream events have none): a JSON answer labelled `text/json` must stay valid, so a plain-text error that
-happens to start with `[` shows `O\"Brien`. Streamed, such an event is restored on its own: text held from the events before stays held,
+type (stream events have none): a text body shaped like JSON is read as JSON (a completion labelled `text/json`
+or `text/plain` is restored as one, and keeps its type), so a plain-text error that happens to start with `[`
+and doesn't parse shows `O\"Brien`. Streamed, such an event is restored on its own: text held from the events before stays held,
 so a chunk nested that deep can come out ahead of it. Integers are read as Python ints: `-0` comes back as
 `0`. A `message` that is a string is restored as text. Tool-call arguments nested past Python's stack are
 left as the model wrote them.

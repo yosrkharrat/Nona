@@ -416,6 +416,7 @@ def test_request_arguments_past_the_parsers_stack_are_refused(upstream: respx.Mo
     with client() as c:
         response = c.post("/v1/chat/completions", json=body)
     assert response.status_code == 400
+    assert "nested too deeply" in response.json()["error"]["message"]
     assert "Ahmed" not in response.text
     assert not route.called
 
