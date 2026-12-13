@@ -65,7 +65,8 @@ class _CollisionError(ValueError):
 
 def _parse(raw: str) -> JSON:
     """`raw` as JSON we can rewrite faithfully (strict, no repeated key: `json.loads` would keep the last
-    value and the others would go upstream unscanned), or `_UnparsableError`."""
+    value and the others would go upstream unscanned), or `_UnparsableError`; `RecursionError` past the
+    parser's stack."""
     try:
         return loads_strict(raw, unique_keys=True)
     except UnreadableError as exc:
@@ -113,7 +114,18 @@ def _map_arguments(raw: str, fn: Fn, *, scan: bool) -> str:
     """Tool-call arguments with `fn` applied. Parsed JSON is rewritten in place and re-serialized only if
     something changed. Arguments that don't parse are one text: decoded first when scanning a request
     (`scan`), so escapes can't hide a value; left as written when restoring, so the client gets its escapes
-    back."""
+    back. Arguments nested past Python's stack (to parse or to walk) are refused by `_map_request` when
+    scanning, and left as the model wrote them when restoring, never half restored; unknown placeholders
+    met before the walk stopped stay counted."""
+    try:
+        return _map_parsed_arguments(raw, fn, scan=scan)
+    except RecursionError:
+        if scan:
+            raise
+        return raw
+
+
+def _map_parsed_arguments(raw: str, fn: Fn, *, scan: bool) -> str:
     try:
         parsed = _parse(raw)
     except _UnparsableError:
@@ -134,12 +146,6 @@ def _map_arguments(raw: str, fn: Fn, *, scan: bool) -> str:
         if scan:
             raise MalformedPayloadError("tool arguments (two keys collide once masked)") from None
         return raw  # restoring would merge two keys: leave the reply as the model wrote it
-    except RecursionError:
-        if scan:
-            raise  # refused by `_map_request`
-        # Nested past Python's stack: left as the model wrote it, never half restored. Unknown placeholders
-        # met before the walk stopped stay counted.
-        return raw
     return json.dumps(mapped, ensure_ascii=False) if changed else raw
 
 

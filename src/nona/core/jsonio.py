@@ -67,16 +67,19 @@ def _unique(pairs: list[tuple[str, JSON]]) -> dict[str, JSON]:
 
 
 def _load(raw: str | bytes, **hooks: Callable[..., object] | None) -> JSON:
+    """`json.loads`, its `ValueError`s as `UnreadableError`. A `RecursionError` (nesting past the parser's
+    stack: 1000 levels on Python 3.11, far more after) goes through, for the caller to decide."""
     try:
         loaded: JSON = json.loads(raw, **hooks)  # pyright: ignore[reportArgumentType]
-    except (ValueError, RecursionError) as exc:  # JSONDecodeError, UnicodeDecodeError, ours; past the stack
+    except ValueError as exc:  # JSONDecodeError, UnicodeDecodeError, ours
         raise UnreadableError from exc
     return loaded
 
 
 def loads_strict(raw: str | bytes, *, unique_keys: bool = False) -> JSON:
-    """`raw` as strict JSON, or `UnreadableError`. `unique_keys`: a repeated key is refused too (tool-call
-    arguments, where `json.loads` would keep the last value and the others would go upstream unscanned)."""
+    """`raw` as strict JSON, or `UnreadableError`; `RecursionError` past the parser's stack, as `json.loads`.
+    `unique_keys`: a repeated key is refused too (tool-call arguments, where `json.loads` would keep the last
+    value and the others would go upstream unscanned)."""
     return _load(
         raw, parse_constant=_refused, parse_float=_finite, object_pairs_hook=_unique if unique_keys else None
     )
@@ -103,7 +106,10 @@ def _nested_within(value: JSON, limit: int) -> bool:
 def loads_answer(raw: str | bytes) -> JSON:
     """An upstream answer (a whole body or one stream event) as the upstream wrote it (module docstring), or
     `UnreadableError`."""
-    loaded = _load(raw, parse_float=Number, parse_constant=Number)
+    try:
+        loaded = _load(raw, parse_float=Number, parse_constant=Number)
+    except RecursionError as exc:
+        raise UnreadableError from exc
     if not _nested_within(loaded, MAX_ANSWER_DEPTH):
         raise UnreadableError
     return loaded

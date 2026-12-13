@@ -96,7 +96,7 @@ async def json_object(request: Request, max_bytes: int) -> dict[str, JSON]:
     raw = await _read(request, max_bytes)
     try:
         body = loads_strict(raw)  # NaN, Infinity, 1e999: not JSON, can't be forwarded
-    except UnreadableError:
+    except (UnreadableError, RecursionError):
         body = None
     if not isinstance(body, dict):
         raise NonaError(
@@ -429,7 +429,9 @@ def _relay(
             answer = loads_answer(reply.content)
         except UnreadableError:
             if reply.content and _textual(mime):  # restored as text, re-encoded and labelled UTF-8
-                escape = json_string_body if json_like(reply.text) else None
+                # A stream's events are JSON by protocol; a whole body is if its type says so (a `text/plain`
+                # `[Errno 111] …` isn't)
+                escape = json_string_body if _is_json(mime) and json_like(reply.text) else None
                 text = restore(reply.text, escape)
                 content, media_type = text.encode(), f"{mime or 'text/plain'}; charset=utf-8"
             else:  # empty or binary: relayed byte for byte

@@ -126,3 +126,9 @@ def test_strict_numbers_are_plain_floats() -> None:
     loaded = loads_strict(b'{"x": 1.5}')
     assert isinstance(loaded, dict)
     assert type(loaded["x"]) is float
+
+
+def test_strict_lets_the_parsers_recursion_error_through() -> None:
+    """For the caller to decide: refused in a request, left as written in answer tool arguments."""
+    with pytest.raises(RecursionError):
+        loads_strict("[" * 200_000 + "]" * 200_000)

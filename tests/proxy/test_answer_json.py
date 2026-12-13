@@ -207,9 +207,12 @@ def test_an_event_that_isnt_json_leaves_a_held_tool_call_whole(upstream: respx.M
     assert json.loads(arguments) == {"name": QUOTED, "x": 1}
 
 
-def test_json_shaped_text_is_escaped_whatever_its_type(upstream: respx.MockRouter) -> None:
-    """One rule with the stream: the text's shape decides, a leading `"` included."""
-    for raw, content_type in [('"error for CUSTOM_1', "application/json"), ('{"e": "CUSTOM_1', "text/plain")]:
+def test_json_shaped_json_is_escaped(upstream: respx.MockRouter) -> None:
+    """A body typed JSON whose text is shaped like JSON, a leading `"` included."""
+    for raw, content_type in [
+        ('"error for CUSTOM_1', "application/json"),
+        ('{"e": "CUSTOM_1', "application/json"),
+    ]:
         upstream.post("/chat/completions").respond(
             502, content=raw.encode(), headers={"content-type": content_type}
         )
@@ -219,10 +222,12 @@ def test_json_shaped_text_is_escaped_whatever_its_type(upstream: respx.MockRoute
 
 
 @BOTH
+@pytest.mark.parametrize(
+    "depth", [2000, 20_000]
+)  # past the walk (3.12+) or the parser (3.11 already at 2000)
 def test_tool_arguments_too_deep_are_left_as_written_and_not_counted(
-    upstream: respx.MockRouter, stream: bool
+    upstream: respx.MockRouter, stream: bool, depth: int
 ) -> None:
-    depth = 2000  # past Python's stack: the walk can't finish
     arguments = '{"a": ' + "[" * depth + '"CUSTOM_9 CUSTOM_1"' + "]" * depth + "}"
     call = {"index": 0, "id": "call_1", "type": "function", "function": {"name": "f", "arguments": arguments}}
     holder = (
@@ -242,3 +247,13 @@ def test_tool_arguments_too_deep_are_left_as_written_and_not_counted(
     )
     assert out["tool_calls"][0]["function"]["arguments"] == arguments
     assert 'nona_restore_unknown_total{type="CUSTOM"}' not in o.scrape()
+
+
+def test_plain_text_shaped_like_json_isnt_escaped(upstream: respx.MockRouter) -> None:
+    raw = "[Errno 111] connection refused for CUSTOM_1"
+    upstream.post("/chat/completions").respond(
+        502, content=raw.encode(), headers={"content-type": "text/plain"}
+    )
+    o = observed()
+    response = o.client.post("/v1/chat/completions", json=ask(o.client, TEXT))
+    assert response.text == raw.replace("CUSTOM_1", QUOTED)
