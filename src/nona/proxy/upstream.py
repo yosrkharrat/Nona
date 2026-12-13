@@ -55,13 +55,13 @@ class Upstream:
     ) -> httpx.Response:
         """The upstream's answer once its headers are in, its body not read yet. The caller must close it
         (`close_reply`). Closing it never raises, even where httpx closes it itself (at the end of
-        `aiter_bytes` or `aread`)."""
+        `aiter_bytes` or `aread`): `_send` puts every body in `_QuietClose`."""
         return await self._send("POST", path, headers, body, stream=True)
 
     @staticmethod
     async def read(response: httpx.Response) -> None:
-        """Reads the rest of an answer from `open_stream`, failures turned into errors as before its headers;
-        closes it either way."""
+        """Reads the rest of an answer from `_send` (`open_stream`, or any non-streaming call), failures
+        turned into errors as before its headers; closes it either way."""
         try:
             with _mapped():
                 await response.aread()

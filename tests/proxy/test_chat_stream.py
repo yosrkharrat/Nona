@@ -497,6 +497,9 @@ def test_failed_close_on_models_changes_nothing(upstream: respx.MockRouter, erro
     assert response.status_code == 200
     assert response.json() == {"object": "list", "data": []}
     assert body.closed
+    (line,) = o.lines()
+    assert line["outcome"] == "ok"
+    assert "up.test" not in json.dumps(line)
 
 
 @pytest.mark.parametrize("error", CLOSE_ERRORS, ids=lambda e: type(e).__name__)
@@ -513,6 +516,9 @@ def test_failed_read_on_the_non_streaming_path_is_still_a_502(
     assert response.json()["error"]["code"] == "nona_upstream_unavailable"
     assert "up.test" not in response.text
     assert body.closed
+    (line,) = o.lines()
+    assert (line["outcome"], line["error_code"]) == ("upstream_error", "nona_upstream_unavailable")
+    assert "up.test" not in json.dumps(line)
 
 
 def test_ttft_starts_when_the_text_event_is_processed(
