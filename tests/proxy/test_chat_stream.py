@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
 import anyio
+import httpcore
 import httpx
 import pytest
 import respx
@@ -458,6 +459,60 @@ def test_failed_close_after_reading_an_error_answer_whole(upstream: respx.MockRo
     assert response.json()["error"]["message"] == "slow down, Ahmed Ben Salem"
     assert body.closed
     assert o.lines()[0]["outcome"] == "upstream_error"
+
+
+# The non-streaming path reads the answer whole and closes it; httpx doesn't map what closing raises (#137).
+CLOSE_ERRORS = [
+    OSError("reset by up.test"),
+    anyio.BrokenResourceError(),
+    httpcore.ReadError("up.test"),
+    httpx.ReadError("up.test"),
+]
+
+
+@pytest.mark.parametrize("error", CLOSE_ERRORS, ids=lambda e: type(e).__name__)
+def test_failed_close_on_the_non_streaming_path_changes_nothing(
+    upstream: respx.MockRouter, error: Exception
+) -> None:
+    body = Chunks([json.dumps(completion("Bonjour PERSON_1")).encode()], close_raises=error)
+    headers = {"content-type": "application/json"}
+    upstream.post("/chat/completions").mock(return_value=httpx.Response(200, headers=headers, stream=body))
+    o = Observed()
+    response = o.client.post("/v1/chat/completions", json=ask(o.client, TEXT))
+    assert response.status_code == 200
+    assert response.json()["choices"][0]["message"]["content"] == "Bonjour Ahmed Ben Salem"
+    assert body.closed
+    (line,) = o.lines()
+    assert line["outcome"] == "ok"
+    assert "up.test" not in json.dumps(line)
+
+
+@pytest.mark.parametrize("error", CLOSE_ERRORS, ids=lambda e: type(e).__name__)
+def test_failed_close_on_models_changes_nothing(upstream: respx.MockRouter, error: Exception) -> None:
+    body = Chunks([b'{"object": "list", "data": []}'], close_raises=error)
+    headers = {"content-type": "application/json"}
+    upstream.get("/models").mock(return_value=httpx.Response(200, headers=headers, stream=body))
+    o = Observed()
+    response = o.client.get("/v1/models")
+    assert response.status_code == 200
+    assert response.json() == {"object": "list", "data": []}
+    assert body.closed
+
+
+@pytest.mark.parametrize("error", CLOSE_ERRORS, ids=lambda e: type(e).__name__)
+def test_failed_read_on_the_non_streaming_path_is_still_a_502(
+    upstream: respx.MockRouter, error: Exception
+) -> None:
+    """Only closing is best effort: a body that breaks while being read is still the upstream's failure."""
+    body = Chunks([b'{"choices": '], then=httpx.ReadError("up.test"), close_raises=error)
+    headers = {"content-type": "application/json"}
+    upstream.post("/chat/completions").mock(return_value=httpx.Response(200, headers=headers, stream=body))
+    o = Observed()
+    response = o.client.post("/v1/chat/completions", json=ask(o.client, TEXT))
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "nona_upstream_unavailable"
+    assert "up.test" not in response.text
+    assert body.closed
 
 
 def test_ttft_starts_when_the_text_event_is_processed(

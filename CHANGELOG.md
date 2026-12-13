@@ -12,6 +12,12 @@ workflow checks before it builds anything.
   (DNS rebinding) reached them as a local caller; it now gets the 404
   ([#180](https://github.com/yosrkharrat/Nona/issues/180)).
 
+### Fixed
+- Non-streaming answers (and `GET /v1/models`): an error raised while closing the upstream connection after its
+  body was read whole (a reset connection, a TLS error) turned that answer into a `500 nona_internal_error`, or
+  a `502`. Closing is now best effort, as on the streaming path: the answer that was read goes out
+  ([#137](https://github.com/yosrkharrat/Nona/issues/137)).
+
 ## [0.1.1] - 2026-12-10
 
 ### Fixed

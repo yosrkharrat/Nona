@@ -56,10 +56,7 @@ class Upstream:
         """The upstream's answer once its headers are in, its body not read yet. The caller must close it
         (`close_reply`). Closing it never raises, even where httpx closes it itself (at the end of
         `aiter_bytes` or `aread`)."""
-        response = await self._send("POST", path, headers, body, stream=True)
-        if isinstance(response.stream, httpx.AsyncByteStream):
-            response.stream = _QuietClose(response.stream)
-        return response
+        return await self._send("POST", path, headers, body, stream=True)
 
     @staticmethod
     async def read(response: httpx.Response) -> None:
@@ -80,11 +77,19 @@ class Upstream:
         *,
         stream: bool = False,
     ) -> httpx.Response:
+        """The answer, read whole and closed unless `stream`. It is always opened as a stream, so its body is
+        `_QuietClose`d: httpx reading it whole itself (`send(stream=False)`) would raise what closing raises,
+        turning an answer read in full into a 500 (#137)."""
         with _mapped():
             request = self._client.build_request(
                 method, self._base_url + path, headers=_forwarded(headers), json=body
             )
-            return await self._client.send(request, stream=stream)
+            response = await self._client.send(request, stream=True)
+        if isinstance(response.stream, httpx.AsyncByteStream):
+            response.stream = _QuietClose(response.stream)
+        if not stream:
+            await self.read(response)
+        return response
 
 
 class _QuietClose(httpx.AsyncByteStream):
