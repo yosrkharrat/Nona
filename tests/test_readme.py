@@ -62,7 +62,7 @@ VERSIONED = re.compile(
 
 
 def test_versions_in_the_commands_follow_pyproject() -> None:
-    """Every versioned name (image tag, pip pin, wheel or provenance file, tag) is bumped with the release PR."""
+    """Every versioned name (image tag, pip pin, wheel or provenance file, tag) moves with the release PR."""
     for title in ("Try it", "Verify a release"):
         found = ["".join(groups) for groups in VERSIONED.findall(_section(title))]
         assert found, title

@@ -81,6 +81,11 @@ bench = [
     "en-core-web-lg @ https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl",
     "fr-core-news-lg @ https://github.com/explosion/spacy-models/releases/download/fr_core_news_lg-3.8.0/fr_core_news_lg-3.8.0-py3-none-any.whl",
 ]
+# Atheris drives the Hypothesis property tests as coverage-guided fuzz targets (fuzz/README.md, #191). Its wheels
+# are Linux x86-64 only, for CPython 3.12 and later, so the group installs nothing elsewhere: run it in CI.
+fuzz = [
+    "atheris==3.1.0; sys_platform == 'linux' and platform_machine == 'x86_64' and python_version >= '3.12'",
+]
 
 [tool.uv]
 # Dependency age rule (ADR-0008): only releases at least two weeks old at lock time. A fixed date keeps the lock
@@ -151,7 +156,7 @@ select = [
 "src/nona/bench/generate.py" = ["RUF001"]
 
 [tool.pyright]
-include = ["src", "tests", "tools"]
+include = ["src", "tests", "tools", "fuzz"]
 pythonVersion = "3.11"
 typeCheckingMode = "standard"
 strict = ["src/nona/core"]  # NFR-10: strict typing on the core library
