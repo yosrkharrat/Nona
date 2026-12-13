@@ -7,9 +7,11 @@ Answers are read as the upstream wrote them (`loads_answer`), streamed or not, s
 JSON with only its strings restored: every float, `NaN` and `Infinity` (a Python server's `-inf` logprob) and
 `1e999` kept as a `Number` and written back by `dumps` exactly as sent; integers are Python ints, exact, but
 `-0` comes back as `0`; a repeated key keeps its last value, as every client's parser does. An answer
-nested deeper than `MAX_ANSWER_DEPTH` is `UnreadableError`: walking it could exceed Python's stack, so the
-caller restores it as text, each value escaped with `json_string_body` if the text is `json_like` (a
-placeholder can only sit inside a JSON string), whatever its textual content type.
+nested deeper than `MAX_ANSWER_DEPTH` is `UnreadableError`: walking it could exceed Python's stack.
+
+What can't be read is restored as text, and its content type alone decides how (02 §1): an answer typed as
+JSON, or a stream event (JSON by protocol), gets each value escaped with `json_string_body`, since a
+placeholder in JSON can only sit inside a string; any other type is restored as is. No guess from the text.
 """
 
 from __future__ import annotations
@@ -157,12 +159,6 @@ def dumps(value: JSON, *, separators: tuple[str, str] = (", ", ": ")) -> str:
     out: list[str] = []
     _write(value, out, *separators)
     return "".join(out)
-
-
-def json_like(text: str) -> bool:
-    """`text` reads as JSON (an object, an array or a string), even if it can't be parsed: restored as text,
-    its values are then escaped with `json_string_body`. Anything else is restored as is."""
-    return text.lstrip("\ufeff \t\r\n").startswith(("{", "[", '"'))  # JSON whitespace, and a byte order mark
 
 
 def json_string_body(value: str) -> str:

@@ -23,7 +23,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import ValidationError
 from starlette.types import Receive, Scope, Send
 
-from nona.core.jsonio import UnreadableError, dumps, json_like, json_string_body, loads_answer, loads_strict
+from nona.core.jsonio import UnreadableError, dumps, json_string_body, loads_answer, loads_strict
 from nona.core.observe import SILENT, Observer, observing
 from nona.core.pipeline import DetectorError, Nona
 from nona.core.pseudonymize import AnonymizedConversation, restore_counted
@@ -410,9 +410,9 @@ def _relay(
     started: float,
     upstream_s: float,
 ) -> Response:
-    """A whole upstream answer, restored: JSON string by string, as the upstream wrote it otherwise
-    (`nona.core.jsonio`); JSON that can't be read as text, each value escaped for a JSON string; other text as
-    text; binary as is."""
+    """A whole upstream answer, restored by its content type: JSON string by string, as the upstream wrote it
+    otherwise (`nona.core.jsonio`); JSON that can't be read as text, each value escaped for a JSON string;
+    other text as text; binary as is."""
     unknown: Counter[EntityType] = Counter()
 
     def restore(text: str, escape: Callable[[str], str] | None = None) -> str:
@@ -422,25 +422,21 @@ def _relay(
 
     content_type = reply.headers.get("content-type")
     mime = _mime(reply.headers)
-    textual = bool(reply.content) and _textual(mime)
     with record.observer.stage(ProxyStage.RESTORE):
-        try:  # JSON if typed or shaped as JSON (a completion labelled `text/json`), like stream events
-            if not (_is_json(mime) or (textual and json_like(reply.text))):
+        try:  # the content type decides, never the text's shape (02 §1)
+            if not _is_json(mime):
                 raise UnreadableError
             answer = loads_answer(reply.content)
         except UnreadableError:
-            if textual:  # restored as text, re-encoded and labelled UTF-8
-                # JSON that can't be read gets its values escaped; so does plain text that only looks like it
-                # (`[gateway] …` shows `O\"Brien`, 02 §1)
-                escape = json_string_body if json_like(reply.text) else None
-                text = restore(reply.text, escape)
+            if reply.content and _textual(mime):  # restored as text, re-encoded and labelled UTF-8
+                # typed JSON that can't be read: values escaped, so `O"Brien` can't break it
+                text = restore(reply.text, json_string_body if _is_json(mime) else None)
                 content, media_type = text.encode(), f"{mime or 'text/plain'}; charset=utf-8"
             else:  # empty or binary: relayed byte for byte
                 content, media_type = reply.content, content_type
         else:
-            restored = dumps(_restore_json(answer, reply.is_success, restore)).encode()
-            media_type = "application/json" if _is_json(mime) else f"{mime}; charset=utf-8"
-            content = restored
+            content = dumps(_restore_json(answer, reply.is_success, restore)).encode()
+            media_type = "application/json"
     for kind, n in unknown.items():
         metrics.restore_unknown.labels(kind.value).inc(n)
     seconds = max(0.0, time.perf_counter() - started - upstream_s)

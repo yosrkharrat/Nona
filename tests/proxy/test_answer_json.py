@@ -148,28 +148,29 @@ def test_broken_json_is_restored_as_text_with_values_escaped(
     assert (data(response)[0] if stream else response.text) == restored
 
 
-@BOTH
-def test_text_that_isnt_json_is_restored_as_is(upstream: respx.MockRouter, stream: bool) -> None:
-    raw = "slow down, CUSTOM_1"
-    if stream:
-        response = send(upstream, raw, stream=True)
-        assert data(response)[0] == f"slow down, {QUOTED}"
-    else:
-        upstream.post("/chat/completions").respond(
-            429, content=raw.encode(), headers={"content-type": "text/plain"}
-        )
-        o = observed()
-        response = o.client.post("/v1/chat/completions", json=ask(o.client, TEXT))
-        assert response.text == f"slow down, {QUOTED}"
+def test_text_that_isnt_typed_json_is_restored_as_is(upstream: respx.MockRouter) -> None:
+    raw = "[gateway] slow down, CUSTOM_1"  # starts like JSON: the type decides, not the shape
+    upstream.post("/chat/completions").respond(
+        429, content=raw.encode(), headers={"content-type": "text/plain"}
+    )
+    o = observed()
+    response = o.client.post("/v1/chat/completions", json=ask(o.client, TEXT))
+    assert response.text == f"[gateway] slow down, {QUOTED}"
 
 
-def test_text_labelled_json_isnt_escaped(upstream: respx.MockRouter) -> None:
-    """Only text shaped like JSON gets its values escaped; an error page labelled JSON is plain text."""
+def test_typed_json_that_isnt_json_gets_escapes(upstream: respx.MockRouter) -> None:
+    """The documented cost of deciding by type: an error page labelled JSON shows `O\\"Brien`."""
     raw = b"upstream error: CUSTOM_1 not reachable"
     upstream.post("/chat/completions").respond(502, content=raw, headers=JSON_TYPE)
     o = observed()
     response = o.client.post("/v1/chat/completions", json=ask(o.client, TEXT))
-    assert response.text == f"upstream error: {QUOTED} not reachable"
+    assert response.text == 'upstream error: O\\"Brien not reachable'
+
+
+def test_a_stream_event_that_isnt_json_gets_escapes(upstream: respx.MockRouter) -> None:
+    """A stream's events are JSON by protocol."""
+    response = send(upstream, "slow down, CUSTOM_1", stream=True)
+    assert data(response)[0] == 'slow down, O\\"Brien'
 
 
 def _stream(upstream: respx.MockRouter, *events: str) -> list[str]:
@@ -207,15 +208,9 @@ def test_an_event_that_isnt_json_leaves_a_held_tool_call_whole(upstream: respx.M
     assert json.loads(arguments) == {"name": QUOTED, "x": 1}
 
 
-def test_json_shaped_json_is_escaped(upstream: respx.MockRouter) -> None:
-    """A body typed JSON whose text is shaped like JSON, a leading `"` included."""
-    for raw, content_type in [
-        ('"error for CUSTOM_1', "application/json"),
-        ('{"e": "CUSTOM_1', "application/json"),
-    ]:
-        upstream.post("/chat/completions").respond(
-            502, content=raw.encode(), headers={"content-type": content_type}
-        )
+def test_typed_json_cut_short_is_escaped(upstream: respx.MockRouter) -> None:
+    for raw in ['"error for CUSTOM_1', '{"e": "CUSTOM_1']:
+        upstream.post("/chat/completions").respond(502, content=raw.encode(), headers=JSON_TYPE)
         o = observed()
         response = o.client.post("/v1/chat/completions", json=ask(o.client, TEXT))
         assert response.text == raw.replace("CUSTOM_1", 'O\\"Brien')
@@ -249,34 +244,12 @@ def test_tool_arguments_too_deep_are_left_as_written_and_not_counted(
     assert 'nona_restore_unknown_total{type="CUSTOM"}' not in o.scrape()
 
 
-@pytest.mark.parametrize("content_type", ["text/json", "text/plain"])
-@pytest.mark.parametrize("bom", [b"", b"\xef\xbb\xbf"])
-def test_json_shaped_text_is_read_as_json_whatever_its_type(
-    upstream: respx.MockRouter, content_type: str, bom: bytes
-) -> None:
-    """The shape decides: a completion labelled `text/json` is walked as one, tool arguments included."""
-    call = {"id": "c", "type": "function", "function": {"name": "f", "arguments": '{"name": "CUSTOM_1"}'}}
-    message = {"role": "assistant", "content": "CUSTOM_1", "tool_calls": [call]}
-    raw = json.dumps({"id": "CUSTOM_1", "choices": [{"index": 0, "message": message}]}).encode()
-    headers = {"content-type": content_type}
-    upstream.post("/chat/completions").respond(200, content=bom + raw, headers=headers)
-    o = observed()
-    response = o.client.post("/v1/chat/completions", json=ask(o.client, TEXT))
-    out = json.loads(response.content.decode("utf-8-sig"))
-    assert out["choices"][0]["message"]["content"] == QUOTED
-    assert json.loads(out["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]) == {
-        "name": QUOTED
-    }
-    assert out["id"] == "CUSTOM_1"  # outside the choices, as for any completion
-    assert response.headers["content-type"] == f"{content_type}; charset=utf-8"
-
-
-def test_plain_text_that_only_looks_like_json_shows_escapes(upstream: respx.MockRouter) -> None:
-    """The documented cost of deciding by shape (02 §1)."""
-    raw = "[gateway] no route for CUSTOM_1"
+def test_a_completion_mislabelled_as_text_is_restored_as_text(upstream: respx.MockRouter) -> None:
+    """The type decides (02 §1, #199): restored as plain text, so the value isn't escaped."""
+    raw = answer(choice("CUSTOM_1", False), False)
     upstream.post("/chat/completions").respond(
-        502, content=raw.encode(), headers={"content-type": "text/plain"}
+        200, content=raw.encode(), headers={"content-type": "text/plain"}
     )
     o = observed()
     response = o.client.post("/v1/chat/completions", json=ask(o.client, TEXT))
-    assert response.text == '[gateway] no route for O\\"Brien'
+    assert response.text == raw.replace("CUSTOM_1", QUOTED)
