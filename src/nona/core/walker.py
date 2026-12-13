@@ -24,7 +24,7 @@ from collections.abc import Callable, Iterator, Sequence
 from typing import Literal
 
 from nona.core.jsonio import JSON as JSON  # re-exported: callers import the alias from here
-from nona.core.jsonio import UnreadableError, loads_strict
+from nona.core.jsonio import UnreadableError, loads_strict, nested_within
 
 OnImage = Literal["reject", "passthrough"]
 
@@ -120,6 +120,8 @@ def _map_arguments(raw: str, fn: Fn, *, scan: bool) -> str:
         text = _unescape(raw) if scan else raw
         new = fn(text)
         return raw if new == text else new
+    if not scan and not nested_within(parsed):
+        return raw  # deeper than an answer may be (`nona.core.jsonio`): left as the model wrote it
     changed = False
 
     def apply(text: str) -> str:
@@ -134,10 +136,6 @@ def _map_arguments(raw: str, fn: Fn, *, scan: bool) -> str:
         if scan:
             raise MalformedPayloadError("tool arguments (two keys collide once masked)") from None
         return raw  # restoring would merge two keys: leave the reply as the model wrote it
-    except RecursionError:
-        if scan:
-            raise  # refused by `_map_request`
-        return raw  # nested past Python's stack: left as the model wrote it, never half restored
     return json.dumps(mapped, ensure_ascii=False) if changed else raw
 
 

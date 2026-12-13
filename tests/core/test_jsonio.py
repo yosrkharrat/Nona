@@ -21,7 +21,8 @@ from nona.core.jsonio import (
 
 
 @pytest.mark.parametrize(
-    "literal", ["NaN", "Infinity", "-Infinity", "1e999", "-1e999", "1.10", "1E5", "0.1", "-0.0", "2.5e-7"]
+    "literal",
+    ["NaN", "Infinity", "-Infinity", "1e999", "-1e999", "1.10", "1E5", "0.1", "-0.0", "2.5e-7", "-0"],
 )
 def test_answer_numbers_are_written_back_as_sent(literal: str) -> None:
     raw = f'{{"score": {literal}, "n": 3}}'

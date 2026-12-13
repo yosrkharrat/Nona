@@ -161,3 +161,50 @@ def test_text_that_isnt_json_is_restored_as_is(upstream: respx.MockRouter, strea
         o = observed()
         response = o.client.post("/v1/chat/completions", json=ask(o.client, TEXT))
         assert response.text == f"slow down, {QUOTED}"
+
+
+def test_text_labelled_json_isnt_escaped(upstream: respx.MockRouter) -> None:
+    """Only text shaped like JSON gets its values escaped; an error page labelled JSON is plain text."""
+    raw = b"upstream error: CUSTOM_1 not reachable"
+    upstream.post("/chat/completions").respond(502, content=raw, headers=JSON_TYPE)
+    o = observed()
+    response = o.client.post("/v1/chat/completions", json=ask(o.client, TEXT))
+    assert response.text == f"upstream error: {QUOTED} not reachable"
+
+
+def test_an_unreadable_event_comes_after_what_is_held(upstream: respx.MockRouter) -> None:
+    """What the restorers hold goes out before an event restored as text, so the text keeps its order."""
+    depth = MAX_ANSWER_DEPTH + 1
+    first = answer(choice("Hi CUSTOM_1", True), True)
+    deep = answer(choice(" there", True), True, rest=', "x": ' + "[" * depth + "]" * depth)
+    body = f"data: {first}\n\ndata: {deep}\n\ndata: [DONE]\n\n".encode()
+    upstream.post("/chat/completions").respond(200, content=body, headers=SSE_TYPE)
+    o = observed()
+    response = o.client.post("/v1/chat/completions", json=ask(o.client, TEXT, stream=True))
+    assert assemble(response.content)["choices"][0]["message"]["content"] == f"Hi {QUOTED} there"
+
+
+@BOTH
+def test_tool_arguments_too_deep_are_left_as_written_and_not_counted(
+    upstream: respx.MockRouter, stream: bool
+) -> None:
+    depth = MAX_ANSWER_DEPTH + 1
+    arguments = '{"a": ' + "[" * depth + '"CUSTOM_9 CUSTOM_1"' + "]" * depth + "}"
+    call = {"index": 0, "id": "call_1", "type": "function", "function": {"name": "f", "arguments": arguments}}
+    holder = (
+        {"delta": {"tool_calls": [call]}}
+        if stream
+        else {"message": {"role": "assistant", "tool_calls": [call]}}
+    )
+    raw = answer(json.dumps({"index": 0, **holder, "finish_reason": "tool_calls"}), stream)
+    body = f"data: {raw}\n\ndata: [DONE]\n\n".encode() if stream else raw.encode()
+    upstream.post("/chat/completions").respond(200, content=body, headers=SSE_TYPE if stream else JSON_TYPE)
+    o = observed()
+    response = o.client.post("/v1/chat/completions", json=ask(o.client, TEXT, stream=stream))
+    out = (
+        assemble(response.content)["choices"][0]["message"]
+        if stream
+        else response.json()["choices"][0]["message"]
+    )
+    assert out["tool_calls"][0]["function"]["arguments"] == arguments
+    assert 'nona_restore_unknown_total{type="CUSTOM"}' not in o.scrape()

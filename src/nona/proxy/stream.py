@@ -19,7 +19,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TypeAlias
 
-from nona.core.jsonio import UnreadableError, dumps, json_string_body, loads_answer
+from nona.core.jsonio import UnreadableError, dumps, json_like, json_string_body, loads_answer
 from nona.core.pseudonymize import Mapping, StreamRestorer, restore_counted
 from nona.core.types import EntityType
 from nona.core.walker import (
@@ -195,11 +195,12 @@ class ChunkRewriter:
             return Rewritten(flushed.data + encode(event), text_in=False, text_out=flushed.text_out)
         try:  # as the upstream wrote it: NaN, Infinity (a Python server's `-inf` logprob), 1e999 kept
             body = loads_answer(data)
-        except UnreadableError:  # not JSON, or nested too deep to walk: restored as text, statelessly
-            escape = json_string_body if data.lstrip().startswith(("{", "[")) else None  # meant as JSON
-            return Rewritten(
-                encode(event.with_data(self._restore(data, escape))), text_in=False, text_out=False
-            )
+        except UnreadableError:  # not JSON, or nested too deep to walk: restored as text, statelessly,
+            # after what is held, which goes out first (`end`) so the text keeps its order
+            flushed = self.end()
+            escape = json_string_body if json_like(data) else None
+            out = encode(event.with_data(self._restore(data, escape)))
+            return Rewritten(flushed.data + out, text_in=False, text_out=flushed.text_out)
         if isinstance(body, dict) and isinstance(body.get("choices"), list):
             # A RecursionError in this walk is not caught: the restorers' state can't be trusted after it.
             out, text_in, text_out = self._chunk(body)

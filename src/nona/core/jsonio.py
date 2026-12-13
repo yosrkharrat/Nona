@@ -81,9 +81,9 @@ def loads_strict(raw: str | bytes, *, unique_keys: bool = False) -> JSON:
     )
 
 
-def _within(value: JSON, limit: int) -> bool:
-    """No list or object in `value` is nested deeper than `limit` (the outermost is at depth 1). Iterative:
-    the point is not to recurse."""
+def nested_within(value: JSON, limit: int = MAX_ANSWER_DEPTH) -> bool:
+    """No list or object in `value` is nested deeper than `limit` (the outermost is at depth 1), so walking
+    it can't exceed Python's stack. Iterative: the point is not to recurse."""
     stack: list[tuple[JSON, int]] = [(value, 1)]
     while stack:
         item, depth = stack.pop()
@@ -99,11 +99,16 @@ def _within(value: JSON, limit: int) -> bool:
     return True
 
 
+def _int(literal: str) -> int | float:
+    """An int, but `-0` (valid JSON, which JavaScript reads as -0) kept as written."""
+    return Number(literal) if literal == "-0" else int(literal)
+
+
 def loads_answer(raw: str | bytes) -> JSON:
     """An upstream answer (a whole body or one stream event) as the upstream wrote it (module docstring), or
     `UnreadableError`."""
-    loaded = _load(raw, parse_float=Number, parse_constant=Number)
-    if not _within(loaded, MAX_ANSWER_DEPTH):
+    loaded = _load(raw, parse_float=Number, parse_constant=Number, parse_int=_int)
+    if not nested_within(loaded):
         raise UnreadableError
     return loaded
 
@@ -150,6 +155,12 @@ def dumps(value: JSON, *, separators: tuple[str, str] = (", ", ": ")) -> str:
     out: list[str] = []
     _write(value, out, *separators)
     return "".join(out)
+
+
+def json_like(text: str) -> bool:
+    """`text` reads as JSON meant to be parsed (an object or an array), even if it can't be: restored as
+    text, its values are then escaped with `json_string_body`."""
+    return text.lstrip().startswith(("{", "["))
 
 
 def json_string_body(value: str) -> str:

@@ -23,7 +23,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import ValidationError
 from starlette.types import Receive, Scope, Send
 
-from nona.core.jsonio import UnreadableError, dumps, json_string_body, loads_answer, loads_strict
+from nona.core.jsonio import UnreadableError, dumps, json_like, json_string_body, loads_answer, loads_strict
 from nona.core.observe import SILENT, Observer, observing
 from nona.core.pipeline import DetectorError, Nona
 from nona.core.pseudonymize import AnonymizedConversation, restore_counted
@@ -429,7 +429,8 @@ def _relay(
             answer = loads_answer(reply.content)
         except UnreadableError:
             if reply.content and _textual(mime):  # restored as text, re-encoded and labelled UTF-8
-                text = restore(reply.text, json_string_body if _is_json(mime) else None)
+                escape = json_string_body if _is_json(mime) and json_like(reply.text) else None
+                text = restore(reply.text, escape)
                 content, media_type = text.encode(), f"{mime or 'text/plain'}; charset=utf-8"
             else:  # empty or binary: relayed byte for byte
                 content, media_type = reply.content, content_type

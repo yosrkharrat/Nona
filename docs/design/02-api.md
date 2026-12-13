@@ -70,7 +70,9 @@ which aren't JSON but which servers send, a Python server's `-inf` logprob for o
 value, as every client's parser does; a string holding a lone surrogate (`"\ud83d"`, an emoji cut between two
 chunks) goes out `\u`-escaped, since it can't be sent as UTF-8. JSON that can't be read (cut short, or nested
 deeper than 128 levels) is restored as text, each value escaped as a JSON string would hold it, so `O"Brien`
-can't break it; text that isn't JSON is restored as is. A `message` that is a string is restored as text.
+can't break it; streamed, what the restorers hold goes out first, so the text keeps its order. Text that isn't
+shaped like JSON (no leading `{` or `[`, whatever its content type) is restored as is. A `message` that is a
+string is restored as text.
 
 ### Streaming
 
