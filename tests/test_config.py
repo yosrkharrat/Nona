@@ -208,7 +208,7 @@ def test_required_without_weights(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
 
 def test_on_image_defaults_to_reject(tmp_path: Path) -> None:
     """#186: images are refused unless the config says otherwise."""
-    assert build(load_config(None)).settings.on_image == "reject"
+    assert load_config(None).on_image == "reject"  # not built: that would load the model (`ner` extra)
     path = _file(tmp_path, "detection:\n  ner: disabled\n")
     assert build(load_config(path), path).settings.on_image == "reject"
 
