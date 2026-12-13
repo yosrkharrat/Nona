@@ -148,7 +148,9 @@ Each entity also carries `"owner"`: the placeholder of the person an email belon
 `ahmed.bs@gmail.com` next to Ahmed Ben Salem), or `null`. It's metadata only: the email keeps its own placeholder. An owner may appear in a later request (the name came after the address), but once given it never changes.
 
 This endpoint returns original values. That is acceptable because it binds to localhost only, and it can be
-disabled (`inspection_api: false`).
+disabled (`inspection_api: false`). A local caller is a loopback peer (`127.0.0.1` or `::1`), with no forwarding
+header, whose one `Host` header is `localhost`, `127.0.0.1` or `[::1]` (any port): a web page whose name was
+rebound to 127.0.0.1 (DNS rebinding) still sends its own name, and gets the 404 (#180).
 
 ### `GET /demo` (FR-18, S8)
 The split-screen page: what you type on the left, what the LLM would receive on the right, placeholders

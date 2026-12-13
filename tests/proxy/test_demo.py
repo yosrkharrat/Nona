@@ -14,6 +14,7 @@ from nona.proxy.demo import DEMO_HEADERS, DEMO_PATHS
 from nona.proxy.telemetry import ROUTES, route_label
 
 LOCAL = ("127.0.0.1", 50000)
+BASE = "http://127.0.0.1:8787"  # TestClient's default Host, `testserver`, isn't a local name (#180)
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; "
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
@@ -21,7 +22,8 @@ CSP = (
 
 
 def _client(*, client: tuple[str, int] = LOCAL, settings: ProxySettings | None = None) -> TestClient:
-    return TestClient(create_app(settings or ProxySettings(), Nona(), ner=False), client=client)
+    app = create_app(settings or ProxySettings(), Nona(), ner=False)
+    return TestClient(app, base_url=BASE, client=client)
 
 
 def _asset(name: str) -> str:
@@ -68,6 +70,15 @@ def test_not_local_is_the_inspection_404(peer: tuple[str, int], path: str) -> No
 def test_forwarded_is_404(header: str) -> None:
     with _client() as client:
         assert client.get("/demo", headers={header: "127.0.0.1"}).status_code == 404
+
+
+@pytest.mark.parametrize("path", ["/demo", "/demo/demo.js", "/demo/demo.css"])
+def test_foreign_host_is_404(path: str) -> None:
+    """DNS rebinding (#180): the loopback peer with another site's name in `Host`."""
+    with _client() as client:
+        assert client.get(path, headers={"Host": "attacker.example:8787"}).status_code == 404
+        assert client.post(path, headers={"Host": "attacker.example:8787"}).status_code == 404
+        assert client.get(path, headers={"Host": "localhost:8787"}).status_code == 200
 
 
 def test_off_with_the_inspection_api() -> None:

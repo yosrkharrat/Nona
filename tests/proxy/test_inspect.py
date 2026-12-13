@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from fastapi import Request
 from fastapi.testclient import TestClient
 
 from nona.core.normalize import NormalizedDoc
@@ -10,10 +11,12 @@ from nona.core.pipeline import Nona
 from nona.core.pseudonymize import Policy
 from nona.core.types import EntityType, Span
 from nona.proxy.app import ProxySettings, create_app
+from nona.proxy.inspect import is_local, is_local_host
 
 ROUTE = "/v1/nona/anonymize"
 TEXT = "Appelle Ahmed Ben Salem au +216 22 123 456"
 LOCAL = ("127.0.0.1", 50000)
+BASE = "http://127.0.0.1:8787"  # TestClient's default Host, `testserver`, isn't a local name (#180)
 
 
 def _client(
@@ -23,7 +26,7 @@ def _client(
     settings: ProxySettings | None = None,
 ) -> TestClient:
     app = create_app(settings or ProxySettings(), Nona() if profiles is None else profiles, ner=False)
-    return TestClient(app, client=client)
+    return TestClient(app, base_url=BASE, client=client)
 
 
 class Boom:
@@ -207,3 +210,77 @@ def test_local_405_says_post() -> None:
     assert response.status_code == 405
     assert response.headers["allow"] == "POST"
     assert response.json()["error"]["code"] == "nona_method_not_allowed"
+
+
+# DNS rebinding (#180): a page whose name was rebound to 127.0.0.1 reaches the proxy from the loopback peer,
+# but its requests still carry its own name in `Host`.
+LOCAL_HOSTS = [
+    "localhost",
+    "localhost:8787",
+    "LocalHost:8787",
+    "127.0.0.1",
+    "127.0.0.1:8787",
+    "[::1]",
+    "[::1]:8787",
+    "[::ffff:127.0.0.1]:8787",
+]
+FOREIGN_HOSTS = [
+    "attacker.example",
+    "attacker.example:8787",
+    "localhost.",
+    "localhost.:8787",
+    "app.localhost",
+    "localhost.attacker.example",
+    "127.0.0.1.nip.io",
+    "127.0.0.2",
+    "0.0.0.0:8787",
+    "10.0.0.5:8787",
+    "::1",
+    "[127.0.0.1]",
+    "[::1",
+    "[::1%1]",
+    "localhost:",
+    "localhost:abc",
+    "localhost:8787:1",
+    "localhost:\uff18\uff17\uff18\uff17",  # full-width digits
+    "user@localhost",
+    "",
+]
+
+
+@pytest.mark.parametrize("host", LOCAL_HOSTS)
+def test_local_host_names(host: str) -> None:
+    assert is_local_host(host)
+
+
+@pytest.mark.parametrize("host", [*FOREIGN_HOSTS, None])
+def test_foreign_host_names(host: str | None) -> None:
+    assert not is_local_host(host)
+
+
+@pytest.mark.parametrize("host", ["attacker.example:8787", "localhost.", "127.0.0.1.nip.io"])
+def test_foreign_host_is_404(host: str) -> None:
+    with _client() as client:
+        response = client.post(ROUTE, json={"text": TEXT}, headers={"Host": host})
+        other_method = client.get(ROUTE, headers={"Host": host})
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "nona_not_found"
+    assert "Ahmed" not in response.text
+    assert other_method.status_code == 404  # not a 405 that says the route exists
+
+
+@pytest.mark.parametrize("host", ["localhost:8787", "[::1]:8787"])
+def test_local_host_allowed(host: str) -> None:
+    with _client() as client:
+        assert client.post(ROUTE, json={"text": TEXT}, headers={"Host": host}).status_code == 200
+
+
+def _scope(headers: list[tuple[bytes, bytes]]) -> Request:
+    return Request({"type": "http", "method": "POST", "path": ROUTE, "headers": headers, "client": LOCAL})
+
+
+def test_missing_or_repeated_host_is_not_local() -> None:
+    assert is_local(_scope([(b"host", b"127.0.0.1:8787")]))
+    assert not is_local(_scope([]))
+    assert not is_local(_scope([(b"host", b"127.0.0.1:8787"), (b"host", b"attacker.example")]))
+    assert not is_local(_scope([(b"host", b"attacker.example"), (b"host", b"127.0.0.1:8787")]))

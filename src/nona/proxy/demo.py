@@ -3,10 +3,10 @@ LLM would receive, with the placeholders highlighted.
 
 The page calls `POST /v1/nona/anonymize`, which returns original values, so it lives under the same rules: it
 exists only with `server.inspection_api` on, answers only a local caller (`is_local`: loopback peer, no
-forwarding header), and is an ordinary 404 to anyone else, whatever the method. Three static files ship in the
-wheel (`demo_static/`), read once when the page is registered. Nothing is loaded from another origin, nothing
-runs inline, and the script inserts the response as text, never as HTML: the headers below make the browser
-hold it to that.
+forwarding header, a local name in `Host`), and is an ordinary 404 to anyone else, whatever the method. Three
+static files ship in the wheel (`demo_static/`), read once when the page is registered. Nothing is loaded from
+another origin, nothing runs inline, and the script inserts the response as text, never as HTML: the headers
+below make the browser hold it to that.
 """
 
 from __future__ import annotations

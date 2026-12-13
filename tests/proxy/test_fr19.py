@@ -36,6 +36,7 @@ from tests.proxy.sse_answers import chunks, sse
 from tests.proxy.test_chat import UPSTREAM, completion
 
 DEV = Path(__file__).resolve().parents[2] / "bench" / "data" / "dev.jsonl"
+BASE = "http://127.0.0.1:8787"  # a local name in `Host`, so the inspection route answers (#180)
 
 
 def gold_values(conversations: Sequence[Conversation]) -> set[str]:
@@ -117,7 +118,7 @@ def test_no_gold_value_in_telemetry(upstream: respx.MockRouter, caplog: pytest.L
     requests = 0
     app = create_app(settings, Nona(), ner=False, telemetry=telemetry)
     # loopback, so the inspection route answers (it returns values; its logs and spans must not)
-    with TestClient(app, client=("127.0.0.1", 50000)) as client:
+    with TestClient(app, base_url=BASE, client=("127.0.0.1", 50000)) as client:
         for i, c in enumerate(conversations):
             body = {"model": "m", "messages": [{"role": t.role, "content": t.text} for t in c.turns]}
             echo.errors = i % 5 == 0
@@ -160,7 +161,7 @@ def test_no_gold_value_in_telemetry(upstream: respx.MockRouter, caplog: pytest.L
         requests += 1
     for nona in (Leaking(), Crashing()):
         app = create_app(settings, nona, ner=False, telemetry=telemetry)  # type: ignore[arg-type]
-        with TestClient(app, client=("127.0.0.1", 50000)) as client:
+        with TestClient(app, base_url=BASE, client=("127.0.0.1", 50000)) as client:
             status = client.post(
                 "/v1/chat/completions", json={"model": "m", "messages": [{"role": "user", "content": value}]}
             ).status_code
@@ -180,7 +181,7 @@ def test_no_gold_value_in_telemetry(upstream: respx.MockRouter, caplog: pytest.L
             *(
                 f"{r.name} {r.levelname} {r.getMessage()} {r.exc_text or ''}"
                 for r in caplog.records
-                if "http://testserver/" not in r.getMessage()  # the test client logging its own requests
+                if f"{BASE}/" not in r.getMessage()  # the test client logging its own requests
             ),
             scrape,
         ]

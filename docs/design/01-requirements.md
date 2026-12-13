@@ -130,6 +130,7 @@ direct identifiers present in the text.
 - *Log leakage*: debug logs printing request bodies. Mitigation: a structured logger with a deny-by-default field allowlist, plus a CI test (FR-19).
 - *Telemetry leakage*: traces or metrics carrying text, URLs or headers. Mitigation: hand-written spans with typed, allowlisted attributes, export off by default (ADR-0005).
 - *Session store compromise* (stateful mode only): Redis holds mappings. Mitigation: AES-GCM per session, keys derived from a master key plus the session id, storage keys are HMACs, TTL (ADR-0006).
+- *A web page reaching the local-only routes*: a site the user visits rebinds its name to 127.0.0.1 (DNS rebinding) and reads `/v1/nona/anonymize` as a local caller. Mitigation: local-only routes also require `Host` to be `localhost`, `127.0.0.1` or `[::1]` (#180), before any of them returns stored state.
 - *Supply-chain compromise*: a malicious release sees all traffic. Mitigation: signed, attested CI-only releases and pinned actions (ADR-0007).
 
 ## 7. Success criteria for v0.1

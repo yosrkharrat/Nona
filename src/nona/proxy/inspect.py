@@ -1,17 +1,20 @@
 """`POST /v1/nona/anonymize` (02 §2): what Nona would do to one text, with the values it found.
 
 It returns original values, so it answers only a caller on this machine: the peer is `127.0.0.1` or `::1`
-(not the rest of `127.0.0.0/8`, where sidecar proxies such as Envoy's sit), and the request carries no
-forwarding header (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`), which a reverse proxy usually adds. It doesn't
-exist under `server.inspection_api: false`. To anyone else it is an ordinary 404, whatever the method. A
-reverse proxy on this machine that adds none of those headers still makes its clients look local: turn
-the inspection API off behind one.
+(not the rest of `127.0.0.0/8`, where sidecar proxies such as Envoy's sit), the request carries no
+forwarding header (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`), which a reverse proxy usually adds, and its one
+`Host` header names this machine (`localhost`, `127.0.0.1` or `[::1]`, any port): a web page whose name was
+rebound to 127.0.0.1 (DNS rebinding) reaches the proxy from the loopback peer, but sends its own name. It
+doesn't exist under `server.inspection_api: false`. To anyone else it is an ordinary 404, whatever the method.
+A reverse proxy on this machine that adds none of those headers still makes its clients look local: turn the
+inspection API off behind one.
 Detection runs like a chat request's: same body limit, slots and deadline, same fail-closed errors.
 """
 
 from __future__ import annotations
 
 import ipaddress
+import re
 import threading
 from collections.abc import Mapping
 from typing import Literal
@@ -41,6 +44,8 @@ class AnonymizeRequest(BaseModel):
 INSPECT_PATH = "/v1/nona/anonymize"
 _LOCAL = (ipaddress.ip_address("127.0.0.1"), ipaddress.ip_address("::1"))
 _FORWARDED = ("forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip")
+# A name, or an IPv6 literal in brackets, then an optional port: what a browser sends for http://<host>:<port>.
+_HOST = re.compile(r"(?:(?P<name>[A-Za-z0-9.-]+)|\[(?P<v6>[0-9A-Fa-f:.]+)\])(?::[0-9]{1,5})?")
 
 
 def is_loopback(host: str | None) -> bool:
@@ -53,10 +58,29 @@ def is_loopback(host: str | None) -> bool:
     return (mapped or address) in _LOCAL
 
 
+def is_local_host(host: str | None) -> bool:
+    """`host`, a `Host` header, is `localhost` (any case) or a loopback address (`[::1]` in brackets), with an
+    optional port. `localhost.`, `*.localhost` and any other name are refused: they may resolve elsewhere
+    (#180)."""
+    match = _HOST.fullmatch(host or "")
+    if match is None:
+        return False
+    if match["v6"] is not None:
+        return ":" in match["v6"] and is_loopback(match["v6"])
+    return match["name"].lower() == "localhost" or is_loopback(match["name"])
+
+
 def is_local(request: Request) -> bool:
-    """The caller is on this machine and the request wasn't forwarded (module docstring)."""
+    """The caller is on this machine, under this machine's name, and the request wasn't forwarded (module
+    docstring). Two `Host` headers, or none, aren't local."""
     peer = request.client.host if request.client else None
-    return is_loopback(peer) and not any(h in request.headers for h in _FORWARDED)
+    hosts = request.headers.getlist("host")
+    return (
+        is_loopback(peer)
+        and len(hosts) == 1
+        and is_local_host(hosts[0])
+        and not any(h in request.headers for h in _FORWARDED)
+    )
 
 
 def entity_items(anonymized: Anonymized, text: str) -> list[dict[str, object]]:
