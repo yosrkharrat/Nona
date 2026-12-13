@@ -28,8 +28,8 @@ workflow checks before it builds anything.
   JSON, and JSON that can't be read is restored as text with each value escaped
   ([#136](https://github.com/yosrkharrat/Nona/issues/136)).
 - `on_image`, documented in 02-api, couldn't be set: `nona.yaml` refused the key and images were always
-  refused. It is now a top-level key, `reject` (the default, `422`) or `passthrough` (images sent upstream
-  unscanned, with an `images_unscanned` warning at startup)
+  refused. It is now a top-level key, `reject` (the default, `422`) or `passthrough` (image parts sent upstream
+  as written, URL included, unscanned, with an `images_unscanned` warning at startup)
   ([#186](https://github.com/yosrkharrat/Nona/issues/186)).
 
 ## [0.1.1] - 2026-12-10

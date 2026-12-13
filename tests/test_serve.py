@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import respx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -75,6 +76,33 @@ def test_images_passed_through_unscanned_is_a_startup_warning(
     run(loaded, host="127.0.0.1", port=8787, uvicorn_run=FakeUvicorn())
     lines = _lines(capsys.readouterr().err)
     assert any(line["event"] == "images_unscanned" and line["level"] == "warning" for line in lines)
+
+
+@pytest.mark.parametrize("on_image", ["reject", "passthrough"])
+def test_on_image_from_the_config_reaches_the_proxy(tmp_path: Path, on_image: str) -> None:
+    """#186 end to end: `nona.yaml` → the served app. The image part goes on as written (URL included),
+    text parts are still masked; under `reject`, a 422 and nothing sent."""
+    upstream = "https://up.test/v1"
+    text = f"upstream:\n  base_url: {upstream}\ndetection:\n  ner: disabled\non_image: {on_image}\n"
+    fake = FakeUvicorn()
+    run(_loaded(tmp_path, text), host="127.0.0.1", port=8787, uvicorn_run=fake)
+    assert fake.app is not None
+    image = {"type": "image_url", "image_url": {"url": "https://files.example/scan.png"}}
+    content = [{"type": "text", "text": "Appelle le +216 22 123 456"}, image]
+    body = {"model": "m", "messages": [{"role": "user", "content": content}]}
+    answer = {"choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}}]}
+    with respx.mock(base_url=upstream, assert_all_called=False) as router, TestClient(fake.app) as client:
+        route = router.post("/chat/completions").respond(200, json=answer)
+        response = client.post("/v1/chat/completions", json=body)
+    if on_image == "reject":
+        assert response.status_code == 422
+        assert response.json()["error"]["code"] == "nona_unsupported_content"
+        assert not route.called
+    else:
+        assert response.status_code == 200
+        sent = json.loads(route.calls.last.request.content)["messages"][0]["content"]
+        assert sent[1] == image
+        assert "22 123 456" not in sent[0]["text"]
 
 
 def test_startup_logs(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
