@@ -17,6 +17,16 @@ workflow checks before it builds anything.
   body was read whole (a reset connection, a TLS error) turned that answer into a `500 nona_internal_error`, or
   a `502`. Closing is now best effort, as on the streaming path: the answer that was read goes out
   ([#137](https://github.com/yosrkharrat/Nona/issues/137)).
+- One rule for upstream JSON answers, streamed or not ([#138](https://github.com/yosrkharrat/Nona/issues/138)):
+  only strings change, every number is written back as the upstream wrote it. Streamed, `1e999` came back as
+  `Infinity` (which `JSON.parse` rejects) and `1.10` as `1.1`; not streamed, a body holding `NaN`, `Infinity` or
+  `1e999` was restored as text. A stream event nested past Python's stack ended the stream with
+  `nona_internal_error`; it is now restored as text. A `message` that is a string is restored on the
+  non-streaming path too, as it was when streamed.
+- Non-streaming: an answer holding a lone surrogate (`"\ud83d"`) was restored as text, so a value such as
+  `O"Brien` was written into the JSON unescaped and the client got JSON it couldn't parse. It is now written as
+  JSON, and JSON that can't be read is restored as text with each value escaped
+  ([#136](https://github.com/yosrkharrat/Nona/issues/136)).
 
 ## [0.1.1] - 2026-12-10
 

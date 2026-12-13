@@ -14,12 +14,12 @@ error events and data that isn't JSON are restored statelessly; ids, `model`, `u
 from __future__ import annotations
 
 import itertools
-import json
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TypeAlias
 
+from nona.core.jsonio import UnreadableError, dumps, json_string_body, loads_answer
 from nona.core.pseudonymize import Mapping, StreamRestorer, restore_counted
 from nona.core.types import EntityType
 from nona.core.walker import (
@@ -144,10 +144,6 @@ def _place(delta: dict[str, JSON], path: Path, tail: str) -> None:
         node[last] = current + tail if isinstance(current, str) else tail
 
 
-def _dumps(value: JSON) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-
-
 def _restore_message(message: JSON, restore: Callable[[str], str]) -> JSON:
     """A choice's `message` restored as `restore_response` restores it: call arguments as JSON, the rest as
     text. One that isn't an object is restored as text."""
@@ -159,12 +155,9 @@ def _restore_message(message: JSON, restore: Callable[[str], str]) -> JSON:
 
 
 def _encoded(event: Event, value: JSON) -> bytes:
-    """`event` with `value` as its data. A lone surrogate (`"\\ud83d"`: an emoji cut between two chunks) is
-    valid JSON but not UTF-8: the same value then goes out escaped, never restored a second time."""
-    try:
-        return encode(event.with_data(_dumps(value)))
-    except UnicodeEncodeError:
-        return encode(event.with_data(json.dumps(value, separators=(",", ":"))))
+    """`event` with `value` as its data, written as `nona.core.jsonio` writes answers: numbers as the upstream
+    wrote them, a string with a lone surrogate (an emoji cut between two chunks) escaped."""
+    return encode(event.with_data(dumps(value, separators=(",", ":"))))
 
 
 class ChunkRewriter:
@@ -200,10 +193,13 @@ class ChunkRewriter:
         if data == "[DONE]":
             flushed = self.end()
             return Rewritten(flushed.data + encode(event), text_in=False, text_out=flushed.text_out)
-        try:  # lenient: NaN and Infinity (a Python server's `-inf` logprob) are read and written back
-            body: JSON = json.loads(data)
-        except (ValueError, RecursionError):  # not JSON, or nested too deep to parse: restored as text
-            return Rewritten(encode(event.with_data(self._restore(data))), text_in=False, text_out=False)
+        try:  # as the upstream wrote it: NaN, Infinity (a Python server's `-inf` logprob), 1e999 kept
+            body = loads_answer(data)
+        except UnreadableError:  # not JSON, or nested too deep to walk: restored as text, statelessly
+            escape = json_string_body if data.lstrip().startswith(("{", "[")) else None  # meant as JSON
+            return Rewritten(
+                encode(event.with_data(self._restore(data, escape))), text_in=False, text_out=False
+            )
         if isinstance(body, dict) and isinstance(body.get("choices"), list):
             # A RecursionError in this walk is not caught: the restorers' state can't be trusted after it.
             out, text_in, text_out = self._chunk(body)
@@ -245,8 +241,8 @@ class ChunkRewriter:
         flush = {**(last or {}), "choices": choices}
         return Rewritten(_encoded(Event(()), flush), text_in=False, text_out=text_out)
 
-    def _restore(self, text: str) -> str:
-        restored = restore_counted(text, self._mapping)
+    def _restore(self, text: str, escape: Callable[[str], str] | None = None) -> str:
+        restored = restore_counted(text, self._mapping, escape=escape)
         self._unknown.update(restored.unknown)
         return restored.text
 

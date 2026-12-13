@@ -20,7 +20,7 @@ import itertools
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from collections.abc import Mapping as AbcMapping
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -326,8 +326,9 @@ class _Decider:
         return value
 
 
-def restore_counted(text: str, mapping: Mapping) -> Restored:
-    """Put the original values back for every issued placeholder; leave anything else untouched.
+def restore_counted(text: str, mapping: Mapping, *, escape: Callable[[str], str] | None = None) -> Restored:
+    """Put the original values back for every issued placeholder; leave anything else untouched. `escape`,
+    if given, is applied to each value written (`json_string_body` for JSON restored as text).
 
     A value is written only where forward propagation would find it again (`core/boundaries.py`): a name at
     strict boundaries (`PERSON_1abc` stays, propagation couldn't catch `Samiabc`), and a multi-word value,
@@ -345,7 +346,9 @@ def restore_counted(text: str, mapping: Mapping) -> Restored:
 
     def replace(m: re.Match[str]) -> str:
         value = decider.value(m, view)
-        return m.group(0) if value is None else value
+        if value is None:
+            return m.group(0)
+        return value if escape is None else escape(value)
 
     return Restored(decider.regex.sub(replace, text), MappingProxyType(dict(decider.unknown)))
 

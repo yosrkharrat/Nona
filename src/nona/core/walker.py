@@ -19,12 +19,13 @@ from __future__ import annotations
 
 import copy
 import json
-import math
 import re
 from collections.abc import Callable, Iterator, Sequence
-from typing import Literal, TypeAlias
+from typing import Literal
 
-JSON: TypeAlias = dict[str, "JSON"] | list["JSON"] | str | int | float | bool | None
+from nona.core.jsonio import JSON as JSON  # re-exported: callers import the alias from here
+from nona.core.jsonio import UnreadableError, loads_strict
+
 OnImage = Literal["reject", "passthrough"]
 
 
@@ -62,34 +63,13 @@ class _CollisionError(ValueError):
     pass
 
 
-def _no_duplicate_keys(pairs: list[tuple[str, JSON]]) -> dict[str, JSON]:
-    keys = [key for key, _ in pairs]
-    if len(set(keys)) != len(keys):
-        # `json.loads` would keep only the last value; the others would go upstream unscanned.
-        raise _UnparsableError
-    return dict(pairs)
-
-
-def _finite(literal: str) -> float:
-    value = float(literal)
-    if not math.isfinite(value):  # `1e999`: can't be written back as JSON
-        raise _UnparsableError
-    return value
-
-
-def _non_standard(_literal: str) -> float:
-    raise _UnparsableError  # NaN, Infinity: accepted by `json.loads`, not JSON
-
-
 def _parse(raw: str) -> JSON:
-    """`raw` as JSON we can rewrite faithfully, or `_UnparsableError`."""
+    """`raw` as JSON we can rewrite faithfully (strict, no repeated key: `json.loads` would keep the last
+    value and the others would go upstream unscanned), or `_UnparsableError`."""
     try:
-        parsed: JSON = json.loads(
-            raw, object_pairs_hook=_no_duplicate_keys, parse_float=_finite, parse_constant=_non_standard
-        )
-    except ValueError as exc:  # includes _UnparsableError and JSONDecodeError
+        return loads_strict(raw, unique_keys=True)
+    except UnreadableError as exc:
         raise _UnparsableError from exc
-    return parsed
 
 
 def _map_json(value: JSON, fn: Fn) -> JSON:
@@ -154,6 +134,10 @@ def _map_arguments(raw: str, fn: Fn, *, scan: bool) -> str:
         if scan:
             raise MalformedPayloadError("tool arguments (two keys collide once masked)") from None
         return raw  # restoring would merge two keys: leave the reply as the model wrote it
+    except RecursionError:
+        if scan:
+            raise  # refused by `_map_request`
+        return raw  # nested past Python's stack: left as the model wrote it, never half restored
     return json.dumps(mapped, ensure_ascii=False) if changed else raw
 
 
@@ -336,6 +320,8 @@ def restore_response(body: dict[str, JSON], restore: Callable[[str], str]) -> di
                     choice[key] = restore_strings(value, restore)
             message = choice.get("message")
             if not isinstance(message, dict):
+                if "message" in choice:  # a string, or another shape: restored as text, as when streamed
+                    choice["message"] = restore_strings(message, restore)
                 continue
             for key, value in message.items():
                 if key not in ("tool_calls", "function_call"):

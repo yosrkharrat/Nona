@@ -64,6 +64,14 @@ Every string inside `choices[]`: `message.content`, `message.refusal`, `message.
 each restored once; and the equivalent
 `delta` fields in streaming chunks. Usage, ids and finish reasons pass through untouched.
 
+One rule reads every JSON answer, whole or one stream event at a time (`nona.core.jsonio`, #138): only strings
+change. Every number is written back as the upstream wrote it (`1.10`, `1E5`, and `NaN`, `-Infinity` or `1e999`,
+which aren't JSON but which servers send, a Python server's `-inf` logprob for one); a repeated key keeps its last
+value, as every client's parser does; a string holding a lone surrogate (`"\ud83d"`, an emoji cut between two
+chunks) goes out `\u`-escaped, since it can't be sent as UTF-8. JSON that can't be read (cut short, or nested
+deeper than 128 levels) is restored as text, each value escaped as a JSON string would hold it, so `O"Brien`
+can't break it; text that isn't JSON is restored as is. A `message` that is a string is restored as text.
+
 ### Streaming
 
 `stream: true` works. Nona reads the upstream's event stream and sends each event on after restoring it, so

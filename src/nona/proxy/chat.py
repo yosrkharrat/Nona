@@ -5,7 +5,6 @@ request's frames and is dropped with them (ADR-0002)."""
 from __future__ import annotations
 
 import json
-import math
 import re
 import threading
 import time
@@ -24,6 +23,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import ValidationError
 from starlette.types import Receive, Scope, Send
 
+from nona.core.jsonio import UnreadableError, dumps, json_string_body, loads_answer, loads_strict
 from nona.core.observe import SILENT, Observer, observing
 from nona.core.pipeline import DetectorError, Nona
 from nona.core.pseudonymize import AnonymizedConversation, restore_counted
@@ -68,23 +68,6 @@ def entity_counts(conversation: AnonymizedConversation, originals: Sequence[str]
     return dict(sorted(Counter(kind for kind, _ in seen).items()))
 
 
-def _not_json(_literal: str) -> JSON:
-    raise ValueError
-
-
-def _finite(literal: str) -> float:
-    value = float(literal)
-    if not math.isfinite(value):  # `1e999`: Python reads it as inf, which isn't JSON
-        raise ValueError
-    return value
-
-
-def _loads(raw: bytes) -> JSON:
-    """Strict JSON: no NaN, no Infinity, no number too large for a float."""
-    loaded: JSON = json.loads(raw, parse_constant=_not_json, parse_float=_finite)
-    return loaded
-
-
 _TOO_LARGE: tuple[int, ErrorCode, str, ErrorType] = (
     413,
     "nona_body_too_large",
@@ -112,8 +95,8 @@ async def json_object(request: Request, max_bytes: int) -> dict[str, JSON]:
     """The body as a JSON object that can be sent as UTF-8, else 400 (413 past `max_bytes`)."""
     raw = await _read(request, max_bytes)
     try:
-        body = _loads(raw)  # NaN, Infinity, 1e999: not JSON, can't be forwarded
-    except (ValueError, RecursionError):
+        body = loads_strict(raw)  # NaN, Infinity, 1e999: not JSON, can't be forwarded
+    except UnreadableError:
         body = None
     if not isinstance(body, dict):
         raise NonaError(
@@ -427,33 +410,34 @@ def _relay(
     started: float,
     upstream_s: float,
 ) -> Response:
-    """A whole upstream answer, restored: JSON string by string, other text as text, binary as is. Unknown
-    placeholders are counted for the way that wins only: the text way restores what the JSON way had."""
+    """A whole upstream answer, restored: JSON string by string, as the upstream wrote it otherwise
+    (`nona.core.jsonio`); JSON that can't be read as text, each value escaped for a JSON string; other text as
+    text; binary as is."""
+    unknown: Counter[EntityType] = Counter()
 
-    def counting(into: Counter[EntityType]) -> Callable[[str], str]:
-        def restore(text: str) -> str:
-            restored = restore_counted(text, conversation.mapping)
-            into.update(restored.unknown)
-            return restored.text
-
-        return restore
+    def restore(text: str, escape: Callable[[str], str] | None = None) -> str:
+        restored = restore_counted(text, conversation.mapping, escape=escape)
+        unknown.update(restored.unknown)
+        return restored.text
 
     content_type = reply.headers.get("content-type")
     mime = _mime(reply.headers)
-    unknown: Counter[EntityType] = Counter()
     with record.observer.stage(ProxyStage.RESTORE):
-        try:  # strict JSON only; NaN, 1e999 or nesting deeper than Python's stack go down the text path
+        try:
             if not _is_json(mime):
-                raise ValueError
-            restored = _restore_json(_loads(reply.content), reply.is_success, counting(unknown))
-            content, media_type = json.dumps(restored, ensure_ascii=False).encode(), "application/json"
-        except (ValueError, RecursionError):  # a lone surrogate (`\ud83d`) can't be encoded: a ValueError
-            unknown = Counter()
+                raise UnreadableError
+            answer = loads_answer(reply.content)
+        except UnreadableError:
             if reply.content and _textual(mime):  # restored as text, re-encoded and labelled UTF-8
-                text = counting(unknown)(reply.text)
+                text = restore(reply.text, json_string_body if _is_json(mime) else None)
                 content, media_type = text.encode(), f"{mime or 'text/plain'}; charset=utf-8"
             else:  # empty or binary: relayed byte for byte
                 content, media_type = reply.content, content_type
+        else:
+            content, media_type = (
+                dumps(_restore_json(answer, reply.is_success, restore)).encode(),
+                "application/json",
+            )
     for kind, n in unknown.items():
         metrics.restore_unknown.labels(kind.value).inc(n)
     seconds = max(0.0, time.perf_counter() - started - upstream_s)
