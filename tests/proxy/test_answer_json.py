@@ -253,3 +253,12 @@ def test_a_completion_mislabelled_as_text_is_restored_as_text(upstream: respx.Mo
     o = observed()
     response = o.client.post("/v1/chat/completions", json=ask(o.client, TEXT))
     assert response.text == raw.replace("CUSTOM_1", QUOTED)
+
+
+def test_typed_json_with_a_byte_order_mark_is_read_as_json(upstream: respx.MockRouter) -> None:
+    raw = b"\xef\xbb\xbf" + answer(choice("CUSTOM_1", False), False).encode()
+    upstream.post("/chat/completions").respond(200, content=raw, headers=JSON_TYPE)
+    o = observed()
+    response = o.client.post("/v1/chat/completions", json=ask(o.client, TEXT))
+    assert response.headers["content-type"] == "application/json"  # the JSON path, not the text one
+    assert response.json()["choices"][0]["message"]["content"] == QUOTED
