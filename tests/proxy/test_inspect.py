@@ -222,7 +222,10 @@ LOCAL_HOSTS = [
     "127.0.0.1:8787",
     "[::1]",
     "[::1]:8787",
-    "[::ffff:127.0.0.1]:8787",
+    "[0:0:0:0:0:0:0:1]:8787",
+    "127.0.0.2:8787",  # `nona serve --host 127.0.0.2`: an address can't be rebound
+    "localhost:1",
+    "localhost:65535",
 ]
 FOREIGN_HOSTS = [
     "attacker.example",
@@ -232,8 +235,13 @@ FOREIGN_HOSTS = [
     "app.localhost",
     "localhost.attacker.example",
     "127.0.0.1.nip.io",
-    "127.0.0.2",
     "0.0.0.0:8787",
+    "[::ffff:127.0.0.1]:8787",
+    "[::]:8787",
+    "127.1",
+    "localhost:0",
+    "localhost:65536",
+    "localhost:99999",
     "10.0.0.5:8787",
     "::1",
     "[127.0.0.1]",
@@ -267,6 +275,16 @@ def test_foreign_host_is_404(host: str) -> None:
     assert response.json()["error"]["code"] == "nona_not_found"
     assert "Ahmed" not in response.text
     assert other_method.status_code == 404  # not a 405 that says the route exists
+
+
+@pytest.mark.parametrize("method", ["TRACE", "PROPFIND", "PUT"])
+def test_foreign_host_any_method_is_404(method: str) -> None:
+    """Not a 405 with `Allow`, which would tell a rebound page the route exists."""
+    with _client() as client:
+        response = client.request(method, ROUTE, headers={"Host": "attacker.example:8787"})
+        local = client.request(method, ROUTE)
+    assert response.status_code == 404
+    assert local.status_code == 405
 
 
 @pytest.mark.parametrize("host", ["localhost:8787", "[::1]:8787"])

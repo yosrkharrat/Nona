@@ -149,8 +149,10 @@ Each entity also carries `"owner"`: the placeholder of the person an email belon
 
 This endpoint returns original values. That is acceptable because it binds to localhost only, and it can be
 disabled (`inspection_api: false`). A local caller is a loopback peer (`127.0.0.1` or `::1`), with no forwarding
-header, whose one `Host` header is `localhost`, `127.0.0.1` or `[::1]` (any port): a web page whose name was
-rebound to 127.0.0.1 (DNS rebinding) still sends its own name, and gets the 404 (#180).
+header, whose one `Host` header is `localhost`, a `127.x.x.x` address or `[::1]` (any port): a web page whose name
+was rebound to 127.0.0.1 (DNS rebinding) still sends its own name, and gets the 404 (#180). `/metrics` and the
+OpenAI routes don't check `Host`: they return no original values, and Prometheus scrapes `/metrics` by
+service name in the Compose demo.
 
 ### `GET /demo` (FR-18, S8)
 The split-screen page: what you type on the left, what the LLM would receive on the right, placeholders
