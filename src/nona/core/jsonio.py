@@ -5,10 +5,11 @@ must scan and forward exactly what it read, and those can't be written back as J
 
 Answers are read as the upstream wrote them (`loads_answer`), streamed or not, so the client gets the same
 JSON with only its strings restored: every float, `NaN` and `Infinity` (a Python server's `-inf` logprob) and
-`1e999` kept as a `Number` and written back by `dumps` exactly as sent; a repeated key keeps its last value,
-as every client's parser does. An answer nested deeper than `MAX_ANSWER_DEPTH` is `UnreadableError`: walking
-it could exceed Python's stack, so the caller restores it as text, each value escaped with
-`json_string_body` (a placeholder can only sit inside a JSON string).
+`1e999` kept as a `Number` and written back by `dumps` exactly as sent; integers are Python ints, exact, but
+`-0` comes back as `0`; a repeated key keeps its last value, as every client's parser does. An answer
+nested deeper than `MAX_ANSWER_DEPTH` is `UnreadableError`: walking it could exceed Python's stack, so the
+caller restores it as text, each value escaped with `json_string_body` if the text is `json_like` (a
+placeholder can only sit inside a JSON string).
 """
 
 from __future__ import annotations
@@ -81,7 +82,7 @@ def loads_strict(raw: str | bytes, *, unique_keys: bool = False) -> JSON:
     )
 
 
-def nested_within(value: JSON, limit: int = MAX_ANSWER_DEPTH) -> bool:
+def _nested_within(value: JSON, limit: int) -> bool:
     """No list or object in `value` is nested deeper than `limit` (the outermost is at depth 1), so walking
     it can't exceed Python's stack. Iterative: the point is not to recurse."""
     stack: list[tuple[JSON, int]] = [(value, 1)]
@@ -99,16 +100,11 @@ def nested_within(value: JSON, limit: int = MAX_ANSWER_DEPTH) -> bool:
     return True
 
 
-def _int(literal: str) -> int | float:
-    """An int, but `-0` (valid JSON, which JavaScript reads as -0) kept as written."""
-    return Number(literal) if literal == "-0" else int(literal)
-
-
 def loads_answer(raw: str | bytes) -> JSON:
     """An upstream answer (a whole body or one stream event) as the upstream wrote it (module docstring), or
     `UnreadableError`."""
-    loaded = _load(raw, parse_float=Number, parse_constant=Number, parse_int=_int)
-    if not nested_within(loaded):
+    loaded = _load(raw, parse_float=Number, parse_constant=Number)
+    if not _nested_within(loaded, MAX_ANSWER_DEPTH):
         raise UnreadableError
     return loaded
 
@@ -158,9 +154,9 @@ def dumps(value: JSON, *, separators: tuple[str, str] = (", ", ": ")) -> str:
 
 
 def json_like(text: str) -> bool:
-    """`text` reads as JSON meant to be parsed (an object or an array), even if it can't be: restored as
-    text, its values are then escaped with `json_string_body`."""
-    return text.lstrip().startswith(("{", "["))
+    """`text` reads as JSON (an object, an array or a string), even if it can't be parsed: restored as text,
+    its values are then escaped with `json_string_body`. Anything else is restored as is."""
+    return text.lstrip().startswith(("{", "[", '"'))
 
 
 def json_string_body(value: str) -> str:

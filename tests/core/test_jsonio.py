@@ -22,7 +22,7 @@ from nona.core.jsonio import (
 
 @pytest.mark.parametrize(
     "literal",
-    ["NaN", "Infinity", "-Infinity", "1e999", "-1e999", "1.10", "1E5", "0.1", "-0.0", "2.5e-7", "-0"],
+    ["NaN", "Infinity", "-Infinity", "1e999", "-1e999", "1.10", "1E5", "0.1", "-0.0", "2.5e-7"],
 )
 def test_answer_numbers_are_written_back_as_sent(literal: str) -> None:
     raw = f'{{"score": {literal}, "n": 3}}'
@@ -42,6 +42,11 @@ def test_answer_number_is_a_float_and_survives_a_deep_copy() -> None:
     assert isinstance(number, Number)
     assert isinstance(number, float)
     assert number.text == "1.10"
+
+
+def test_answer_minus_zero_comes_back_as_zero() -> None:
+    """The documented exception: integers are Python ints."""
+    assert dumps(loads_answer(b'{"x": -0}'), separators=(",", ":")) == '{"x":0}'
 
 
 def test_answer_ints_stay_ints() -> None:

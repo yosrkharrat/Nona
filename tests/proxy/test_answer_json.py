@@ -172,23 +172,57 @@ def test_text_labelled_json_isnt_escaped(upstream: respx.MockRouter) -> None:
     assert response.text == f"upstream error: {QUOTED} not reachable"
 
 
-def test_an_unreadable_event_comes_after_what_is_held(upstream: respx.MockRouter) -> None:
-    """What the restorers hold goes out before an event restored as text, so the text keeps its order."""
-    depth = MAX_ANSWER_DEPTH + 1
-    first = answer(choice("Hi CUSTOM_1", True), True)
-    deep = answer(choice(" there", True), True, rest=', "x": ' + "[" * depth + "]" * depth)
-    body = f"data: {first}\n\ndata: {deep}\n\ndata: [DONE]\n\n".encode()
-    upstream.post("/chat/completions").respond(200, content=body, headers=SSE_TYPE)
+def _stream(upstream: respx.MockRouter, *events: str) -> list[str]:
+    body = "".join(f"data: {e}\n\n" for e in events) + "data: [DONE]\n\n"
+    upstream.post("/chat/completions").respond(200, content=body.encode(), headers=SSE_TYPE)
     o = observed()
     response = o.client.post("/v1/chat/completions", json=ask(o.client, TEXT, stream=True))
-    assert assemble(response.content)["choices"][0]["message"]["content"] == f"Hi {QUOTED} there"
+    assert o.lines()[0]["outcome"] == "ok"
+    return data(response)
+
+
+def _delta(events: list[str]) -> list[dict[str, Any]]:
+    chunks = [json.loads(e) for e in events if e.startswith("{")]
+    return [c["choices"][0]["delta"] for c in chunks if c.get("choices")]
+
+
+def test_an_event_that_isnt_json_leaves_a_split_placeholder_alone(upstream: respx.MockRouter) -> None:
+    """A keep-alive line inside a placeholder: what is held stays held, so the name is restored."""
+    events = _stream(
+        upstream, answer(choice("Hi CUSTOM_", True), True), "ping", answer(choice("1 !", True), True)
+    )
+    assert "ping" in events
+    assert "".join(d.get("content", "") for d in _delta(events)) == f"Hi {QUOTED} !"
+
+
+def test_an_event_that_isnt_json_leaves_a_held_tool_call_whole(upstream: respx.MockRouter) -> None:
+    def part(arguments: str) -> str:
+        call = {"index": 0, "function": {"arguments": arguments}}
+        return answer(json.dumps({"index": 0, "delta": {"tool_calls": [call]}}), True)
+
+    events = _stream(upstream, part('{"name": "CUSTOM_1'), "ping", part('", "x": 1}'))
+    arguments = "".join(
+        call["function"]["arguments"] for d in _delta(events) for call in d.get("tool_calls", [])
+    )
+    assert json.loads(arguments) == {"name": QUOTED, "x": 1}
+
+
+def test_json_shaped_text_is_escaped_whatever_its_type(upstream: respx.MockRouter) -> None:
+    """One rule with the stream: the text's shape decides, a leading `"` included."""
+    for raw, content_type in [('"error for CUSTOM_1', "application/json"), ('{"e": "CUSTOM_1', "text/plain")]:
+        upstream.post("/chat/completions").respond(
+            502, content=raw.encode(), headers={"content-type": content_type}
+        )
+        o = observed()
+        response = o.client.post("/v1/chat/completions", json=ask(o.client, TEXT))
+        assert response.text == raw.replace("CUSTOM_1", 'O\\"Brien')
 
 
 @BOTH
 def test_tool_arguments_too_deep_are_left_as_written_and_not_counted(
     upstream: respx.MockRouter, stream: bool
 ) -> None:
-    depth = MAX_ANSWER_DEPTH + 1
+    depth = 2000  # past Python's stack: the walk can't finish
     arguments = '{"a": ' + "[" * depth + '"CUSTOM_9 CUSTOM_1"' + "]" * depth + "}"
     call = {"index": 0, "id": "call_1", "type": "function", "function": {"name": "f", "arguments": arguments}}
     holder = (
