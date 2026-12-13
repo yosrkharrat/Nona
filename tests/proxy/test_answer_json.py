@@ -135,7 +135,8 @@ def test_too_deep_is_restored_as_text_with_values_escaped(
     assert response.status_code == 200
     assert 'O\\"Brien' in response.text
     assert "nona_internal_error" not in response.text
-    assert content(response, stream=stream) == QUOTED
+    # the field itself, not `json.loads`: Python 3.11's parser stops at 1000 levels
+    assert '"content": "O\\"Brien"' in response.text
 
 
 @BOTH
