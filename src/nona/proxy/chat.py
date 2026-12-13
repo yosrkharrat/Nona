@@ -429,9 +429,9 @@ def _relay(
             answer = loads_answer(reply.content)
         except UnreadableError:
             if reply.content and _textual(mime):  # restored as text, re-encoded and labelled UTF-8
-                # A stream's events are JSON by protocol; a whole body is if its type says so (a `text/plain`
-                # `[Errno 111] …` isn't)
-                escape = json_string_body if _is_json(mime) and json_like(reply.text) else None
+                # By shape, whatever the type, as for stream events: a JSON answer labelled `text/json` must
+                # stay valid; a plain-text error starting with `[` only shows `O\"Brien` (02 §1)
+                escape = json_string_body if json_like(reply.text) else None
                 text = restore(reply.text, escape)
                 content, media_type = text.encode(), f"{mime or 'text/plain'}; charset=utf-8"
             else:  # empty or binary: relayed byte for byte

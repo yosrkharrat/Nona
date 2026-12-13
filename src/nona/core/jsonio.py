@@ -9,7 +9,7 @@ JSON with only its strings restored: every float, `NaN` and `Infinity` (a Python
 `-0` comes back as `0`; a repeated key keeps its last value, as every client's parser does. An answer
 nested deeper than `MAX_ANSWER_DEPTH` is `UnreadableError`: walking it could exceed Python's stack, so the
 caller restores it as text, each value escaped with `json_string_body` if the text is `json_like` (a
-placeholder can only sit inside a JSON string).
+placeholder can only sit inside a JSON string), whatever its content type.
 """
 
 from __future__ import annotations

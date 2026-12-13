@@ -407,6 +407,19 @@ def test_deeply_nested_body_is_invalid(upstream: respx.MockRouter) -> None:
     assert not route.called
 
 
+def test_request_arguments_past_the_parsers_stack_are_refused(upstream: respx.MockRouter) -> None:
+    """Never scanned as text and forwarded (#138 keeps `_map_request`'s refusal)."""
+    route = upstream.post("/chat/completions").respond(200, json=completion("ok"))
+    arguments = "[" * 200_000 + '"Ahmed Ben Salem"' + "]" * 200_000
+    call = {"id": "c", "type": "function", "function": {"name": "f", "arguments": arguments}}
+    body = {"model": "m", "messages": [{"role": "assistant", "content": None, "tool_calls": [call]}]}
+    with client() as c:
+        response = c.post("/v1/chat/completions", json=body)
+    assert response.status_code == 400
+    assert "Ahmed" not in response.text
+    assert not route.called
+
+
 @pytest.mark.parametrize(
     "raw",
     [b'{"choices": [], "who": "PERSON_1"', b'{"x": ' + b"[" * 100_000 + b"]" * 100_000 + b"}"],

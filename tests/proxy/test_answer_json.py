@@ -249,11 +249,13 @@ def test_tool_arguments_too_deep_are_left_as_written_and_not_counted(
     assert 'nona_restore_unknown_total{type="CUSTOM"}' not in o.scrape()
 
 
-def test_plain_text_shaped_like_json_isnt_escaped(upstream: respx.MockRouter) -> None:
-    raw = "[Errno 111] connection refused for CUSTOM_1"
+@pytest.mark.parametrize("content_type", ["text/json", "text/plain"])
+def test_json_shaped_text_is_escaped_whatever_its_type(upstream: respx.MockRouter, content_type: str) -> None:
+    """The shape decides: a completion labelled `text/json` stays valid JSON (02 §1)."""
+    raw = answer(choice("CUSTOM_1", False), False)
     upstream.post("/chat/completions").respond(
-        502, content=raw.encode(), headers={"content-type": "text/plain"}
+        200, content=raw.encode(), headers={"content-type": content_type}
     )
     o = observed()
     response = o.client.post("/v1/chat/completions", json=ask(o.client, TEXT))
-    assert response.text == raw.replace("CUSTOM_1", QUOTED)
+    assert json.loads(response.text)["choices"][0]["message"]["content"] == QUOTED
