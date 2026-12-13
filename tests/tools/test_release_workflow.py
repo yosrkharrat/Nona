@@ -142,6 +142,33 @@ def test_release_notes_link_the_changelog_at_the_tag(release: dict[str, Any]) ->
     assert "blob/$GITHUB_REF_NAME/CHANGELOG.md" in notes
 
 
+def test_release_attaches_the_dist_provenance_bundle(release: dict[str, Any]) -> None:
+    """Scorecard's Signed-Releases counts `*.intoto.jsonl` among a release's files (#191): the wheel and sdist
+    attestation goes there as one bundle, and never to PyPI."""
+    jobs = release["jobs"]
+    manifest = jobs["manifest"]["steps"]
+    attest = next(i for i, s in enumerate(manifest) if s.get("id") == "dist-provenance")
+    assert manifest[attest]["uses"].startswith("actions/attest-build-provenance@")
+    assert manifest[attest]["with"] == {"subject-path": "dist/*"}
+    copy = next(s for s in manifest[attest + 1 :] if "intoto.jsonl" in s.get("run", ""))
+    assert copy["env"]["BUNDLE"] == "${{ steps.dist-provenance.outputs.bundle-path }}"
+    assert 'provenance/nona-proxy-$VERSION.intoto.jsonl"' in copy["run"]
+    uploads = [s["with"] for s in manifest if s.get("uses", "").startswith("actions/upload-artifact@")]
+    assert {"name": "provenance", "path": "provenance/", "if-no-files-found": "error"} in uploads
+
+    def downloads(job: str) -> list[str]:
+        return [
+            s["with"].get("name") or s["with"]["pattern"]
+            for s in jobs[job]["steps"]
+            if s.get("uses", "").startswith("actions/download-artifact@")
+        ]
+
+    assert downloads("pypi") == ["dist"]
+    assert "provenance" in downloads("release")
+    create = next(s["run"] for s in jobs["release"]["steps"] if "gh release create" in s.get("run", ""))
+    assert create.rstrip().endswith("dist/* sbom/* provenance/*")
+
+
 def test_ci_checks_the_changelog_heading_on_every_pr() -> None:
     """A release PR that bumps the version without a changelog heading goes red in its own PR."""
     lint = _load(WORKFLOWS / "ci.yml")["jobs"]["lint"]

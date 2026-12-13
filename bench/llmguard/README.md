@@ -36,3 +36,11 @@ uv pip compile bench/llmguard/requirements.in --universal --python-version 3.12 
   --exclude-newer 2026-11-09T00:00:00Z --exclude-newer-package filelock=2026-11-22T02:16:00Z \
   --generate-hashes --torch-backend cpu -o bench/llmguard/requirements.txt
 ```
+
+## Known advisories
+
+llm-guard 0.3.16 pins `transformers==4.51.3` and `json-repair==0.44.1`, and its `presidio-anonymizer==2.2.358`
+holds cryptography below 44.1, so this environment carries 26 published advisories that can't be fixed here.
+[`osv-scanner.toml`](osv-scanner.toml) lists each one with why it doesn't reach a benchmark run, until
+2027-06-13; OSV-Scanner and OpenSSF Scorecard read it (#191). After recompiling, drop the IDs that no longer
+apply. When an entry expires, look for a newer llm-guard before renewing it.

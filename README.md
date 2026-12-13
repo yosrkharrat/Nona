@@ -133,6 +133,10 @@ gh attestation verify oci://ghcr.io/yosrkharrat/nona:0.1.1 --repo yosrkharrat/No
 # A wheel from PyPI
 pip download "nona-proxy==0.1.1" --no-deps --dest dist/
 gh attestation verify dist/nona_proxy-0.1.1-py3-none-any.whl --repo yosrkharrat/Nona --signer-workflow yosrkharrat/Nona/.github/workflows/release.yml --source-ref refs/tags/v0.1.1
+
+# The same provenance, from the file attached to the GitHub release (it covers the wheel and the sdist)
+gh release download v0.1.1 --repo yosrkharrat/Nona --pattern nona-proxy-0.1.1.intoto.jsonl --dir dist/
+gh attestation verify dist/nona_proxy-0.1.1-py3-none-any.whl --bundle dist/nona-proxy-0.1.1.intoto.jsonl --repo yosrkharrat/Nona --signer-workflow yosrkharrat/Nona/.github/workflows/release.yml --source-ref refs/tags/v0.1.1
 ```
 
 Pin the workflow and the tag, as above: `--repo` alone would also accept an attestation made by any other

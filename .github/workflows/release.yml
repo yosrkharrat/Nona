@@ -198,9 +198,25 @@ jobs:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.index.outputs.digest }}
           push-to-registry: true
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      - id: dist-provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*
+      # The same bundle as a release file, for `gh attestation verify --bundle` and for Scorecard's
+      # Signed-Releases, which looks among a release's files, not in the attestation API (#191). JSON lines, as
+      # `gh attestation download` writes them. Not in `dist`, so it never goes to PyPI. Runs on a tag push only,
+      # after the image is public: kept to a copy, so it can't stop a release halfway.
+      - name: Provenance bundle for the release
+        env:
+          BUNDLE: ${{ steps.dist-provenance.outputs.bundle-path }}
+        run: |
+          mkdir -p provenance
+          cp "$BUNDLE" "provenance/nona-proxy-$VERSION.intoto.jsonl"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: provenance
+          path: provenance/
+          if-no-files-found: error
       - run: mkdir -p sbom # sbom-action writes its output file but creates no folder
       - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
@@ -265,6 +281,10 @@ jobs:
           pattern: sbom-*
           path: sbom
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: provenance
+          path: provenance
       # Fixed notes: the curated list is CHANGELOG.md as tagged (nothing parsed); the verify commands are in the README.
       - name: Create the release
         env:
@@ -272,4 +292,4 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "Nona $VERSION" \
             --notes "What changed: [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/CHANGELOG.md). How to check this release came from this repository's CI: [Verify a release](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/README.md#verify-a-release)." \
-            dist/* sbom/*
+            dist/* sbom/* provenance/*

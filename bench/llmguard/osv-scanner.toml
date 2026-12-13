@@ -1,0 +1,134 @@
+# OSV-Scanner (and OpenSSF Scorecard's Vulnerabilities check) read this file next to requirements.txt (#191).
+# Each advisory below is in a package that llm-guard 0.3.16 pins, so it can't be bumped here. This environment
+# only runs `nona bench --systems llmguard` on the synthetic bench data (README.md here). Each entry expires: on
+# that date, check for a newer llm-guard, recompile requirements.txt, and drop or renew what is left.
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-2141"  # cryptography: EC public key loading skips the subgroup check
+ignoreUntil = 2027-06-13T00:00:00Z
+reason = "LLM Guard baseline only (opt-in bench environment, never in the wheel, sdist or image); cryptography is held below 44.1 by presidio-anonymizer 2.2.358, which llm-guard 0.3.16 (the latest) pins. Only Presidio's AES operator imports it, which LLM Guard's Anonymize doesn't use; benchmark runs make no TLS connection, and nothing parses certificates, PKCS#7 or EC keys."
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-35"  # cryptography: X.509 DNS name constraints not applied to the peer name
+ignoreUntil = 2027-06-13T00:00:00Z
+reason = "LLM Guard baseline only (opt-in bench environment, never in the wheel, sdist or image); cryptography is held below 44.1 by presidio-anonymizer 2.2.358, which llm-guard 0.3.16 (the latest) pins. Only Presidio's AES operator imports it, which LLM Guard's Anonymize doesn't use; benchmark runs make no TLS connection, and nothing parses certificates, PKCS#7 or EC keys."
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-3552"  # cryptography: PKCS#7 EnvelopedData decryption, Bleichenbacher oracle
+ignoreUntil = 2027-06-13T00:00:00Z
+reason = "LLM Guard baseline only (opt-in bench environment, never in the wheel, sdist or image); cryptography is held below 44.1 by presidio-anonymizer 2.2.358, which llm-guard 0.3.16 (the latest) pins. Only Presidio's AES operator imports it, which LLM Guard's Anonymize doesn't use; benchmark runs make no TLS connection, and nothing parses certificates, PKCS#7 or EC keys."
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-3553"  # cryptography: X.509 path building, duplicate intermediates, exponential time
+ignoreUntil = 2027-06-13T00:00:00Z
+reason = "LLM Guard baseline only (opt-in bench environment, never in the wheel, sdist or image); cryptography is held below 44.1 by presidio-anonymizer 2.2.358, which llm-guard 0.3.16 (the latest) pins. Only Presidio's AES operator imports it, which LLM Guard's Anonymize doesn't use; benchmark runs make no TLS connection, and nothing parses certificates, PKCS#7 or EC keys."
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-3554"  # cryptography: X.509 verifier, wildcard DNS names escape permittedSubtrees
+ignoreUntil = 2027-06-13T00:00:00Z
+reason = "LLM Guard baseline only (opt-in bench environment, never in the wheel, sdist or image); cryptography is held below 44.1 by presidio-anonymizer 2.2.358, which llm-guard 0.3.16 (the latest) pins. Only Presidio's AES operator imports it, which LLM Guard's Anonymize doesn't use; benchmark runs make no TLS connection, and nothing parses certificates, PKCS#7 or EC keys."
+
+[[IgnoredVulns]]
+id = "GHSA-537c-gmf6-5ccf"  # cryptography: OpenSSL bundled in the wheels
+ignoreUntil = 2027-06-13T00:00:00Z
+reason = "LLM Guard baseline only (opt-in bench environment, never in the wheel, sdist or image); cryptography is held below 44.1 by presidio-anonymizer 2.2.358, which llm-guard 0.3.16 (the latest) pins. Only Presidio's AES operator imports it, which LLM Guard's Anonymize doesn't use; benchmark runs make no TLS connection, and nothing parses certificates, PKCS#7 or EC keys."
+
+[[IgnoredVulns]]
+id = "GHSA-xf7x-x43h-rpqh"  # json-repair: circular JSON Schema $ref, unbounded CPU
+ignoreUntil = 2027-06-13T00:00:00Z
+reason = "LLM Guard baseline only (opt-in bench environment, never in the wheel, sdist or image); llm-guard 0.3.16 (the latest) pins json-repair==0.44.1. Only LLM Guard's JSON output scanner imports it; the benchmark runs the Anonymize and Deanonymize scanners only."
+
+[[IgnoredVulns]]
+id = "PYSEC-2025-211"  # transformers: Perceiver checkpoint deserialization
+ignoreUntil = 2027-06-13T00:00:00Z
+reason = "LLM Guard baseline only (opt-in bench environment, never in the wheel, sdist or image); llm-guard 0.3.16 (the latest) pins transformers==4.51.3. The worker loads one model, at the revision LLM Guard pins, safetensors and JSON files only, with the Hub offline: no pickle checkpoint, conversion script, Trainer, remote code or save_pretrained, and the input is the repository's synthetic bench data."
+
+[[IgnoredVulns]]
+id = "PYSEC-2025-212"  # transformers: Transformer-XL checkpoint deserialization
+ignoreUntil = 2027-06-13T00:00:00Z
+reason = "LLM Guard baseline only (opt-in bench environment, never in the wheel, sdist or image); llm-guard 0.3.16 (the latest) pins transformers==4.51.3. The worker loads one model, at the revision LLM Guard pins, safetensors and JSON files only, with the Hub offline: no pickle checkpoint, conversion script, Trainer, remote code or save_pretrained, and the input is the repository's synthetic bench data."
+
+[[IgnoredVulns]]
+id = "PYSEC-2025-213"  # transformers: megatron_gpt2 checkpoint deserialization
+ignoreUntil = 2027-06-13T00:00:00Z
+reason = "LLM Guard baseline only (opt-in bench environment, never in the wheel, sdist or image); llm-guard 0.3.16 (the latest) pins transformers==4.51.3. The worker loads one model, at the revision LLM Guard pins, safetensors and JSON files only, with the Hub offline: no pickle checkpoint, conversion script, Trainer, remote code or save_pretrained, and the input is the repository's synthetic bench data."
+
+[[IgnoredVulns]]
+id = "PYSEC-2025-214"  # transformers: SEW convert_config code injection
+ignoreUntil = 2027-06-13T00:00:00Z
+reason = "LLM Guard baseline only (opt-in bench environment, never in the wheel, sdist or image); llm-guard 0.3.16 (the latest) pins transformers==4.51.3. The worker loads one model, at the revision LLM Guard pins, safetensors and JSON files only, with the Hub offline: no pickle checkpoint, conversion script, Trainer, remote code or save_pretrained, and the input is the repository's synthetic bench data."
+
+[[IgnoredVulns]]
+id = "PYSEC-2025-215"  # transformers: SEW-D convert_config code injection
+ignoreUntil = 2027-06-13T00:00:00Z
+reason = "LLM Guard baseline only (opt-in bench environment, never in the wheel, sdist or image); llm-guard 0.3.16 (the latest) pins transformers==4.51.3. The worker loads one model, at the revision LLM Guard pins, safetensors and JSON files only, with the Hub offline: no pickle checkpoint, conversion script, Trainer, remote code or save_pretrained, and the input is the repository's synthetic bench data."
+
+[[IgnoredVulns]]
+id = "PYSEC-2025-216"  # transformers: HuBERT convert_config code injection
+ignoreUntil = 2027-06-13T00:00:00Z
+reason = "LLM Guard baseline only (opt-in bench environment, never in the wheel, sdist or image); llm-guard 0.3.16 (the latest) pins transformers==4.51.3. The worker loads one model, at the revision LLM Guard pins, safetensors and JSON files only, with the Hub offline: no pickle checkpoint, conversion script, Trainer, remote code or save_pretrained, and the input is the repository's synthetic bench data."
+
+[[IgnoredVulns]]
+id = "PYSEC-2025-217"  # transformers: X-CLIP checkpoint conversion deserialization
+ignoreUntil = 2027-06-13T00:00:00Z
+reason = "LLM Guard baseline only (opt-in bench environment, never in the wheel, sdist or image); llm-guard 0.3.16 (the latest) pins transformers==4.51.3. The worker loads one model, at the revision LLM Guard pins, safetensors and JSON files only, with the Hub offline: no pickle checkpoint, conversion script, Trainer, remote code or save_pretrained, and the input is the repository's synthetic bench data."
+
+[[IgnoredVulns]]
+id = "PYSEC-2025-218"  # transformers: GLM4 checkpoint deserialization
+ignoreUntil = 2027-06-13T00:00:00Z
+reason = "LLM Guard baseline only (opt-in bench environment, never in the wheel, sdist or image); llm-guard 0.3.16 (the latest) pins transformers==4.51.3. The worker loads one model, at the revision LLM Guard pins, safetensors and JSON files only, with the Hub offline: no pickle checkpoint, conversion script, Trainer, remote code or save_pretrained, and the input is the repository's synthetic bench data."
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-1977"  # transformers: ReDoS in DonutProcessor
+ignoreUntil = 2027-06-13T00:00:00Z
+reason = "LLM Guard baseline only (opt-in bench environment, never in the wheel, sdist or image); llm-guard 0.3.16 (the latest) pins transformers==4.51.3. The worker loads one model, at the revision LLM Guard pins, safetensors and JSON files only, with the Hub offline: no pickle checkpoint, conversion script, Trainer, remote code or save_pretrained, and the input is the repository's synthetic bench data."
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-1980"  # transformers: ReDoS in the AdamWeightDecay optimizer
+ignoreUntil = 2027-06-13T00:00:00Z
+reason = "LLM Guard baseline only (opt-in bench environment, never in the wheel, sdist or image); llm-guard 0.3.16 (the latest) pins transformers==4.51.3. The worker loads one model, at the revision LLM Guard pins, safetensors and JSON files only, with the Hub offline: no pickle checkpoint, conversion script, Trainer, remote code or save_pretrained, and the input is the repository's synthetic bench data."
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-1981"  # transformers: ReDoS in MarianTokenizer
+ignoreUntil = 2027-06-13T00:00:00Z
+reason = "LLM Guard baseline only (opt-in bench environment, never in the wheel, sdist or image); llm-guard 0.3.16 (the latest) pins transformers==4.51.3. The worker loads one model, at the revision LLM Guard pins, safetensors and JSON files only, with the Hub offline: no pickle checkpoint, conversion script, Trainer, remote code or save_pretrained, and the input is the repository's synthetic bench data."
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-1983"  # transformers: ReDoS in TensorFlow-to-PyTorch weight name conversion
+ignoreUntil = 2027-06-13T00:00:00Z
+reason = "LLM Guard baseline only (opt-in bench environment, never in the wheel, sdist or image); llm-guard 0.3.16 (the latest) pins transformers==4.51.3. The worker loads one model, at the revision LLM Guard pins, safetensors and JSON files only, with the Hub offline: no pickle checkpoint, conversion script, Trainer, remote code or save_pretrained, and the input is the repository's synthetic bench data."
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-1986"  # transformers: image_utils URL check bypassed by username injection
+ignoreUntil = 2027-06-13T00:00:00Z
+reason = "LLM Guard baseline only (opt-in bench environment, never in the wheel, sdist or image); llm-guard 0.3.16 (the latest) pins transformers==4.51.3. The worker loads one model, at the revision LLM Guard pins, safetensors and JSON files only, with the Hub offline: no pickle checkpoint, conversion script, Trainer, remote code or save_pretrained, and the input is the repository's synthetic bench data."
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-1988"  # transformers: ReDoS in the CLVP EnglishNormalizer.normalize_numbers
+ignoreUntil = 2027-06-13T00:00:00Z
+reason = "LLM Guard baseline only (opt-in bench environment, never in the wheel, sdist or image); llm-guard 0.3.16 (the latest) pins transformers==4.51.3. The worker loads one model, at the revision LLM Guard pins, safetensors and JSON files only, with the Hub offline: no pickle checkpoint, conversion script, Trainer, remote code or save_pretrained, and the input is the repository's synthetic bench data."
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-2288"  # transformers: Trainer._load_rng_state torch.load without weights_only
+ignoreUntil = 2027-06-13T00:00:00Z
+reason = "LLM Guard baseline only (opt-in bench environment, never in the wheel, sdist or image); llm-guard 0.3.16 (the latest) pins transformers==4.51.3. The worker loads one model, at the revision LLM Guard pins, safetensors and JSON files only, with the Hub offline: no pickle checkpoint, conversion script, Trainer, remote code or save_pretrained, and the input is the repository's synthetic bench data."
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-2289"  # transformers: crafted config.json (_attn_implementation_internal) runs code
+ignoreUntil = 2027-06-13T00:00:00Z
+reason = "LLM Guard baseline only (opt-in bench environment, never in the wheel, sdist or image); llm-guard 0.3.16 (the latest) pins transformers==4.51.3. The worker loads one model, at the revision LLM Guard pins, safetensors and JSON files only, with the Hub offline: no pickle checkpoint, conversion script, Trainer, remote code or save_pretrained, and the input is the repository's synthetic bench data."
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-2290"  # transformers: LightGlue loading bypasses trust_remote_code
+ignoreUntil = 2027-06-13T00:00:00Z
+reason = "LLM Guard baseline only (opt-in bench environment, never in the wheel, sdist or image); llm-guard 0.3.16 (the latest) pins transformers==4.51.3. The worker loads one model, at the revision LLM Guard pins, safetensors and JSON files only, with the Hub offline: no pickle checkpoint, conversion script, Trainer, remote code or save_pretrained, and the input is the repository's synthetic bench data."
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-3929"  # transformers: save_pretrained path traversal through chat template names
+ignoreUntil = 2027-06-13T00:00:00Z
+reason = "LLM Guard baseline only (opt-in bench environment, never in the wheel, sdist or image); llm-guard 0.3.16 (the latest) pins transformers==4.51.3. The worker loads one model, at the revision LLM Guard pins, safetensors and JSON files only, with the Hub offline: no pickle checkpoint, conversion script, Trainer, remote code or save_pretrained, and the input is the repository's synthetic bench data."
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4174"  # transformers: custom generation code downloaded before trust consent
+ignoreUntil = 2027-06-13T00:00:00Z
+reason = "LLM Guard baseline only (opt-in bench environment, never in the wheel, sdist or image); llm-guard 0.3.16 (the latest) pins transformers==4.51.3. The worker loads one model, at the revision LLM Guard pins, safetensors and JSON files only, with the Hub offline: no pickle checkpoint, conversion script, Trainer, remote code or save_pretrained, and the input is the repository's synthetic bench data."
