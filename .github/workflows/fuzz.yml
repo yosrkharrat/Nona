@@ -1,14 +1,17 @@
 # Coverage-guided fuzzing of the core properties with Atheris (fuzz/README.md, #191): weekly, and on PRs that
-# touch the core library, the fuzz targets or the tests they drive. Not a required check: it only runs on the PRs
-# that touch these paths, so a red run is held by review. A failing input is kept as the `crashes-<target>`
-# artifact; replay it anywhere with `uv run python fuzz/fuzz_properties.py <target> --replay <file>`.
+# touch the library (the targets import nona.bench too), the fuzz targets or the tests they drive. Not a required
+# check: it only runs on the PRs that touch these paths, so a red run is held by review. A failing input is kept
+# as the `crashes-<target>` artifact; replay it anywhere with
+# `uv run python fuzz/fuzz_properties.py <target> --replay <file>`.
 name: Fuzz
 
 on:
   pull_request:
     paths:
-      - src/nona/core/**
+      - src/nona/**
       - fuzz/**
+      - tests/__init__.py
+      - tests/core/__init__.py
       - tests/core/test_pipeline.py
       - tests/core/test_stream_restore.py
       - pyproject.toml

@@ -202,15 +202,15 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*
-      # The same bundle, as a release file: `gh attestation verify --bundle` works offline, and Scorecard's
-      # Signed-Releases looks for provenance among a release's files, not in the attestation API (#191). One JSON
-      # line, as `gh attestation download` writes it. Not in `dist`, so it never goes to PyPI.
+      # The same bundle as a release file, for `gh attestation verify --bundle` and for Scorecard's
+      # Signed-Releases, which looks among a release's files, not in the attestation API (#191). JSON lines, as
+      # `gh attestation download` writes them. Not in `dist`, so it never goes to PyPI. Runs on a tag push only,
+      # after the image is public: kept to a copy, so it can't stop a release halfway.
       - name: Provenance bundle for the release
         env:
           BUNDLE: ${{ steps.dist-provenance.outputs.bundle-path }}
         run: |
           mkdir -p provenance
-          test "$(wc -l < "$BUNDLE")" -eq 1
           cp "$BUNDLE" "provenance/nona-proxy-$VERSION.intoto.jsonl"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
