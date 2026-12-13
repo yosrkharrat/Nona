@@ -3,11 +3,11 @@
 It returns original values, so it answers only a caller on this machine: the peer is `127.0.0.1` or `::1`
 (not the rest of `127.0.0.0/8`, where sidecar proxies such as Envoy's sit), the request carries no
 forwarding header (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`), which a reverse proxy usually adds, and its one
-`Host` header names this machine (`localhost`, a `127.x.x.x` address or `[::1]`, any port): a web page whose
-name was rebound to 127.0.0.1 (DNS rebinding) reaches the proxy from the loopback peer, but sends its own
-name. It doesn't exist under `server.inspection_api: false`. To anyone else it is an ordinary 404, whatever
-the method. A reverse proxy on this machine that adds none of those headers still makes its clients look
-local: turn the inspection API off behind one.
+`Host` header names this machine (`localhost`, a `127.x.x.x` address or `[::1]`, port 1-65535): a web page
+whose name was rebound to 127.0.0.1 (DNS rebinding) reaches the proxy from the loopback peer, but sends its
+own name. It doesn't exist under `server.inspection_api: false`. To anyone else it is an ordinary 404,
+whatever the method. A reverse proxy on this machine that adds none of those headers still makes its clients
+look local: turn the inspection API off behind one.
 Detection runs like a chat request's: same body limit, slots and deadline, same fail-closed errors.
 """
 
@@ -68,7 +68,8 @@ def _address(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
 def is_local_host(host: str | None) -> bool:
     """`host`, a `Host` header, is `localhost` (any case), an IPv4 loopback address (`127.0.0.0/8`) or
     `[::1]`, with an optional port from 1 to 65535. An address can't be rebound, unlike a name: `localhost.`,
-    `*.localhost` and every other name are refused, as they may resolve elsewhere (#180)."""
+    `*.localhost` and every other name are refused, as they may resolve elsewhere (#180). IPv4-mapped forms
+    (`[::ffff:127.0.0.1]`) are refused too: nothing needs them, and the rule stays short."""
     match = _HOST.fullmatch(host or "")
     if match is None or (match["port"] is not None and not 0 < int(match["port"]) < 65536):
         return False

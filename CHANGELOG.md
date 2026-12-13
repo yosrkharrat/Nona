@@ -8,8 +8,9 @@ workflow checks before it builds anything.
 
 ### Security
 - The inspection API (`/v1/nona/anonymize`) and the `/demo` page also require the `Host` header to be
-  `localhost`, a `127.x.x.x` address or `[::1]` (any port). A web page whose name was rebound to 127.0.0.1 (DNS rebinding)
-  reached them as a local caller; it now gets the 404 ([#180](https://github.com/yosrkharrat/Nona/issues/180)).
+  `localhost`, a `127.x.x.x` address or `[::1]` (port 1-65535). A web page whose name was rebound to 127.0.0.1
+  (DNS rebinding) reached them as a local caller; it now gets the 404
+  ([#180](https://github.com/yosrkharrat/Nona/issues/180)).
 
 ## [0.1.1] - 2026-12-10
 

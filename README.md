@@ -103,9 +103,9 @@ identify someone without any name ([threat model](docs/design/01-requirements.md
 - Stateless (v0.1): the proxy restores the answers that go through it, but outside Python there is no way to
   restore a placeholder later, in another request ([02 §2](docs/design/02-api.md#2-inspection-api)).
 - Images, audio and file parts are refused (422) rather than sent unscanned.
-- The inspection API and the `/demo` page answer local callers only, under the names `localhost`, a `127.x.x.x`
-  address or `[::1]` (any other `Host` gets a 404, against DNS rebinding). Through Docker's default port mapping they
-  answer 404; `--network host`, rootless Podman or a reverse proxy on the same machine can make every caller
+- The inspection API and the `/demo` page answer local callers only, under the names `localhost`, a
+  `127.x.x.x` address or `[::1]` (any other `Host` gets a 404, against DNS rebinding). Through Docker's default
+  port mapping they answer 404; `--network host`, rootless Podman or a reverse proxy on the same machine can make every caller
   look local, so turn them off there (`server.inspection_api: false`).
 
 The published numbers were measured on an Apple M4 (macOS, arm64). The release image runs the same pinned model

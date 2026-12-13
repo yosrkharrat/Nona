@@ -223,7 +223,7 @@ LOCAL_HOSTS = [
     "[::1]",
     "[::1]:8787",
     "[0:0:0:0:0:0:0:1]:8787",
-    "127.0.0.2:8787",  # `nona serve --host 127.0.0.2`: an address can't be rebound
+    "127.0.0.2:8787",  # an address can't be rebound (the peer must still be 127.0.0.1 or ::1)
     "localhost:1",
     "localhost:65535",
 ]
