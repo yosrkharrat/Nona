@@ -140,6 +140,9 @@ def test_not_utf8(tmp_path: Path) -> None:
         "observability:\n  otlp_endpoint: localhost:4318\n",
         "logging:\n  level: loud\n",
         "policies:\n  'bad name!':\n    PERSON: keep\n",
+        "on_image: allow\n",
+        "on_image: true\n",
+        "on_image:\n",
     ],
 )
 def test_bad_values(tmp_path: Path, text: str) -> None:
@@ -203,6 +206,13 @@ def test_required_without_weights(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
         build(load_config(None))
 
 
+def test_on_image_defaults_to_reject(tmp_path: Path) -> None:
+    """#186: images are refused unless the config says otherwise."""
+    assert build(load_config(None)).settings.on_image == "reject"
+    path = _file(tmp_path, "detection:\n  ner: disabled\n")
+    assert build(load_config(path), path).settings.on_image == "reject"
+
+
 def test_settings_mapped(tmp_path: Path) -> None:
     text = (
         "upstream:\n  base_url: http://localhost:11434/v1\n  timeout_s: 30\n"
@@ -210,6 +220,7 @@ def test_settings_mapped(tmp_path: Path) -> None:
         "detection:\n  ner: disabled\n  detector_timeout_ms: 500\n"
         "logging:\n  level: debug\n"
         "observability:\n  metrics: false\n  otlp_endpoint: http://localhost:4318\n  sample_ratio: 0.5\n"
+        "on_image: passthrough\n"
     )
     path = _file(tmp_path, text)
     loaded = build(load_config(path), path)
@@ -223,6 +234,7 @@ def test_settings_mapped(tmp_path: Path) -> None:
         metrics=False,
         otlp_endpoint="http://localhost:4318",
         sample_ratio=0.5,
+        on_image="passthrough",
     )
 
 

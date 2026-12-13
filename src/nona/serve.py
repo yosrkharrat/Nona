@@ -95,8 +95,9 @@ def warm_up(loaded: Loaded, telemetry: Telemetry) -> None:
 
 
 def run(loaded: Loaded, *, host: str, port: int, uvicorn_run: Callable[..., Any] | None = None) -> None:
-    """Logs the startup (the config file, or `defaults`), warns under `detection.ner: disabled` and on a
-    host that isn't loopback (NFR-4), warms detection up, then serves until stopped."""
+    """Logs the startup (the config file, or `defaults`), warns under `detection.ner: disabled`, under
+    `on_image: passthrough` and on a host that isn't loopback (NFR-4), warms detection up, then serves until
+    stopped."""
     if uvicorn_run is None:
         import uvicorn
 
@@ -108,6 +109,8 @@ def run(loaded: Loaded, *, host: str, port: int, uvicorn_run: Callable[..., Any]
     telemetry.log.info("startup", config=source, ner=loaded.ner, profiles=len(loaded.profiles))
     if not loaded.ner:
         telemetry.log.warning("ner_disabled", ner=False)
+    if settings.on_image == "passthrough":  # text inside an image reaches the upstream unmasked
+        telemetry.log.warning("images_unscanned")
     if not _loopback_bind(host):
         telemetry.log.warning("exposed_host", host_loopback=False)
     try:

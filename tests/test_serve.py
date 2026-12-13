@@ -66,6 +66,17 @@ def test_serve_passes_safe_uvicorn_options(tmp_path: Path) -> None:
         assert client.get("/healthz").json() == {"status": "ready", "ner": False}
 
 
+def test_images_passed_through_unscanned_is_a_startup_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run(_loaded(tmp_path), host="127.0.0.1", port=8787, uvicorn_run=FakeUvicorn())
+    assert not any(line["event"] == "images_unscanned" for line in _lines(capsys.readouterr().err))
+    loaded = _loaded(tmp_path, "detection:\n  ner: disabled\non_image: passthrough\n")
+    run(loaded, host="127.0.0.1", port=8787, uvicorn_run=FakeUvicorn())
+    lines = _lines(capsys.readouterr().err)
+    assert any(line["event"] == "images_unscanned" and line["level"] == "warning" for line in lines)
+
+
 def test_startup_logs(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     run(_loaded(tmp_path), host="127.0.0.1", port=8787, uvicorn_run=FakeUvicorn())
     lines = _lines(capsys.readouterr().err)

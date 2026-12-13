@@ -163,6 +163,9 @@ class NonaConfig(_Strict):
     # profile name → entity type → policy; merged over the defaults (`CARD: redact`, `ORGANIZATION: keep`)
     policies: dict[str, dict[str, PolicyName]] = Field(default_factory=dict[str, dict[str, PolicyName]])
     on_detector_error: str = "reject"
+    on_image: Literal["reject", "passthrough"] = (
+        "reject"  # image parts (02 §1); passthrough sends them unscanned
+    )
     logging: Logging = Logging()
     observability: Observability = Observability()
     sessions: Sessions = Sessions()
@@ -327,5 +330,6 @@ def build(config: NonaConfig, source: Path | None = None) -> Loaded:
         metrics=config.observability.metrics,
         otlp_endpoint=config.observability.otlp_endpoint,
         sample_ratio=config.observability.sample_ratio,
+        on_image=config.on_image,
     )
     return Loaded(config, profiles, ner, settings, source)

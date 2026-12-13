@@ -283,7 +283,17 @@ SPAN_ATTRIBUTES: dict[str, Check] = {
 }
 LOG_FIELDS: dict[str, Check] = {
     "event": _one_of(
-        frozenset({"request", "internal_error", "startup", "ner_disabled", "exposed_host", "warmup"})
+        frozenset(
+            {
+                "request",
+                "internal_error",
+                "startup",
+                "ner_disabled",
+                "images_unscanned",
+                "exposed_host",
+                "warmup",
+            }
+        )
     ),
     "level": _one_of(frozenset({"debug", "info", "warning", "error", "critical"})),
     "timestamp": _matches(_ISO),

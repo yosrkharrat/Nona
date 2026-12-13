@@ -318,6 +318,8 @@ policies:
     LOCATION: pseudonymize
     ORGANIZATION: keep
 on_detector_error: reject                 # fail closed (ADR-0003)
+on_image: reject                          # image parts: reject (422) | passthrough (sent upstream unscanned: text in
+                                          # an image isn't masked; a warning at startup). Audio and files: always 422
 logging:
   level: info
   log_bodies: false                       # cannot be enabled with real upstreams
