@@ -55,13 +55,16 @@ def test_attestations_pin_the_signer_workflow_and_tag() -> None:
         assert "--source-ref refs/tags/v" in command, command
 
 
-VERSIONED = re.compile(r"nona(?:[-_]proxy)?(?:\[\w+\])?(?:==|:|-)(\d+\.\d+\.\d+)|refs/tags/v(\d+\.\d+\.\d+)")
+VERSIONED = re.compile(
+    r"nona(?:[-_]proxy)?(?:\[\w+\])?(?:==|:|-)(\d+\.\d+\.\d+)|refs/tags/v(\d+\.\d+\.\d+)"
+    r"|release download v(\d+\.\d+\.\d+)"
+)
 
 
 def test_versions_in_the_commands_follow_pyproject() -> None:
-    """Every versioned name (image tag, pip pin, wheel file, tag ref) is bumped with the release PR."""
+    """Every versioned name (image tag, pip pin, wheel or provenance file, tag) is bumped with the release PR."""
     for title in ("Try it", "Verify a release"):
-        found = [a or b for a, b in VERSIONED.findall(_section(title))]
+        found = ["".join(groups) for groups in VERSIONED.findall(_section(title))]
         assert found, title
         assert set(found) == {_version()}, (title, found)
 
