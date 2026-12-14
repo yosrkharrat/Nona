@@ -41,9 +41,9 @@ but no value went upstream (#87). The second pass only searches what no first-pa
 takes the resolver's pick away from a value found before.
 
 A placeholder is never followed by a decimal digit, which restore would read as part of its number
-(`IP_ADDRESS_1` + `1` = `IP_ADDRESS_11`, another value): a span is widened over the digits glued to its end
-past marks and invisible characters (`fe80::\u03011`, a match cut inside a character's cluster), up to the
-next span (`_never_before_a_digit`, #150).
+(`IP_ADDRESS_1` + `1` = `IP_ADDRESS_11`, another value): a span is widened over the digits right after it
+(`fe80::\u03011`, a match cut inside a character's cluster), up to the next span that gets a placeholder
+(`_never_before_a_digit`, #150).
 
 Fail closed (ADR-0003): if any recognizer raises, `anonymize` raises `DetectorError` and returns nothing.
 A partly masked text is never produced, so a caller can't forward it by mistake.
@@ -55,7 +55,6 @@ import copy
 import dataclasses
 import os
 import re
-import unicodedata
 from collections.abc import Iterable, Sequence
 from collections.abc import Mapping as AbcMapping
 from typing import TypedDict
@@ -222,31 +221,30 @@ def _as_people(
     return out
 
 
-def _unseen(c: str) -> bool:
-    """A character that can sit between a value and the next one without being seen: a mark, a format
-    character (a zero-width joiner) or what normalization drops."""
-    return c in DROPPED or unicodedata.category(c) in {"Mn", "Mc", "Me", "Cf"}
-
-
-def _never_before_a_digit(text: str, spans: list[Span]) -> dict[Span, Span]:
-    """Each span widened over the decimal digits glued to its end past unseen characters, so its placeholder
-    is never followed by a digit (#150). Restore reads `\\d` after a placeholder as part of its number:
-    `fe80::\\u0301` cut before the `1` of `fe80::\\u03011` gave `IP_ADDRESS_1` + `1`, restored as the 11th
-    address. A value cut at a mark that way is a recognizer's match ending inside a character's cluster.
-    Widening masks a few more characters, never fewer (ADR-0003); it stops at the next span, whose own
-    placeholder or `[TYPE]` then follows. Only spans that change are in the result."""
+def _never_before_a_digit(
+    text: str, spans: list[Span], keep: set[Span]
+) -> tuple[dict[Span, Span], set[Span]]:
+    """Each span widened over the decimal digits right after it, so its placeholder is never followed by one
+    (#150): restore reads `\\d` right after a placeholder as part of its number. `fe80::\\u0301`, a match cut
+    inside the `:` cluster of `fe80::\\u03011`, gave `IP_ADDRESS_1` + `1`, restored as the 11th address. Only
+    a digit right there counts: restore's number ends at anything else, a mark included. Widening masks more,
+    never less (ADR-0003). It stops at the next span, whose placeholder or `[TYPE]` then follows, but not at
+    one written as it is (`keep`, an ORGANIZATION): that one is dropped once the widening reaches it, its
+    digits masked with the value. Returns the spans that change, and those dropped."""
     widened: dict[Span, Span] = {}
+    dropped: set[Span] = set()
     ordered = sorted(spans, key=lambda s: s.start)
     for k, span in enumerate(ordered):
-        limit = ordered[k + 1].start if k + 1 < len(ordered) else len(text)
-        end = i = span.end
-        while i < limit and (text[i].isdecimal() or _unseen(text[i])):
-            i += 1
-            if text[i - 1].isdecimal():
-                end = i
+        if span in dropped:
+            continue
+        limit = next((s.start for s in ordered[k + 1 :] if s not in keep), len(text))
+        end = span.end
+        while end < limit and text[end].isdecimal():
+            end += 1
         if end != span.end:
             widened[span] = dataclasses.replace(span, end=end)
-    return widened
+            dropped.update(s for s in ordered[k + 1 :] if s in keep and s.start < end)
+    return widened, dropped
 
 
 def _behind_clitics(text: str, recognized: Sequence[Span], propagated: Sequence[Span]) -> list[Span]:
@@ -344,12 +342,13 @@ class Nona:
             doc = normalize(text)
         with watch.stage(Stage.DETECT):
             spans, span_seeds = self._detect_in(doc, text, known, seeds)
-            widened = _never_before_a_digit(text, spans)
+            keep = {s for s in spans if self._policies.get(s.type) is Policy.KEEP}
+            widened, dropped = _never_before_a_digit(text, spans, keep)
             if not widened:
                 return spans, span_seeds
             return (
-                [widened.get(s, s) for s in spans],
-                {widened.get(s, s): t for s, t in span_seeds.items()},
+                [widened.get(s, s) for s in spans if s not in dropped],
+                {widened.get(s, s): t for s, t in span_seeds.items() if s not in dropped},
             )
 
     def _detect_in(

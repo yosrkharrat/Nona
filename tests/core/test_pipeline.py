@@ -13,6 +13,7 @@ from nona.core import Anonymized, DetectorError, EntityType, Nona, NormalizedDoc
 from nona.core.normalize import DROPPED, normalize
 from nona.core.pipeline import _blanked
 from nona.core.pseudonymize import DEFAULT_POLICIES
+from nona.core.recognizers.span import to_span
 from nona.core.resolver import REDACTED_BY_DEFAULT
 
 ALL_REVERSIBLE = {t: Policy.PSEUDONYMIZE for t in EntityType}
@@ -632,12 +633,9 @@ def test_a_longer_span_never_cuts_into_a_propagated_value(earlier: str, text: st
 
 
 def _digit_after(text: str, end: int) -> bool:
-    """A decimal digit (what restore's `\\d` reads) follows `end`, past marks and invisible characters."""
-    for c in text[end:]:
-        if c in DROPPED or unicodedata.category(c) in {"Mn", "Mc", "Me", "Cf"}:
-            continue
-        return c.isdecimal()
-    return False
+    """A decimal digit (what restore's `\\d` reads) right after `end`: restore would take it as part of the
+    placeholder's number. Past anything else, even a mark, restore's number has ended."""
+    return text[end : end + 1].isdecimal()
 
 
 @pytest.mark.parametrize(
@@ -655,6 +653,46 @@ def test_no_placeholder_is_followed_by_a_digit(text: str) -> None:
     """#150: a value cut before a mark glued to a digit would leave its placeholder followed by that digit,
     read back as another number (`IP_ADDRESS_1` + `1` = `IP_ADDRESS_11`). The value takes the digits in."""
     nona = Nona()
+    result = nona.anonymize(text)
+    for e in result.entities:
+        for m in re.finditer(re.escape(e.placeholder), result.text):
+            assert not _digit_after(result.text, m.end()), result.text
+    assert nona.restore(result.text, result.mapping) == text
+
+
+@pytest.mark.parametrize(
+    ("messages", "expected"),
+    [
+        (["Sami est là", "Sami\u200f2026"], ["PERSON_1 est là", "PERSON_1\u200f2026"]),
+        (["10.0.0.1 ok", "10.0.0.1\u200d2"], ["IP_ADDRESS_1 ok", "IP_ADDRESS_1\u200d2"]),
+    ],
+)
+def test_digits_past_an_invisible_character_stay_out(messages: list[str], expected: list[str]) -> None:
+    """Restore's number ends at the first character that isn't a digit, so nothing is widened past one: a
+    name keeps its own surface (#150 review)."""
+    nona = Nona()
+    result = nona.anonymize_messages(messages)
+    assert [m.text for m in result.messages] == expected
+    assert [nona.restore(m.text, result.mapping) for m in result.messages] == messages
+
+
+class _ThreeM:
+    name = "test:org"
+    fingerprint = "3m"
+    supported_types = frozenset({EntityType.ORGANIZATION})
+
+    def detect(self, doc: NormalizedDoc) -> list[Span]:
+        found = re.finditer("3m", doc.text, re.IGNORECASE)
+        return [to_span(doc, m.start(), m.end(), EntityType.ORGANIZATION, 0.9, self.name) for m in found]
+
+
+def test_a_value_kept_as_is_doesnt_stop_the_widening() -> None:
+    """#150 review: a span written as it is (an ORGANIZATION) starting with a digit right after a value is
+    taken into that value, not left to follow its placeholder."""
+    from nona.core.recognizers import default_recognizers
+
+    nona = Nona([*default_recognizers(), _ThreeM()])
+    text = "ip fe80::\u03013M ok"
     result = nona.anonymize(text)
     for e in result.entities:
         for m in re.finditer(re.escape(e.placeholder), result.text):
