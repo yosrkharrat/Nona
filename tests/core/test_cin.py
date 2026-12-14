@@ -118,6 +118,8 @@ def test_cin_found(text: str, expected: list[str]) -> None:
         "national id a b c d 08123456",  # a two-word cue must fit in the window whole
         "08123456 a b c d national id",
         "national\n\nid a b c d 08123456",  # the same, with the cue split over lines
+        "Votre NATIONAL_ID_1 est noté. Commande 45678912",  # a typed placeholder is not a cue
+        "national_id_2 45678912",
         "CIN 0812345",  # 7 digits
         "CIN 081234567",  # 9 digits
         "carte 4242 4242 4242 4242",

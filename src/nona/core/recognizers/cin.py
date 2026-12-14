@@ -42,7 +42,7 @@ CONTEXT = re.compile(
     rf"cin|c{_GAP}\.{_GAP}i{_GAP}\.{_GAP}n\.?|carte|identité|identite"
     rf"|national{_JOIN}id|identity{_JOIN}card|id{_JOIN}card"
     rf"|بطاقة|ب{_GAP}\.{_GAP}ت{_GAP}\.{_GAP}و|التعريف"
-    r")(?![^\W_])"
+    r")(?![^\W_])(?!_\d)"  # `national_id_1` is a typed placeholder (NATIONAL_ID_1), not a cue
 )
 # Every cue, overlapping ones included: in `national-id card`, `id card` also counts from `id`, so the longer
 # `national-id` can't push a number 5 tokens after `id` out of the window (#104).
