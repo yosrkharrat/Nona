@@ -36,7 +36,7 @@ def found(text: str) -> list[str]:
         ("national\u2028id 07311842", ["07311842"]),
         ("07311842 is my identity\n\ncard number", ["07311842"]),  # cue after the number
         ("national \n id a b c 07311842", ["07311842"]),  # whitespace isn't a word: still 5 tokens
-        # ... or by what the eye doesn't see, a hyphen or `_`; a dotted cue may have spaces after its dots.
+        # ... or by what the eye doesn't see or a hyphen; a dotted cue may have spaces around its dots.
         ("national\u200bid 07311842", ["07311842"]),  # zero-width space
         ("national \u200bid 07311842", ["07311842"]),
         ("identity\u00adcard 07311842", ["07311842"]),  # soft hyphen
@@ -44,17 +44,11 @@ def found(text: str) -> list[str]:
         ("ID-card 07311842", ["07311842"]),
         ("ID\u2011card 07311842", ["07311842"]),  # non-breaking hyphen
         ("national - id 07311842", ["07311842"]),
-        ("national_id: 07311842", ["07311842"]),
         ("C. I. N. 07311842", ["07311842"]),
         ("c.\ni.\nn 07311842", ["07311842"]),
         ("ب. ت. و 07311842", ["07311842"]),
         ("C .I .N 07311842", ["07311842"]),  # spaces before the dots too
         ("ب .ت .و 07311842", ["07311842"]),
-        # `_` ends a cue, as it ends a number (#93): keys of forms and JSON dumps.
-        ('{"national_id_number": "07311842"}', ["07311842"]),
-        ("id_card_no 07311842", ["07311842"]),
-        ("user_national_id: 07311842", ["07311842"]),
-        ("cin_number 07311842", ["07311842"]),
         # A longer cue doesn't hide a shorter one inside it: `id card` still counts from `id` (#104).
         ("National-ID card number of holder 07311842", ["07311842"]),
         ("National\nID card number of holder 07311842", ["07311842"]),

@@ -27,22 +27,21 @@ _NUMBER = re.compile(r"(?<![\w.,/-])\d{8}(?![^\W_]|[.,/-]\d)")  # `_` after it h
 _WORD = re.compile(r"\w+")
 # Matched on the normalized (lower-case) view. `carte` alone is in the list on purpose (deep dive A): a bank
 # card number is 13-19 digits, so it can't be mistaken for 8. A missed cue leaks the CIN (#104), so the words
-# of a two-word cue may be split by any whitespace (line breaks too), what the eye doesn't see, a hyphen or
-# `_`; a dotted cue may have whitespace around its dots (`C. I. N.`, `ب .ت .و`). `_` also ends a cue, as it
-# ends a number (#93), so form and JSON keys count (`national_id_number`, `cin_number`).
-# Not handled (#208): other punctuation inside a cue (`national.id`, `ID/card`), blank-looking letters
-# (U+3164), an invisible character or an accent inside a cue word, words joined only by what normalization
-# drops (tatweel), and a CIN glued to its cue (`cin_07311842`, `CIN-07311842`). Arabic cues with a clitic
-# (`وبطاقة`, `بطاقتي`): #209. A cue that starts inside a word (`user_national_id`) leaves that word out of
-# the 5-token window, so the window is one token wider there; that only over-masks.
-_JOIN = rf"[\s_\-\u2010-\u2015\u2212{INVISIBLE}]+"
+# of a two-word cue may be split by any whitespace (line breaks too), what the eye doesn't see or a hyphen; a
+# dotted cue may have whitespace around its dots (`C. I. N.`, `ب .ت .و`).
+# Not handled (#208): keys joined by `_` (`national_id`, `cin_number`): `_` stays part of a word, so a typed
+# placeholder (`NATIONAL_ID_1`) can never read as a cue. Nor other punctuation inside a cue (`national.id`,
+# `ID/card`), blank-looking letters (U+3164), an invisible character or an accent inside a cue word, words
+# joined only by what normalization drops (tatweel), or a CIN glued to its cue (`CIN-07311842`,
+# `no.07311842`). Arabic cues with a clitic (`وبطاقة`, `بطاقتي`): #209.
+_JOIN = rf"[\s\-\u2010-\u2015\u2212{INVISIBLE}]+"
 _GAP = rf"[\s{INVISIBLE}]*"
 CONTEXT = re.compile(
-    r"(?<![^\W_])(?:"
+    r"(?<!\w)(?:"
     rf"cin|c{_GAP}\.{_GAP}i{_GAP}\.{_GAP}n\.?|carte|identité|identite"
     rf"|national{_JOIN}id|identity{_JOIN}card|id{_JOIN}card"
     rf"|بطاقة|ب{_GAP}\.{_GAP}ت{_GAP}\.{_GAP}و|التعريف"
-    r")(?![^\W_])(?!_\d)"  # `national_id_1` is a typed placeholder (NATIONAL_ID_1), not a cue
+    r")(?!\w)"
 )
 # Every cue, overlapping ones included: in `national-id card`, `id card` also counts from `id`, so the longer
 # `national-id` can't push a number 5 tokens after `id` out of the window (#104).
