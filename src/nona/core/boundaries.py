@@ -88,7 +88,8 @@ _SCRIPT = [chr(cp) for block in _SCANNED for cp in block]
 _LATIN_OR_DIGIT = _char_class(ord(c) for c in _SCRIPT if _is_latin(c)) + "0-9"
 # What the eye doesn't see between two letters: marks, format characters (soft hyphen, joiners), what
 # normalization drops. Like `_soft`'s characters in `core/pseudonymize.py`.
-_INVISIBLE = _char_class(
+# A character-class body: use it inside `[...]`.
+INVISIBLE = _char_class(
     {ord(c) for c in _SCRIPT if unicodedata.category(c) in {"Mn", "Mc", "Me", "Cf"}}
     | {ord(c) for c in DROPPED}
 )
@@ -97,7 +98,7 @@ INVISIBLE_RUN_CAP = 3
 # Not after a Latin letter or an ASCII digit, also past up to `INVISIBLE_RUN_CAP` invisible characters
 # (`te\u0301le\u0301phone 1`, `télé\u00adphone 1`, #140). Every position `LOOSE_LEFT` refuses, and more.
 PLACEHOLDER_LEFT = rf"(?<![{_LATIN_OR_DIGIT}])" + "".join(
-    rf"(?<![{_LATIN_OR_DIGIT}][{_INVISIBLE}]{{{k}}})" for k in range(1, INVISIBLE_RUN_CAP + 1)
+    rf"(?<![{_LATIN_OR_DIGIT}][{INVISIBLE}]{{{k}}})" for k in range(1, INVISIBLE_RUN_CAP + 1)
 )
 LOOSE_RIGHT = r"(?!\d)"
 

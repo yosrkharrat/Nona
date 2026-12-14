@@ -36,6 +36,18 @@ def found(text: str) -> list[str]:
         ("national\u2028id 07311842", ["07311842"]),
         ("07311842 is my identity\n\ncard number", ["07311842"]),  # cue after the number
         ("national \n id a b c 07311842", ["07311842"]),  # whitespace isn't a word: still 5 tokens
+        # ... or by what the eye doesn't see, a hyphen or `_`; a dotted cue may have spaces after its dots.
+        ("national\u200bid 07311842", ["07311842"]),  # zero-width space
+        ("national \u200bid 07311842", ["07311842"]),
+        ("identity\u00adcard 07311842", ["07311842"]),  # soft hyphen
+        ("id\u2060 card 07311842", ["07311842"]),  # word joiner
+        ("ID-card 07311842", ["07311842"]),
+        ("ID\u2011card 07311842", ["07311842"]),  # non-breaking hyphen
+        ("national - id 07311842", ["07311842"]),
+        ("national_id: 07311842", ["07311842"]),
+        ("C. I. N. 07311842", ["07311842"]),
+        ("c.\ni.\nn 07311842", ["07311842"]),
+        ("ب. ت. و 07311842", ["07311842"]),
         ("cin one two three four 08123456", ["08123456"]),  # context exactly 5 tokens away
         ("CIN 08123456 et 01234567", ["08123456", "01234567"]),
         # A cue then two numbers: the second is left out when its own label sits right before it (#100).

@@ -17,9 +17,10 @@ workflow checks before it builds anything.
   issued ([#205](https://github.com/yosrkharrat/Nona/issues/205)).
   Nothing reached the upstream unmasked; dev counts are unchanged.
 - A Tunisian ID number (CIN) was sent unmasked when the words of its two-word cue were split by more than one
-  space, a tab or a line break (`identity  card 07311842`, `national` / `id` on two lines). The cue's words may
-  now be split by any whitespace ([#104](https://github.com/yosrkharrat/Nona/issues/104)). Dev counts are
-  unchanged.
+  space, a tab or a line break (`identity  card 07311842`, `national` / `id` on two lines), an invisible
+  character (zero-width space, soft hyphen), a hyphen or `_` (`ID-card`, `national_id`), or when a dotted cue
+  had spaces after its dots (`C. I. N.`, `ب. ت. و`). These spellings are cues now
+  ([#104](https://github.com/yosrkharrat/Nona/issues/104)). Dev counts are unchanged.
 
 ## [0.1.2] - 2026-12-14
 

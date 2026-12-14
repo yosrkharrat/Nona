@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 from bisect import bisect_left
 
+from nona.core.boundaries import INVISIBLE
 from nona.core.normalize import NormalizedDoc
 from nona.core.recognizers.span import to_span
 from nona.core.types import EntityType, Span
@@ -25,13 +26,16 @@ WINDOW = 5  # word tokens on each side
 _NUMBER = re.compile(r"(?<![\w.,/-])\d{8}(?![^\W_]|[.,/-]\d)")  # `_` after it hides nothing (#93)
 _WORD = re.compile(r"\w+")
 # Matched on the normalized (lower-case) view. `carte` alone is in the list on purpose (deep dive A): a bank
-# card number is 13-19 digits, so it can't be mistaken for 8. The words of a two-word cue may be split by any
-# whitespace, a line break included: a missed cue leaks the CIN (#104).
-_WS = r"\s+"
+# card number is 13-19 digits, so it can't be mistaken for 8. A missed cue leaks the CIN (#104), so the words
+# of a two-word cue may be split by any whitespace (line breaks too), what the eye doesn't see, a hyphen or
+# `_`; a dotted cue may have whitespace after its dots (`C. I. N.`).
+_JOIN = rf"[\s_\-\u2010-\u2015\u2212{INVISIBLE}]+"
+_AFTER_DOT = rf"[\s{INVISIBLE}]*"
 CONTEXT = re.compile(
     r"(?<!\w)(?:"
-    rf"cin|c\.i\.n\.?|carte|identité|identite|national{_WS}id|identity{_WS}card|id{_WS}card"
-    r"|بطاقة|ب\.ت\.و|التعريف"
+    rf"cin|c\.{_AFTER_DOT}i\.{_AFTER_DOT}n\.?|carte|identité|identite"
+    rf"|national{_JOIN}id|identity{_JOIN}card|id{_JOIN}card"
+    rf"|بطاقة|ب\.{_AFTER_DOT}ت\.{_AFTER_DOT}و|التعريف"
     r")(?!\w)"
 )
 
