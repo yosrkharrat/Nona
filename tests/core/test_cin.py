@@ -28,6 +28,14 @@ def found(text: str) -> list[str]:
         ("بطاقة ١٢٣٤٥٦٧٨", ["١٢٣٤٥٦٧٨"]),  # Eastern Arabic digits, reported as written
         ("ب.ت.و عدد 08123456", ["08123456"]),
         ("national ID 08123456", ["08123456"]),
+        # A two-word cue's words may be split by any whitespace, line breaks too: a missed cue leaks (#104).
+        ("identity  card 07311842", ["07311842"]),
+        ("national\nid 07311842", ["07311842"]),
+        ("id\tcard 07311842", ["07311842"]),
+        ("Identity \r\n Card: 07311842", ["07311842"]),
+        ("national\u2028id 07311842", ["07311842"]),
+        ("07311842 is my identity\n\ncard number", ["07311842"]),  # cue after the number
+        ("national \n id a b c 07311842", ["07311842"]),  # whitespace isn't a word: still 5 tokens
         ("cin one two three four 08123456", ["08123456"]),  # context exactly 5 tokens away
         ("CIN 08123456 et 01234567", ["08123456", "01234567"]),
         # A cue then two numbers: the second is left out when its own label sits right before it (#100).
@@ -85,6 +93,7 @@ def test_cin_found(text: str, expected: list[str]) -> None:
         "cin one two three four five 08123456",  # 6 tokens away
         "national id a b c d 08123456",  # a two-word cue must fit in the window whole
         "08123456 a b c d national id",
+        "national\n\nid a b c d 08123456",  # the same, with the cue split over lines
         "CIN 0812345",  # 7 digits
         "CIN 081234567",  # 9 digits
         "carte 4242 4242 4242 4242",

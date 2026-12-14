@@ -25,10 +25,12 @@ WINDOW = 5  # word tokens on each side
 _NUMBER = re.compile(r"(?<![\w.,/-])\d{8}(?![^\W_]|[.,/-]\d)")  # `_` after it hides nothing (#93)
 _WORD = re.compile(r"\w+")
 # Matched on the normalized (lower-case) view. `carte` alone is in the list on purpose (deep dive A): a bank
-# card number is 13-19 digits, so it can't be mistaken for 8.
+# card number is 13-19 digits, so it can't be mistaken for 8. The words of a two-word cue may be split by any
+# whitespace, a line break included: a missed cue leaks the CIN (#104).
+_WS = r"\s+"
 CONTEXT = re.compile(
     r"(?<!\w)(?:"
-    r"cin|c\.i\.n\.?|carte|identité|identite|national id|identity card|id card"
+    rf"cin|c\.i\.n\.?|carte|identité|identite|national{_WS}id|identity{_WS}card|id{_WS}card"
     r"|بطاقة|ب\.ت\.و|التعريف"
     r")(?!\w)"
 )
