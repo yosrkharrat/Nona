@@ -44,6 +44,9 @@ CONTEXT = re.compile(
     rf"|بطاقة|ب{_GAP}\.{_GAP}ت{_GAP}\.{_GAP}و|التعريف"
     r")(?![^\W_])"
 )
+# Every cue, overlapping ones included: in `national-id card`, `id card` also counts from `id`, so the longer
+# `national-id` can't push a number 5 tokens after `id` out of the window (#104).
+_ANY_CUE = re.compile(rf"(?=({CONTEXT.pattern}))")
 
 # Labels of other 8-digit numbers: order, invoice, parcel, tracking, receipt, reference. Only nouns that
 # can't be read another way, since a label that drops a real CIN leaks it: `de suivi`, not `suivi`;
@@ -98,16 +101,17 @@ class CinRecognizer:
 
         cued: set[int] = set()
         first_after = [n.start() for n in numbers]
-        for cue in CONTEXT.finditer(text):
+        for cue in _ANY_CUE.finditer(text):
             # The whole cue must fit in the 5 tokens next to the number.
-            j = bisect_left(first_after, cue.end())
+            start, end = cue.span(1)
+            j = bisect_left(first_after, end)
             k = j
-            while k < len(numbers) and words(cue.start(), numbers[k].start()) <= WINDOW:
+            while k < len(numbers) and words(start, numbers[k].start()) <= WINDOW:
                 if k == j or not _own_label(text[numbers[k - 1].end() : numbers[k].start()]):
                     cued.add(k)
                 k += 1
             k = j - 1
-            while k >= 0 and words(numbers[k].end(), cue.end()) <= WINDOW:
+            while k >= 0 and words(numbers[k].end(), end) <= WINDOW:
                 cued.add(k)
                 k -= 1
         return [

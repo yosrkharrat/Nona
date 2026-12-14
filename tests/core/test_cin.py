@@ -55,6 +55,11 @@ def found(text: str) -> list[str]:
         ("id_card_no 07311842", ["07311842"]),
         ("user_national_id: 07311842", ["07311842"]),
         ("cin_number 07311842", ["07311842"]),
+        # A longer cue doesn't hide a shorter one inside it: `id card` still counts from `id` (#104).
+        ("National-ID card number of holder 07311842", ["07311842"]),
+        ("National\nID card number of holder 07311842", ["07311842"]),
+        ("national\u2013id card no. of holder: 07311842", ["07311842"]),
+        ("National ID card number of holder 07311842", ["07311842"]),
         ("cin one two three four 08123456", ["08123456"]),  # context exactly 5 tokens away
         ("CIN 08123456 et 01234567", ["08123456", "01234567"]),
         # A cue then two numbers: the second is left out when its own label sits right before it (#100).
