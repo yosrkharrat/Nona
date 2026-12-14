@@ -48,6 +48,13 @@ def found(text: str) -> list[str]:
         ("C. I. N. 07311842", ["07311842"]),
         ("c.\ni.\nn 07311842", ["07311842"]),
         ("ب. ت. و 07311842", ["07311842"]),
+        ("C .I .N 07311842", ["07311842"]),  # spaces before the dots too
+        ("ب .ت .و 07311842", ["07311842"]),
+        # `_` ends a cue, as it ends a number (#93): keys of forms and JSON dumps.
+        ('{"national_id_number": "07311842"}', ["07311842"]),
+        ("id_card_no 07311842", ["07311842"]),
+        ("user_national_id: 07311842", ["07311842"]),
+        ("cin_number 07311842", ["07311842"]),
         ("cin one two three four 08123456", ["08123456"]),  # context exactly 5 tokens away
         ("CIN 08123456 et 01234567", ["08123456", "01234567"]),
         # A cue then two numbers: the second is left out when its own label sits right before it (#100).

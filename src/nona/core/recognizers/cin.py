@@ -28,15 +28,18 @@ _WORD = re.compile(r"\w+")
 # Matched on the normalized (lower-case) view. `carte` alone is in the list on purpose (deep dive A): a bank
 # card number is 13-19 digits, so it can't be mistaken for 8. A missed cue leaks the CIN (#104), so the words
 # of a two-word cue may be split by any whitespace (line breaks too), what the eye doesn't see, a hyphen or
-# `_`; a dotted cue may have whitespace after its dots (`C. I. N.`).
+# `_`; a dotted cue may have whitespace around its dots (`C. I. N.`, `ب .ت .و`). `_` also ends a cue, as it
+# ends a number (#93), so form and JSON keys count (`national_id_number`, `cin_number`).
+# Not handled: other punctuation inside a cue (`national.id`, `ID/card`), blank-looking letters (U+3164) and
+# accents on a cue's own letters.
 _JOIN = rf"[\s_\-\u2010-\u2015\u2212{INVISIBLE}]+"
-_AFTER_DOT = rf"[\s{INVISIBLE}]*"
+_GAP = rf"[\s{INVISIBLE}]*"
 CONTEXT = re.compile(
-    r"(?<!\w)(?:"
-    rf"cin|c\.{_AFTER_DOT}i\.{_AFTER_DOT}n\.?|carte|identité|identite"
+    r"(?<![^\W_])(?:"
+    rf"cin|c{_GAP}\.{_GAP}i{_GAP}\.{_GAP}n\.?|carte|identité|identite"
     rf"|national{_JOIN}id|identity{_JOIN}card|id{_JOIN}card"
-    rf"|بطاقة|ب\.{_AFTER_DOT}ت\.{_AFTER_DOT}و|التعريف"
-    r")(?!\w)"
+    rf"|بطاقة|ب{_GAP}\.{_GAP}ت{_GAP}\.{_GAP}و|التعريف"
+    r")(?![^\W_])"
 )
 
 # Labels of other 8-digit numbers: order, invoice, parcel, tracking, receipt, reference. Only nouns that
