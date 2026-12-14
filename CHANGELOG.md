@@ -6,6 +6,8 @@ workflow checks before it builds anything.
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-14
+
 ### Security
 - The inspection API (`/v1/nona/anonymize`) and the `/demo` page also require the `Host` header to be
   `localhost`, a `127.x.x.x` address or `[::1]` (port 1-65535). A web page whose name was rebound to 127.0.0.1
