@@ -734,6 +734,12 @@ def test_the_form_before_the_widened_digits_still_propagates(messages: list[str]
     assert [nona.restore(m.text, result.mapping) for m in result.messages] == messages
 
 
+def test_a_redacted_value_propagates_as_found_too() -> None:
+    nona = Nona(policies={**DEFAULT_POLICIES, EntityType.NATIONAL_ID: Policy.REDACT})
+    result = nona.anonymize_messages(["CIN 01234567\u03018", "01234567\u0301 merci"])
+    assert result.messages[1].text == "[NATIONAL_ID] merci"
+
+
 def test_names_arent_widened() -> None:
     """#150 is fixed for structured values only: a widened name would become the person's surface (#204).
     This pins main's behaviour for a name ending in a mark glued to digits, a known bug (#205): when #205 is

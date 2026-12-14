@@ -357,7 +357,7 @@ class Nona:
         seeds: AbcMapping[str, frozenset[str]] | None = None,
     ) -> tuple[list[Span], dict[Span, frozenset[str]], dict[Span, Span]]:
         """Resolved spans, the seeds of each PERSON span (see the module docstring), and each widened span's
-        span as the recognizer found it (`_never_before_a_digit`, #150). `seeds` are the earlier messages'
+        span before widening (`_never_before_a_digit`, #150). `seeds` are the earlier messages'
         (`Pseudonymizer.seeds`)."""
         watch = observer()
         with watch.stage(Stage.NORMALIZE):

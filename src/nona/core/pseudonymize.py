@@ -155,8 +155,8 @@ class Pseudonymizer:
     def known_surfaces(self) -> list[tuple[EntityType, str]]:
         """Every surface form of every pseudonymized entity so far, and every redacted value, for forward
         propagation: a redacted card must stay redacted when it comes back. A value widened over the digits
-        after it (`01234567\u03018`, so its placeholder isn't followed by one, #150) also propagates as the
-        recognizer found it: a later bare `01234567\u0301` is masked too."""
+        after it (`01234567\u03018`, so its placeholder isn't followed by one, #150) also propagates as it was
+        before widening: a later bare `01234567\u0301` is masked too."""
         linked = [(e.type, s) for e in self._linker.entities if e.propagates for s in e.surfaces]
         return [*linked, *self._redacted, *self._unwidened]
 
