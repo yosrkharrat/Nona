@@ -717,16 +717,19 @@ def test_restore_never_writes_another_value_in_place() -> None:
     assert nona.restore(result.text, result.mapping) == text
 
 
-@pytest.mark.parametrize(
-    ("messages", "leaked"),
-    [
-        (["Mme Ìfẹ́12 a appelé", "Ìfẹ́ rappelle demain"], "Ìfẹ́"),  # ẹ + U+0301 has no precomposed form
-        (["CIN 01234567́8", "01234567́ merci"], "01234567"),
-    ],
-)
-def test_the_form_before_the_widened_digits_still_propagates(messages: list[str], leaked: str) -> None:
-    """#150 security review: widened, the first mention's surface holds the digits (`Ìfẹ́12`), so a later
-    bare `Ìfẹ́`, found only by propagation, went upstream in clear. The form before the digits propagates
-    too."""
-    result = Nona().anonymize_messages(messages)
-    assert leaked not in result.messages[1].text, result.messages[1].text
+def test_the_form_before_the_widened_digits_still_propagates() -> None:
+    """#150 security review: widened, a CIN's surface holds the digits (`01234567\u03018`), so a later bare
+    `01234567\u0301`, found only by propagation (no cue), went upstream in clear. The form before the digits
+    propagates too, and restore gives both back as written."""
+    nona = Nona()
+    messages = ["CIN 01234567\u03018", "01234567\u0301 merci"]
+    result = nona.anonymize_messages(messages)
+    assert "01234567" not in result.messages[1].text, result.messages[1].text
+    assert [nona.restore(m.text, result.mapping) for m in result.messages] == messages
+
+
+def test_names_arent_widened() -> None:
+    """#150 is fixed for structured values only: a widened name would become the person's surface (#204).
+    A name ending in a mark glued to digits keeps main's behaviour, tracked in #205."""
+    result = Nona().anonymize_messages(["Mme Ìfẹ́12 a appelé", "Ìfẹ́ rappelle demain"])  # ẹ + U+0301
+    assert [m.text for m in result.messages] == ["Mme PERSON_112 a appelé", "PERSON_1 rappelle demain"]

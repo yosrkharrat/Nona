@@ -40,10 +40,10 @@ to letters on its left (`telPHONE_1`): restore doesn't write those back, so the 
 but no value went upstream (#87). The second pass only searches what no first-pass span covers, so it never
 takes the resolver's pick away from a value found before.
 
-A placeholder is never followed by a decimal digit, which restore would read as part of its number
-(`IP_ADDRESS_1` + `1` = `IP_ADDRESS_11`, another value): a span is widened over the digits right after it
-(`fe80::\u03011`, a match cut inside a character's cluster), up to the next span that isn't written as it
-is (`_never_before_a_digit`, #150).
+A structured value's placeholder is never followed by a decimal digit, which restore would read as part of
+its number (`IP_ADDRESS_1` + `1` = `IP_ADDRESS_11`, another value): the span is widened over the digits right
+after it (`fe80::\u03011`, a match cut inside a character's cluster), up to the next span that isn't written
+as it is (`_never_before_a_digit`, #150). Names aren't widened (#205).
 
 Fail closed (ADR-0003): if any recognizer raises, `anonymize` raises `DetectorError` and returns nothing.
 A partly masked text is never produced, so a caller can't forward it by mistake.
@@ -59,7 +59,7 @@ from collections.abc import Iterable, Sequence
 from collections.abc import Mapping as AbcMapping
 from typing import TypedDict
 
-from nona.core.boundaries import BLANK, GLUED_PLACEHOLDER, PROCLITICS
+from nona.core.boundaries import BLANK, GLUED_PLACEHOLDER, NAME_TYPES, PROCLITICS
 from nona.core.cache import DetectionCache, cache_key, fingerprint
 from nona.core.canonical import canonical_tokens, compatible, name_words
 from nona.core.checksums import iban_valid
@@ -224,16 +224,21 @@ def _as_people(
 def _never_before_a_digit(
     text: str, spans: list[Span], keep: set[Span]
 ) -> tuple[dict[Span, Span], set[Span]]:
-    """Each span widened over the decimal digits right after it, so its placeholder is never followed by one
-    (#150): restore reads `\\d` right after a placeholder as part of its number.
-    `fe80::\\u0301`, a match cut inside the `:` cluster of `fe80::\\u03011`, gave `IP_ADDRESS_1` + `1`,
-    restored as the 11th address. Only a digit right there counts: restore's number ends at anything else, a
-    mark included, so digits past another mark (`fe80::\\u03011\\u03012`) stay as the recognizer left them.
-    Widening masks more, never less (ADR-0003); a redacted span (`[CARD]`) is widened too, so the digits glued
-    to it are gone with it. It stops at the next span that gets a placeholder or a `[TYPE]`, which then
-    follows; a span written as it is (`keep`, an ORGANIZATION) isn't widened and doesn't stop it: one the
-    widening reaches is dropped, its digits masked with the value. Returns the spans that change, and those
-    dropped."""
+    """Each structured value (an IP, an IBAN, a CIN…: not a name) widened over the decimal digits right after
+    it, so its placeholder is never followed by one (#150): restore reads `\\d` right after a placeholder as
+    part of its number. `fe80::\\u0301`, a match cut inside the `:` cluster of `fe80::\\u03011`, gave
+    `IP_ADDRESS_1` + `1`, restored as the 11th address. Only a digit right there counts: restore's number ends
+    at anything else, a mark included, so digits past another mark (`fe80::\\u03011\\u03012`) stay as the
+    recognizer left them. Widening masks more, never less (ADR-0003); a redacted span (`[CARD]`) is widened
+    too, so the digits glued to it are gone with it.
+
+    Names (`NAME_TYPES`) aren't widened: a widened name becomes the person's surface, which linking,
+    propagation and restore all read (#204). A name ending in a mark glued to digits (`Ìfẹ́12`) can still read
+    as another number, but only once that many people are issued (`PERSON_1` + `12` = `PERSON_112`, #205).
+
+    The widening stops at the next span that gets a placeholder or a `[TYPE]`, which then follows; a span
+    written as it is (`keep`, an ORGANIZATION) doesn't stop it: one the widening reaches is dropped, its
+    digits masked with the value. Returns the spans that change, and those dropped."""
     ordered = sorted(spans, key=lambda s: s.start)
     limits: list[int] = []
     limit = len(text)
@@ -245,7 +250,7 @@ def _never_before_a_digit(
     widened: dict[Span, Span] = {}
     dropped: set[Span] = set()
     for k, span in enumerate(ordered):
-        if span in keep:
+        if span in keep or span.type in NAME_TYPES:
             continue
         end = span.end
         while end < limits[k] and text[end].isdecimal():
