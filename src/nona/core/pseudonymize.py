@@ -118,6 +118,15 @@ class AnonymizedConversation:
         return StreamRestorer(self.mapping)
 
 
+def _before_glued_digits(surface: str) -> str | None:
+    """`surface` without the decimal digits at its end, when a mark comes right before them (#150), else
+    `None`."""
+    bare = "".join(reversed("".join(itertools.dropwhile(str.isdecimal, reversed(surface)))))
+    if bare == surface or not bare or not unicodedata.category(bare[-1]).startswith("M"):
+        return None
+    return bare
+
+
 def fold_surface(surface: str) -> str:
     """How `Pseudonymizer.seeds` keys a surface form: normalized, spacing collapsed."""
     return " ".join(normalize(surface).text.split())
@@ -153,9 +162,12 @@ class Pseudonymizer:
 
     def known_surfaces(self) -> list[tuple[EntityType, str]]:
         """Every surface form of every pseudonymized entity so far, and every redacted value, for forward
-        propagation: a redacted card must stay redacted when it comes back."""
+        propagation: a redacted card must stay redacted when it comes back. A form that ends in a mark
+        followed by digits (`Ìfẹ́12`, the digits a span took in so its placeholder isn't followed by one, #150)
+        also propagates without the digits, as the recognizer found it: a later bare `Ìfẹ́` is masked too."""
         linked = [(e.type, s) for e in self._linker.entities if e.propagates for s in e.surfaces]
-        return [*linked, *self._redacted]
+        known = [*linked, *self._redacted]
+        return known + [(t, bare) for t, s in known if (bare := _before_glued_digits(s)) is not None]
 
     def seeds(self) -> dict[str, frozenset[str]]:
         """Folded surface form → the tokens look-ahead may spread when that form is propagated (the seeds of

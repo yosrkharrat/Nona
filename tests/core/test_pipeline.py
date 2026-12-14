@@ -715,3 +715,18 @@ def test_restore_never_writes_another_value_in_place() -> None:
     nona = Nona()
     result = nona.anonymize(text)
     assert nona.restore(result.text, result.mapping) == text
+
+
+@pytest.mark.parametrize(
+    ("messages", "leaked"),
+    [
+        (["Mme Ìfẹ́12 a appelé", "Ìfẹ́ rappelle demain"], "Ìfẹ́"),  # ẹ + U+0301 has no precomposed form
+        (["CIN 01234567́8", "01234567́ merci"], "01234567"),
+    ],
+)
+def test_the_form_before_the_widened_digits_still_propagates(messages: list[str], leaked: str) -> None:
+    """#150 security review: widened, the first mention's surface holds the digits (`Ìfẹ́12`), so a later
+    bare `Ìfẹ́`, found only by propagation, went upstream in clear. The form before the digits propagates
+    too."""
+    result = Nona().anonymize_messages(messages)
+    assert leaked not in result.messages[1].text, result.messages[1].text
