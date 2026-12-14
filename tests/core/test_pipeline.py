@@ -700,6 +700,15 @@ def test_a_value_kept_as_is_doesnt_stop_the_widening() -> None:
     assert nona.restore(result.text, result.mapping) == text
 
 
+def test_a_span_kept_as_is_isnt_widened() -> None:
+    """It gets no placeholder, so no digit can be read as part of one."""
+    from nona.core.recognizers import default_recognizers
+
+    nona = Nona([*default_recognizers(), _ThreeM()])
+    found = [(s.type, "ip 3M2026 ok"[s.start : s.end]) for s in nona.detect("ip 3M2026 ok")]
+    assert (EntityType.ORGANIZATION, "3M") in found
+
+
 def test_restore_never_writes_another_value_in_place() -> None:
     """#150's worst case: with 11 addresses issued, `IP_ADDRESS_1` glued to `1` restored the 11th one."""
     text = "fe80::\u03011 " + " ".join(f"10.0.0.{i}" for i in range(1, 12))
