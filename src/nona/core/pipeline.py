@@ -224,26 +224,38 @@ def _as_people(
 def _never_before_a_digit(
     text: str, spans: list[Span], keep: set[Span]
 ) -> tuple[dict[Span, Span], set[Span]]:
-    """Each span widened over the decimal digits right after it, so its placeholder is never followed by one
-    (#150): restore reads `\\d` right after a placeholder as part of its number. `fe80::\\u0301`, a match cut
-    inside the `:` cluster of `fe80::\\u03011`, gave `IP_ADDRESS_1` + `1`, restored as the 11th address. Only
-    a digit right there counts: restore's number ends at anything else, a mark included. Widening masks more,
-    never less (ADR-0003). It stops at the next span, whose placeholder or `[TYPE]` then follows, but not at
-    one written as it is (`keep`, an ORGANIZATION): that one is dropped once the widening reaches it, its
-    digits masked with the value. Returns the spans that change, and those dropped."""
+    """Each span that gets a placeholder widened over the decimal digits right after it, so its placeholder
+    is never followed by one (#150): restore reads `\\d` right after a placeholder as part of its number.
+    `fe80::\\u0301`, a match cut inside the `:` cluster of `fe80::\\u03011`, gave `IP_ADDRESS_1` + `1`,
+    restored as the 11th address. Only a digit right there counts: restore's number ends at anything else, a
+    mark included, so digits past another mark (`fe80::\\u03011\\u03012`) stay as the recognizer left them.
+    Widening masks more, never less (ADR-0003). It stops at the next span that gets a placeholder, which then
+    follows; a span written as it is (`keep`, an ORGANIZATION) isn't widened and doesn't stop it: one the
+    widening reaches is dropped, its digits masked with the value. Returns the spans that change, and those
+    dropped."""
+    ordered = sorted(spans, key=lambda s: s.start)
+    limits: list[int] = []
+    limit = len(text)
+    for span in reversed(ordered):  # each span's limit: the start of the next one that isn't kept
+        limits.append(limit)
+        if span not in keep:
+            limit = span.start
+    limits.reverse()
     widened: dict[Span, Span] = {}
     dropped: set[Span] = set()
-    ordered = sorted(spans, key=lambda s: s.start)
     for k, span in enumerate(ordered):
-        if span in dropped:
+        if span in keep:
             continue
-        limit = next((s.start for s in ordered[k + 1 :] if s not in keep), len(text))
         end = span.end
-        while end < limit and text[end].isdecimal():
+        while end < limits[k] and text[end].isdecimal():
             end += 1
-        if end != span.end:
-            widened[span] = dataclasses.replace(span, end=end)
-            dropped.update(s for s in ordered[k + 1 :] if s in keep and s.start < end)
+        if end == span.end:
+            continue
+        widened[span] = dataclasses.replace(span, end=end)
+        j = k + 1
+        while j < len(ordered) and ordered[j].start < end:  # only kept spans lie before the limit
+            dropped.add(ordered[j])
+            j += 1
     return widened, dropped
 
 
