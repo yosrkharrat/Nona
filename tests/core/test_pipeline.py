@@ -89,8 +89,8 @@ PIECES = [
     "ـ",
     "é",
     "ﬁ",
-    # No combining mark or zero-width joiner yet: an IPv6 address cut at a mark is #150. Until it is fixed,
-    # test_a_value_glued_to_a_latin_letter_or_digit_stays_masked covers restore past marks (#148).
+    "\u0301",  # a combining mark: a value cut before one is widened over the digits past it (#150)
+    "\u200d",  # a zero-width joiner
     "22 123 456",
     "22.123.456",
     "@example.com",
@@ -626,3 +626,45 @@ def test_a_longer_span_never_cuts_into_a_propagated_value(earlier: str, text: st
     up = Nona().anonymize_messages([earlier, text]).messages[1].text
     assert not any(c.isdigit() for c in up.replace("_1", "").replace("_2", "")), up
     assert "@" not in up, up
+
+
+# --------------------------------------------------------------------------- #150
+
+
+def _digit_after(text: str, end: int) -> bool:
+    """A decimal digit (what restore's `\\d` reads) follows `end`, past marks and invisible characters."""
+    for c in text[end:]:
+        if c in DROPPED or unicodedata.category(c) in {"Mn", "Mc", "Me", "Cf"}:
+            continue
+        return c.isdecimal()
+    return False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "fe80::\u03011 10.0.0.1 et 10.0.0.11",
+        "a::\u03010",
+        "ip 10.0.0.1\u03012 ok",
+        "ip 10.0.0.1\u0301\u200d2\u0301 ok",
+        "IBAN TN59 1000 6035 1835 9847 8831\u03012",
+        "ip fe80::\u0301\u0663 ok",  # an Arabic-Indic digit: restore's `\\d` reads it too
+    ],
+)
+def test_no_placeholder_is_followed_by_a_digit(text: str) -> None:
+    """#150: a value cut before a mark glued to a digit would leave its placeholder followed by that digit,
+    read back as another number (`IP_ADDRESS_1` + `1` = `IP_ADDRESS_11`). The value takes the digits in."""
+    nona = Nona()
+    result = nona.anonymize(text)
+    for e in result.entities:
+        for m in re.finditer(re.escape(e.placeholder), result.text):
+            assert not _digit_after(result.text, m.end()), result.text
+    assert nona.restore(result.text, result.mapping) == text
+
+
+def test_restore_never_writes_another_value_in_place() -> None:
+    """#150's worst case: with 11 addresses issued, `IP_ADDRESS_1` glued to `1` restored the 11th one."""
+    text = "fe80::\u03011 " + " ".join(f"10.0.0.{i}" for i in range(1, 12))
+    nona = Nona()
+    result = nona.anonymize(text)
+    assert nona.restore(result.text, result.mapping) == text

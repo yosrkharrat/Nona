@@ -6,6 +6,14 @@ workflow checks before it builds anything.
 
 ## [Unreleased]
 
+### Fixed
+- A value followed by a combining mark and a digit (`fe80::\u03011`, `10.0.0.1\u03012`, an IBAN) was masked
+  without that digit, so its placeholder was followed by it and read back as another number:
+  `IP_ADDRESS_1` + `1` = `IP_ADDRESS_11`. With 11 addresses issued, restore wrote the 11th one in place of the
+  user's. A placeholder is now never followed by a digit: the value takes in the digits glued to it past marks
+  and invisible characters ([#150](https://github.com/yosrkharrat/Nona/issues/150)). Nothing reached the
+  upstream unmasked; dev counts are unchanged.
+
 ## [0.1.2] - 2026-12-14
 
 ### Security
