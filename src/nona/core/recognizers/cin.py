@@ -30,8 +30,11 @@ _WORD = re.compile(r"\w+")
 # of a two-word cue may be split by any whitespace (line breaks too), what the eye doesn't see, a hyphen or
 # `_`; a dotted cue may have whitespace around its dots (`C. I. N.`, `ب .ت .و`). `_` also ends a cue, as it
 # ends a number (#93), so form and JSON keys count (`national_id_number`, `cin_number`).
-# Not handled: other punctuation inside a cue (`national.id`, `ID/card`), blank-looking letters (U+3164) and
-# accents on a cue's own letters.
+# Not handled (#208): other punctuation inside a cue (`national.id`, `ID/card`), blank-looking letters
+# (U+3164), an invisible character or an accent inside a cue word, words joined only by what normalization
+# drops (tatweel), and a CIN glued to its cue (`cin_07311842`, `CIN-07311842`). Arabic cues with a clitic
+# (`وبطاقة`, `بطاقتي`): #209. A cue that starts inside a word (`user_national_id`) leaves that word out of
+# the 5-token window, so the window is one token wider there; that only over-masks.
 _JOIN = rf"[\s_\-\u2010-\u2015\u2212{INVISIBLE}]+"
 _GAP = rf"[\s{INVISIBLE}]*"
 CONTEXT = re.compile(
