@@ -118,15 +118,6 @@ class AnonymizedConversation:
         return StreamRestorer(self.mapping)
 
 
-def _before_glued_digits(surface: str) -> str | None:
-    """`surface` without the decimal digits at its end, when a mark comes right before them (#150), else
-    `None`."""
-    bare = "".join(reversed("".join(itertools.dropwhile(str.isdecimal, reversed(surface)))))
-    if bare == surface or not bare or not unicodedata.category(bare[-1]).startswith("M"):
-        return None
-    return bare
-
-
 def fold_surface(surface: str) -> str:
     """How `Pseudonymizer.seeds` keys a surface form: normalized, spacing collapsed."""
     return " ".join(normalize(surface).text.split())
@@ -156,22 +147,18 @@ class Pseudonymizer:
         self._linker = Linker()
         self._messages: list[_Message] = []
         self._redacted: dict[tuple[EntityType, str], None] = {}  # redacted surfaces, for propagation
+        self._unwidened: dict[tuple[EntityType, str], None] = {}  # widened values as found, for propagation
 
     def policy(self, etype: EntityType) -> Policy:
         return self._policies.get(etype, Policy.PSEUDONYMIZE)
 
     def known_surfaces(self) -> list[tuple[EntityType, str]]:
         """Every surface form of every pseudonymized entity so far, and every redacted value, for forward
-        propagation: a redacted card must stay redacted when it comes back. A structured value whose form
-        ends in a mark followed by digits (`01234567\u03018`, digits a span took in so its placeholder isn't
-        followed by one, #150) also propagates without them, as the recognizer found it: a later bare
-        `01234567\u0301` is masked too. Names aren't widened, so they don't get this."""
+        propagation: a redacted card must stay redacted when it comes back. A value widened over the digits
+        after it (`01234567\u03018`, so its placeholder isn't followed by one, #150) also propagates as the
+        recognizer found it: a later bare `01234567\u0301` is masked too."""
         linked = [(e.type, s) for e in self._linker.entities if e.propagates for s in e.surfaces]
-        known = [*linked, *self._redacted]
-        bare = [
-            (t, b) for t, s in known if t not in NAME_TYPES and (b := _before_glued_digits(s)) is not None
-        ]
-        return known + bare
+        return [*linked, *self._redacted, *self._unwidened]
 
     def seeds(self) -> dict[str, frozenset[str]]:
         """Folded surface form → the tokens look-ahead may spread when that form is propagated (the seeds of
@@ -185,11 +172,17 @@ class Pseudonymizer:
         return out
 
     def add(
-        self, original: str, spans: Iterable[Span], seeds: AbcMapping[Span, frozenset[str]] | None = None
+        self,
+        original: str,
+        spans: Iterable[Span],
+        seeds: AbcMapping[Span, frozenset[str]] | None = None,
+        unwidened: AbcMapping[Span, Span] | None = None,
     ) -> str:
         """Pseudonymize the next message from its resolved (non-overlapping) spans; return its text.
 
         `seeds` gives, for PERSON spans, the tokens look-ahead may spread for their entity (`seeds()`).
+        `unwidened` gives, for a span widened over the digits after it, the span as found (#150): that form
+        propagates too (`known_surfaces`).
         """
         ordered = sorted(spans, key=Span.sort_key)
         for a, b in itertools.pairwise(ordered):
@@ -198,6 +191,9 @@ class Pseudonymizer:
         watch = observer()
         with watch.stage(Stage.LINK):
             kept = [s for s in ordered if self.policy(s.type) is not Policy.KEEP]
+            for span in kept:
+                if unwidened and span in unwidened:
+                    self._unwidened[(span.type, unwidened[span].text_in(original))] = None
             kept = sorted([*kept, *self._colliding_literals(original, kept)], key=Span.sort_key)
             reversible = [s for s in kept if self.policy(s.type) is Policy.PSEUDONYMIZE]
             seeds = seeds or {}

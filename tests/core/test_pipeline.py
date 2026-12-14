@@ -717,14 +717,20 @@ def test_restore_never_writes_another_value_in_place() -> None:
     assert nona.restore(result.text, result.mapping) == text
 
 
-def test_the_form_before_the_widened_digits_still_propagates() -> None:
-    """#150 security review: widened, a CIN's surface holds the digits (`01234567\u03018`), so a later bare
-    `01234567\u0301`, found only by propagation (no cue), went upstream in clear. The form before the digits
-    propagates too, and restore gives both back as written."""
+@pytest.mark.parametrize(
+    "messages",
+    [
+        ["CIN 01234567\u03018", "01234567\u0301 merci"],  # cut before a mark's digit
+        ["CIN 1234567½9 merci", "mon numero 1234567½ ok"],  # `½` normalizes to 3 characters
+    ],
+)
+def test_the_form_before_the_widened_digits_still_propagates(messages: list[str]) -> None:
+    """#150 security reviews: widened, a CIN's surface holds the digits, so a later bare form, found only by
+    propagation (no cue), went upstream in clear. The form the recognizer found propagates too, whatever ends
+    it, and restore gives both back as written."""
     nona = Nona()
-    messages = ["CIN 01234567\u03018", "01234567\u0301 merci"]
     result = nona.anonymize_messages(messages)
-    assert "01234567" not in result.messages[1].text, result.messages[1].text
+    assert "1234567" not in result.messages[1].text, result.messages[1].text
     assert [nona.restore(m.text, result.mapping) for m in result.messages] == messages
 
 

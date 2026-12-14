@@ -355,9 +355,10 @@ class Nona:
         text: str,
         known: Iterable[tuple[EntityType, str]],
         seeds: AbcMapping[str, frozenset[str]] | None = None,
-    ) -> tuple[list[Span], dict[Span, frozenset[str]]]:
-        """Resolved spans, and the seeds of each PERSON span (see the module docstring). `seeds` are the
-        earlier messages' (`Pseudonymizer.seeds`)."""
+    ) -> tuple[list[Span], dict[Span, frozenset[str]], dict[Span, Span]]:
+        """Resolved spans, the seeds of each PERSON span (see the module docstring), and each widened span's
+        span as the recognizer found it (`_never_before_a_digit`, #150). `seeds` are the earlier messages'
+        (`Pseudonymizer.seeds`)."""
         watch = observer()
         with watch.stage(Stage.NORMALIZE):
             doc = normalize(text)
@@ -366,10 +367,11 @@ class Nona:
             keep = {s for s in spans if self._policies.get(s.type) is Policy.KEEP}
             widened, dropped = _never_before_a_digit(text, spans, keep)
             if not widened:
-                return spans, span_seeds
+                return spans, span_seeds, {}
             return (
                 [widened.get(s, s) for s in spans if s not in dropped],
                 {widened.get(s, s): t for s, t in span_seeds.items() if s not in dropped},
+                {w: s for s, w in widened.items()},
             )
 
     def _detect_in(
@@ -552,8 +554,10 @@ class Nona:
         """Anonymize a conversation with one shared mapping. Causal: message `i` depends only on `0..i`."""
         pseudonymizer = Pseudonymizer(self._policies)
         for text in messages:
-            spans, seeds = self._detect(text, pseudonymizer.known_surfaces(), pseudonymizer.seeds())
-            pseudonymizer.add(text, spans, seeds)
+            spans, seeds, unwidened = self._detect(
+                text, pseudonymizer.known_surfaces(), pseudonymizer.seeds()
+            )
+            pseudonymizer.add(text, spans, seeds, unwidened)
         with observer().stage(Stage.REWRITE):
             return pseudonymizer.result()
 
