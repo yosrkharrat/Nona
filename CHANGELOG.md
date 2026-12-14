@@ -13,7 +13,8 @@ workflow checks before it builds anything.
   user's. A structured value's placeholder (IP, IBAN, CIN, phone, card, e-mail, RIB) is now never followed by a
   digit: the value takes in the digits right after it, and its form without them still propagates
   ([#150](https://github.com/yosrkharrat/Nona/issues/150)). Names aren't widened: one ending in an uncomposable
-  mark glued to digits keeps the old behaviour ([#205](https://github.com/yosrkharrat/Nona/issues/205)).
+  mark glued to digits keeps the old behaviour, not restored, or restored as another person once that many are
+  issued ([#205](https://github.com/yosrkharrat/Nona/issues/205)).
   Nothing reached the upstream unmasked; dev counts are unchanged.
 
 ## [0.1.2] - 2026-12-14

@@ -43,7 +43,8 @@ takes the resolver's pick away from a value found before.
 A structured value's placeholder is never followed by a decimal digit, which restore would read as part of
 its number (`IP_ADDRESS_1` + `1` = `IP_ADDRESS_11`, another value): the span is widened over the digits right
 after it (`fe80::\u03011`, a match cut inside a character's cluster), up to the next span that isn't written
-as it is (`_never_before_a_digit`, #150). Names aren't widened (#205).
+as it is (`_never_before_a_digit`, #150). Names aren't widened: their surface is what linking reads (#204);
+the case left is #205.
 
 Fail closed (ADR-0003): if any recognizer raises, `anonymize` raises `DetectorError` and returns nothing.
 A partly masked text is never produced, so a caller can't forward it by mistake.
@@ -233,8 +234,9 @@ def _never_before_a_digit(
     too, so the digits glued to it are gone with it.
 
     Names (`NAME_TYPES`) aren't widened: a widened name becomes the person's surface, which linking,
-    propagation and restore all read (#204). A name ending in a mark glued to digits (`Ìfẹ́12`) can still read
-    as another number, but only once that many people are issued (`PERSON_1` + `12` = `PERSON_112`, #205).
+    propagation and restore all read (#204). So a name ending in a mark glued to digits (`Ìfẹ́12`) still gives
+    `PERSON_1` + `12` = `PERSON_112`: restore leaves it as written while that number isn't issued (the name
+    doesn't come back), and writes the 112th person once it is (#205).
 
     The widening stops at the next span that gets a placeholder or a `[TYPE]`, which then follows; a span
     written as it is (`keep`, an ORGANIZATION) doesn't stop it: one the widening reaches is dropped, its

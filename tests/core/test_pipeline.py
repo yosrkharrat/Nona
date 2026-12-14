@@ -730,6 +730,15 @@ def test_the_form_before_the_widened_digits_still_propagates() -> None:
 
 def test_names_arent_widened() -> None:
     """#150 is fixed for structured values only: a widened name would become the person's surface (#204).
-    A name ending in a mark glued to digits keeps main's behaviour, tracked in #205."""
+    This pins main's behaviour for a name ending in a mark glued to digits, a known bug (#205): when #205 is
+    fixed, this test changes with it."""
     result = Nona().anonymize_messages(["Mme Ìfẹ́12 a appelé", "Ìfẹ́ rappelle demain"])  # ẹ + U+0301
     assert [m.text for m in result.messages] == ["Mme PERSON_112 a appelé", "PERSON_1 rappelle demain"]
+
+
+@pytest.mark.xfail(strict=True, reason="#205: a name's placeholder followed by digits isn't restored")
+def test_a_name_glued_to_digits_round_trips() -> None:
+    nona = Nona()
+    text = "Mme Ìfẹ́12 a appelé"
+    result = nona.anonymize(text)
+    assert nona.restore(result.text, result.mapping) == text
