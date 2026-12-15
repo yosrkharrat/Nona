@@ -98,12 +98,6 @@ def _iban(candidate: str) -> bool:
     return re.match(r"[a-z]{2}\d{2}", candidate) is not None and iban_valid(candidate)
 
 
-def iban_starts(text: str, start: int) -> bool:
-    """Whether an IBAN starts at `start` of a normalized text. By the checksum alone, as the second pass reads
-    it (`core/pipeline.py`): it keeps those two letters, so nothing else may take them."""
-    return any(_iban(text[start:end]) for end in _run_ends(text, start, _ALNUM))
-
-
 def card_number(candidate: str) -> bool:
     """13 to 19 digits, maybe grouped, from a card network, Luhn-valid."""
     return _card(candidate)
