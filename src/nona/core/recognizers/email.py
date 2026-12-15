@@ -14,7 +14,8 @@ from nona.core.types import EntityType, Span
 # A `.` before it doesn't hide it (`.a@x.com`): the address is matched from its leftmost start, so a dot
 # inside a local part (`x.y@`) is never a start. The address ends before anything but a letter or a digit:
 # a `-` or `_` can't end a domain, so in `a@x.com- merci` and `a@x.com_x` it was glued to the address, not
-# part of it (#93).
+# part of it (#93). Nor can a digit be in a TLD: `a@x.com2` is the address and a digit glued to it (#107),
+# which `core/pipeline.py` masks with it (#150), unless another `@` follows (`a@x.com50b@y.tn`).
 _EMAIL = re.compile(
     r"""
     (?<![\w%+-])
@@ -22,7 +23,7 @@ _EMAIL = re.compile(
     @
     (?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+
     [a-z]{2,63}
-    (?![^\W_])
+    (?: (?![^\W_]) | (?=\d)(?![\w.%+-]{1,64}@) )
     """,
     re.VERBOSE,
 )

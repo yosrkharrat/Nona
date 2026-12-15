@@ -37,6 +37,12 @@ def found(recognizer: Recognizer, text: str) -> list[str]:
         ("سامي@example.com", ["سامي@example.com"]),
         ("ena 3andi mail: med92@example.com", ["med92@example.com"]),
         ("user-name@example-mail.com", ["user-name@example-mail.com"]),
+        # A digit glued after the TLD isn't part of it (#107).
+        ("sami@example.com2 vite", ["sami@example.com"]),
+        ("sami@example.com\u0662 vite", ["sami@example.com"]),
+        ("sami@example.com2024.", ["sami@example.com"]),
+        ("sami@ex2ample.co2m.tn", ["sami@ex2ample.co2m.tn"]),  # in the domain, it is
+        ("a@x.com50b@y.tn", ["x.com50b@y.tn"]),  # ... or in the next address: as before
         ("ＡＨＭＥＤ@example.com", ["ＡＨＭＥＤ@example.com"]),  # noqa: RUF001 - full-width on purpose
     ],
 )

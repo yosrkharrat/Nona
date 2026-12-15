@@ -31,8 +31,8 @@ _MAX_RUN = 42  # longest IBAN (34) with a separator every 4 characters
 
 def _token_starts(text: str, token: re.Pattern[str]) -> Iterator[int]:
     """Start of every token that isn't glued to a preceding letter or digit. `_` separates words, as in
-    `core/boundaries.py`: `card_4242…` and `4242…_` are numbers (#93), though after `x_` a short token
-    stands alone (`_scan`)."""
+    `core/boundaries.py`: `card_4242…` and `4242…_` are numbers (#93), though a card's short
+    first token stands alone after `x_` (`_scan`)."""
     for m in token.finditer(text):
         if m.start() == 0 or not text[m.start() - 1].isalnum():
             yield m.start()
@@ -61,8 +61,11 @@ def _scan(
     etype: EntityType,
     detector: str,
     starts: Iterable[int] | None = None,
+    *,
+    short_alone: bool = False,
 ) -> list[Span]:
-    """The longest accepted run from each of `starts`, by default every token's."""
+    """The longest accepted run from each of `starts`, by default every token's. With `short_alone`, a short
+    first token after `x_` is never joined to the next one."""
     spans: list[Span] = []
     covered = 0
     text = doc.text
@@ -71,14 +74,16 @@ def _scan(
             continue
         ends = _run_ends(text, start, token)
         if (
-            start >= 2
+            short_alone
+            and start >= 2
             and text[start - 1] == "_"
             and text[start - 2].isalnum()
             and ends
             and ends[0] - start < 4
         ):
             # A short first token after `x_` stands alone: in `PERSON_2 4139 4411 7715 1620` the `2` is the
-            # placeholder's. A full group starts a run (`card_4242 4242 4242 4242`).
+            # placeholder's. A full group starts a run (`card_4242 4242 4242 4242`). For cards only, as Luhn
+            # passes 1 run in 10: a RIB starts with a short group (`rib_08 006 …`, #107).
             ends = ends[:1]
         for end in reversed(ends):
             if accept(text[start:end]):
@@ -160,4 +165,4 @@ class CardRecognizer:
         return frozenset({EntityType.CARD})
 
     def detect(self, doc: NormalizedDoc) -> list[Span]:
-        return _scan(doc, _DIGITS, _card, EntityType.CARD, self.name)
+        return _scan(doc, _DIGITS, _card, EntityType.CARD, self.name, short_alone=True)
