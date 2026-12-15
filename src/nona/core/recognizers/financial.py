@@ -99,8 +99,9 @@ def _iban(candidate: str) -> bool:
 
 
 def iban_starts(text: str, start: int) -> bool:
-    """Whether an IBAN of a known country starts at `start` of a normalized text."""
-    return any(iban_of_country(text[start:end]) for end in _run_ends(text, start, _ALNUM))
+    """Whether an IBAN starts at `start` of a normalized text. By the checksum alone, as the second pass reads
+    it (`core/pipeline.py`): it keeps those two letters, so nothing else may take them."""
+    return any(_iban(text[start:end]) for end in _run_ends(text, start, _ALNUM))
 
 
 def card_number(candidate: str) -> bool:

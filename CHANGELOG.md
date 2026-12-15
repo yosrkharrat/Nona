@@ -30,7 +30,7 @@ workflow checks before it builds anything.
   unchanged.
 - An e-mail followed by a digit (`sami.trabelsi@gmail.com2`) was sent with only its first name masked, and a
   Tunisian RIB starting with a short group after `_` (`rib_08 006 …`) was sent in clear. Both are masked now,
-  the digit with the e-mail ([#107](https://github.com/yosrkharrat/Nona/issues/107), second part). Dev counts
+  the digit with the e-mail; after a longer domain (`x@yahoo.co.uk2`), its end is still sent ([#107](https://github.com/yosrkharrat/Nona/issues/107), second part). Dev counts
   are unchanged.
 
 ## [0.1.2] - 2026-12-14
