@@ -601,9 +601,13 @@ class Nona:
                 )
         numbers = doc if blanked is None else blanked[0]
         if held := set(_holding_a_cin(found)):
-            # One gives way only to a phone that starts inside it and ends after it: what it cut in two.
+            # One gives way only to a phone that starts inside it and ends after it: what it cut in two. The
+            # phones found in its place are kept: blanked in the search below, they can't hide another one.
             others = self._phones_beside(numbers, [s for s in found if s not in held])
-            found = [s for s in found if s not in held or not _cut_in_two(s, others)]
+            kept = [s for s in found if s not in held or not _cut_in_two(s, others)]
+            if len(kept) < len(found):
+                covered = {i for s in kept for i in range(s.start, s.end)}
+                found = kept + [o for o in others if covered.isdisjoint(range(o.start, o.end))]
         found.extend(self._phones_beside(numbers, found))
         self._cache.put(key, found)
         return tuple(found)

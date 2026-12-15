@@ -559,6 +559,9 @@ def test_arabic_look_ahead_spreads_listed_names_only() -> None:
         ("carte perdue, tel 06123456-78.98.100.004", "carte perdue, tel PHONE_1.PHONE_2"),
         ("CIN 07311842-22 22123456", "CIN PHONE_1 NATIONAL_ID_1"),
         ("CIN 06359357-24 24112003", "CIN PHONE_1 NATIONAL_ID_1"),
+        # ... and the phone found in its place is blanked in turn, or it hides the next one
+        ("CIN 01502649 06.20.69.66.91 20 910 559", "CIN NATIONAL_ID_1 PHONE_1 PHONE_2"),
+        ("CIN 04350950-07.59.52.83.46 55 535 049", "CIN NATIONAL_ID_1-PHONE_1 PHONE_2"),
         ("tel 07311842-22", "tel PHONE_1"),  # no CIN: still a phone
         ("carte 07311842-22", "carte PHONE_1"),
         ("carte 42342432-97178961", "carte NATIONAL_ID_1-NATIONAL_ID_2"),  # not a card: fails Luhn
