@@ -37,8 +37,9 @@ first pass found. People, places and organizations aren't searched again: a name
 (`SamiPERSON_1`) stays as the strict boundaries decide (`core/boundaries.py`, #87). A value found this way
 is often glued to a placeholder once masked (`PHONE_1PERSON_1`, `PERSON_1PHONE_1`, `CUSTOM_1PERSON_1`), or
 to letters on its left (`telPHONE_1`): restore doesn't write those back, so the reply keeps the placeholder,
-but no value went upstream (#87). The second pass only searches what no first-pass span covers, so it never
-takes the resolver's pick away from a value found before.
+but no value went upstream (#87). What the second pass finds never cuts into a first-pass span: it lies clear
+of them, or holds them whole (the IBAN of `ibanTN59 1000…` holds the RIB the first pass finds, #107), so no
+part of a value found before is sent in clear.
 
 A structured value's placeholder is never followed by a decimal digit, which restore would read as part of
 its number (`IP_ADDRESS_1` + `1` = `IP_ADDRESS_11`, another value): the span is widened over the digits right
@@ -509,11 +510,14 @@ class Nona:
                 raise DetectorError(recognizer.name) from exc
         blanked = _blanked(doc)
         if blanked is not None:
-            # Only where no first-pass span lies: a longer span cutting into one (an e-mail into a phone)
-            # would win the resolver and leave the rest of it in clear.
+            # Only clear of the first-pass spans, or holding whole every one it touches (`ibanTN59 1000…`: its
+            # RIB, #107): a longer span cutting into one (an e-mail into a phone) would win the resolver and
+            # leave the rest of it in clear. `cut[i]`: a first-pass span goes on across `i`.
             view, mask = blanked
-            for start, end in [(s.start, s.end) for s in found]:
-                mask[start:end] = b"\x01" * (end - start)
+            taken = {(s.start, s.end) for s in found}
+            cut = bytearray(len(text) + 1)
+            for start, end in taken:
+                cut[start + 1 : end] = b"\x01" * (end - start - 1)
             for recognizer in self._recognizers:
                 if not recognizer.supported_types - _PROSE:
                     continue
@@ -522,7 +526,13 @@ class Nona:
                         more = recognizer.detect(view)
                 except Exception as exc:
                     raise DetectorError(recognizer.name) from exc
-                found.extend(s for s in more if s.type not in _PROSE and not any(mask[s.start : s.end]))
+                found.extend(
+                    s
+                    for s in more
+                    if s.type not in _PROSE
+                    and not any(mask[s.start : s.end])
+                    and not (cut[s.start] or cut[s.end] or (s.start, s.end) in taken)
+                )
         self._cache.put(key, found)
         return tuple(found)
 

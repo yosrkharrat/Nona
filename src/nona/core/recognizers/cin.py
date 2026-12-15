@@ -32,20 +32,27 @@ _WORD = re.compile(r"\w+")
 # Not handled (#208): keys joined by `_` (`national_id`, `cin_number`): `_` stays part of a word, so a typed
 # placeholder (`NATIONAL_ID_1`) can never read as a cue. Nor other punctuation inside a cue (`national.id`,
 # `ID/card`), blank-looking letters (U+3164), an invisible character or an accent inside a cue word, words
-# joined only by what normalization drops (tatweel), or a CIN glued to its cue (`CIN-07311842`,
-# `no.07311842`). Arabic cues with a clitic (`وبطاقة`, `بطاقتي`): #209.
+# joined only by what normalization drops (tatweel), or a number glued to a word between it and its cue
+# (`CIN no.07311842`). Arabic cues with a clitic (`وبطاقة`, `بطاقتي`): #209.
 _JOIN = rf"[\s\-\u2010-\u2015\u2212{INVISIBLE}]+"
 _GAP = rf"[\s{INVISIBLE}]*"
-CONTEXT = re.compile(
+_CUE = (
     r"(?<!\w)(?:"
     rf"cin|c{_GAP}\.{_GAP}i{_GAP}\.{_GAP}n\.?|carte|identité|identite"
     rf"|national{_JOIN}id|identity{_JOIN}card|id{_JOIN}card"
     rf"|بطاقة|ب{_GAP}\.{_GAP}ت{_GAP}\.{_GAP}و|التعريف"
-    r")(?!\w)"
+    r")"
 )
+CONTEXT = re.compile(rf"{_CUE}(?!\w)")
 # Every cue, overlapping ones included: in `national-id card`, `id card` also counts from `id`, so the longer
 # `national-id` can't push a number 5 tokens after `id` out of the window (#104).
 _ANY_CUE = re.compile(rf"(?=({CONTEXT.pattern}))")
+# A number glued to its cue, or joined to it by one `-`, `_`, `.` or `/`: `cin12345678`, `CIN-07311842`
+# (#107).
+# `_NUMBER` refuses those joiners, which are in dates, grouped phones and decimals; right after a cue they are
+# none of these. Letters may follow (`cin12345678abc`), as after `cin 12345678abc` on the second pass
+# (`core/pipeline.py`), but not letters then a digit: that is a key. Only ever adds a number.
+_GLUED = re.compile(rf"{_CUE}[ \t]*[-_./]?(?P<number>\d{{8}})(?=[^\W\d_]*+(?!\d))(?![.,/-]\d)")
 
 # Labels of other 8-digit numbers: order, invoice, parcel, tracking, receipt, reference. Only nouns that
 # can't be read another way, since a label that drops a real CIN leaks it: `de suivi`, not `suivi`;
@@ -90,8 +97,9 @@ class CinRecognizer:
 
     def detect(self, doc: NormalizedDoc) -> list[Span]:
         text = doc.text
+        glued = {m.span("number") for m in _GLUED.finditer(text)}
         numbers = list(_NUMBER.finditer(text))
-        if not numbers:
+        if not numbers and not glued:
             return []
         starts = [m.start() for m in _WORD.finditer(text)]
 
@@ -113,8 +121,5 @@ class CinRecognizer:
             while k >= 0 and words(numbers[k].end(), end) <= WINDOW:
                 cued.add(k)
                 k -= 1
-        return [
-            to_span(doc, n.start(), n.end(), EntityType.NATIONAL_ID, 0.95, self.name)
-            for i, n in enumerate(numbers)
-            if i in cued
-        ]
+        found = glued | {n.span() for i, n in enumerate(numbers) if i in cued}
+        return [to_span(doc, s, e, EntityType.NATIONAL_ID, 0.95, self.name) for s, e in sorted(found)]

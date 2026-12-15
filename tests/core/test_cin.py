@@ -56,6 +56,21 @@ def found(text: str) -> list[str]:
         ("National ID card number of holder 07311842", ["07311842"]),
         ("cin one two three four 08123456", ["08123456"]),  # context exactly 5 tokens away
         ("CIN 08123456 et 01234567", ["08123456", "01234567"]),
+        # A number glued to its cue, or joined to it by one `-`, `_`, `.` or `/` (#107, #208).
+        ("cin12345678", ["12345678"]),
+        ("ma cin12345678 merci", ["12345678"]),
+        ("cin_12345678", ["12345678"]),
+        ("CIN-07311842", ["07311842"]),
+        ("CIN/07311842", ["07311842"]),
+        ("CIN.07311842", ["07311842"]),
+        ("c.i.n.07311842", ["07311842"]),
+        ("CIN -07311842", ["07311842"]),
+        ("ID card-07311842", ["07311842"]),
+        ("national-id card07311842", ["07311842"]),
+        ("بطاقة12345678", ["12345678"]),  # noqa: RUF001
+        ("cin12345678abc", ["12345678"]),  # letters after it, as in `cin 12345678abc` (#93)
+        ("cin12345678_x", ["12345678"]),
+        ("CIN-07311842 et 01234567", ["07311842", "01234567"]),
         # A cue then two numbers: the second is left out when its own label sits right before it (#100).
         ("رقم بطاقة التعريف 07311842 و رقم الفاتورة 52930417", ["07311842"]),
         ("رقم بطاقة التعريف 07311842 والفاتورة 52930417", ["07311842"]),
@@ -119,7 +134,14 @@ def test_cin_found(text: str, expected: list[str]) -> None:
         "carte 4242 4242 4242 4242",
         "CIN 12/03/2025",
         "CIN 22.123.456",  # grouped like a phone, not a CIN
-        "cin12345678",  # glued to the context word
+        "cin1234567",  # glued, 7 digits
+        "cin123456789",  # glued, 9 digits
+        "cin12345678ab9",  # letters and digits mixed: a key, not a number
+        "cin12345678,50",  # a decimal number
+        "cin-12345678-9012",  # one group of a longer number
+        "medecin12345678",  # `cin` is only the end of the word
+        "cinq12345678",
+        "NATIONAL_ID_12345678",  # a placeholder's name is not a cue
         "prix 12345678,50 dinars, carte",  # a decimal number
         "no id here 08123456",
     ],

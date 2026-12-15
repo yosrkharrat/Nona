@@ -535,6 +535,14 @@ def test_arabic_look_ahead_spreads_listed_names_only() -> None:
         ("commande22123456", "commande22123456"),  # an order cue glued: an order number, as after a space
         ("ref22123456abc", "ref22123456abc"),
         ("iPhone15 pro", "iPhone15 pro"),
+        # #107: a CIN glued to its cue
+        ("cin12345678", "cinNATIONAL_ID_1"),
+        ("CIN-07311842 merci", "CIN-NATIONAL_ID_1 merci"),
+        ("cin22123456", "cinNATIONAL_ID_1"),  # a CIN, not a phone, as after `cin `
+        # #107: a value that holds the whole of what the first pass found replaces it
+        ("ibanTN59 1000 6035 1835 9847 8831", "ibanIBAN_1"),  # the first pass finds its RIB
+        ("carte55555555 55554444", "carte[CARD]"),  # ... a CIN and a phone
+        ("cin07311842 a@x.com", "cinNATIONAL_ID_1 EMAIL_1"),
     ],
 )
 def test_a_value_glued_to_a_word_is_found(text: str, masked: str) -> None:
