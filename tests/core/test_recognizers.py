@@ -104,7 +104,15 @@ def test_email_not_found(text: str) -> None:
         ("5555-5555-2222-3333", []),
         ("12345678-98100004", []),
         ("rapport_20251201-20251231.pdf", []),  # a range of dates, though each reads as a Tunisian mobile
+        ("logs 20251201-20251231 23:59", []),
+        ("semaine 20251201-20251207 2026", []),
+        ("du 20.12.2025-24.12.2025", []),
+        ("du 22 12 2025-27 12 2025", []),
         ("20251201-20259931", ["20251201", "20259931"]),
+        # an amount, as libphonenumber rules for one number
+        ("budget 25000000-28000000€", []),
+        ("budget $25000000-28000000", []),
+        ("remise 98100004-22123457%", []),
         # glued to a word: left to the second pass (`core/pipeline.py`)
         ("tel98100004-22123457", []),
         ("98100004-22123457abc", []),

@@ -41,7 +41,7 @@ workflow checks before it builds anything.
   unchanged.
 - Two phones joined by a dash with no space (`98100004-22123457`, `98 100 004-22 123 457`) were both sent in
   clear. They are masked now, unless both read as dates (`20251201-20251231`)
-  ([#107](https://github.com/yosrkharrat/Nona/issues/107), fourth part). Dev counts are unchanged.
+  or one has dashes or parentheses of its own ([#107](https://github.com/yosrkharrat/Nona/issues/107), fourth part). Dev counts are unchanged.
 
 ## [0.1.2] - 2026-12-14
 

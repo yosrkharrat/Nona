@@ -37,6 +37,7 @@ Every limit is on purpose, as a leak costs more than over-masking:
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Iterator, Sequence
 
 import phonenumbers
@@ -71,7 +72,10 @@ _TRUNK_ZERO = re.compile(r"(?<![\w+])(?:\+|00)\s?(\d{1,3})[\s.]?\(0\)[\s.-]?((?:
 _DIGITS = r"\+?[0-9](?:[ .]?[0-9]){0,19}+"
 _DASHED = re.compile(rf"(?<![^\W_])({_DIGITS})[-\u2010\u2212]{{1,3}}(?=({_DIGITS})(?![^\W_]))")
 
-_DATE = re.compile(r"(?:19|20)[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])")  # `20251201`
+# `20251201`, `2025.12.01`, `01.12.2025`, at the end of the first side and at the start of the second.
+_MONTH, _DAY, _YEAR = "(?:0[1-9]|1[0-2])", "(?:0[1-9]|[12][0-9]|3[01])", "(?:19|20)[0-9]{2}"
+_DATE = rf"(?:{_YEAR}[ .]?{_MONTH}[ .]?{_DAY}|{_DAY}[ .]?{_MONTH}[ .]?{_YEAR})"
+_DATE_RANGE = re.compile(rf"(?<![0-9]){_DATE}[-\u2010\u2212]+{_DATE}(?![0-9])")
 
 
 class PhoneRecognizer:
@@ -108,12 +112,20 @@ class PhoneRecognizer:
         # an ordered set: the same number can match in several regions
         found = dict.fromkeys((m.start, m.end) for m in self._matches(doc.text) if self._keep(m.number))
         for m in _DASHED.finditer(doc.text):
-            if _DATE.fullmatch(m[1]) and _DATE.fullmatch(m[2]):
-                continue  # a range of dates
-            before = [x for x in self._matches(m[1]) if x.end == len(m[1])]
-            after = [x for x in self._matches(m[2]) if x.start == 0]
+            if _DATE_RANGE.search(doc.text, m.start(1), m.end(2)):
+                continue
+            # With the sign or the minutes beside it, which make libphonenumber refuse an amount or a time.
+            start = m.start(1) - _amount_sign(doc.text[max(0, m.start(1) - 1) : m.start(1)])
+            end = m.end(2)
+            if doc.text.startswith(":", end):
+                end += 3
+            else:
+                end += _amount_sign(doc.text[end : end + 1])
+            left, right = doc.text[start : m.end(1)], doc.text[m.start(2) : end]
+            before = [x for x in self._matches(left) if x.end == len(left)]
+            after = [x for x in self._matches(right) if x.start == 0]
             if before and after:
-                for at, matches in ((m.start(1), before), (m.start(2), after)):
+                for at, matches in ((start, before), (m.start(2), after)):
                     found.update(((at + x.start, at + x.end), None) for x in matches if self._keep(x.number))
         for m in _TRUNK_ZERO.finditer(doc.text):
             national = re.sub(r"\D", "", m.group(2)).removeprefix("0")
@@ -126,6 +138,11 @@ class PhoneRecognizer:
         return [
             to_span(doc, s, e, EntityType.PHONE, _score(doc.text, s, e), self.name) for s, e in sorted(found)
         ]
+
+
+def _amount_sign(c: str) -> bool:
+    """`%` or a currency sign: libphonenumber takes no number that touches one."""
+    return c == "%" or (c != "" and unicodedata.category(c) == "Sc")
 
 
 def order_cue(word: str) -> bool:
