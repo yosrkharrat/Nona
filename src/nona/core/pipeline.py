@@ -217,6 +217,22 @@ def _beside_numbers(doc: NormalizedDoc, found: Sequence[Span]) -> tuple[Normaliz
     return NormalizedDoc(text, _apply(doc, hidden), doc.origin), taken
 
 
+def _without_cut_phones(text: str, found: list[Span]) -> list[Span]:
+    """`found` without the phones that start on a CIN and go on past the `-` right after it. A CIN before a
+    `-` and a digit is only reported when 8 digits or more follow (`recognizers/cin.py`), too many for one
+    phone: libphonenumber took the first of them (`07311842-22` in `07311842-22 123 456`), and the longer span
+    would win and send the rest (#208). That next number is then searched again on its own
+    (`_beside_numbers`)."""
+    cins = {s.start: s.end for s in found if s.type is EntityType.NATIONAL_ID}
+    return [
+        s
+        for s in found
+        if s.type is not EntityType.PHONE
+        or s.start not in cins
+        or not normalize(text[cins[s.start] : s.end]).text.startswith("-")
+    ]
+
+
 def _apply(doc: NormalizedDoc, mask: bytearray) -> str:
     """`doc.text` with every character whose original is marked in `mask` turned into `BLANK`."""
     return "".join(BLANK if any(mask[a:b]) else c for c, (a, b) in zip(doc.text, doc.origin, strict=True))
@@ -574,6 +590,7 @@ class Nona:
                     and not any(mask[s.start : s.end])
                     and not (cut[s.start] or cut[s.end])
                 )
+        found = _without_cut_phones(text, found)
         beside = _beside_numbers(doc if blanked is None else blanked[0], found)
         if beside is not None:
             view, taken = beside

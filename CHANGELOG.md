@@ -34,8 +34,7 @@ workflow checks before it builds anything.
   its end is still sent ([#107](https://github.com/yosrkharrat/Nona/issues/107), second part). Dev counts are
   unchanged.
 - A phone right before or after another number (a card, an IBAN, a RIB, a CIN, an IP address), with only spaces or
-  a dash between them, was sent in clear: `iban TN59 … 8831 22 123 456`, `tel 22123456-4242 …`. It is masked now,
-  except after a CIN and a bare dash ([#208](https://github.com/yosrkharrat/Nona/issues/208))
+  a dash between them, was sent in clear: `iban TN59 … 8831 22 123 456`, `tel 22123456-4242 …`. It is masked now
   ([#107](https://github.com/yosrkharrat/Nona/issues/107), third part). Dates that read as a phone on their own
   ([#105](https://github.com/yosrkharrat/Nona/issues/105)) now do next to another number too. Dev counts are
   unchanged.
@@ -43,6 +42,12 @@ workflow checks before it builds anything.
   clear. They are masked now ([#107](https://github.com/yosrkharrat/Nona/issues/107), fourth part), except when
   both read as dates (`20251201-20251231`), when one has dashes or parentheses of its own, or when a grouped one
   has another number beside it (`98 100 004-22 123 457 34 rue X`). Dev counts are unchanged.
+- A CIN joined to another number of 8 digits or more by a dash (`CIN 07311842-22123456`, `22 123 456-07311842
+  CIN`) was sent in clear, and often the other number too. Both are masked now, with the result a space would
+  give, except between two dates (`carte du 20251201-20251231`). In `CIN 07311842-22 123 456`, `07311842-22` was
+  masked as a French phone and `123 456` was sent: the CIN and the phone are now masked each on its own. Still
+  sent: a CIN joined by a dash to a shorter number or a date with slashes (`CIN 07311842-2020`), or to any number
+  by `.`, `,` or `/` ([#208](https://github.com/yosrkharrat/Nona/issues/208)). Dev counts are unchanged.
 
 ## [0.1.2] - 2026-12-14
 

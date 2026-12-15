@@ -75,7 +75,7 @@ _DASHED = re.compile(rf"(?<![^\W_])({_DIGITS})[-\u2010\u2212]{{1,3}}(?=({_DIGITS
 # `20251201`, `2025.12.01`, `01.12.2025`, at the end of the first side and at the start of the second.
 _MONTH, _DAY, _YEAR = "(?:0[1-9]|1[0-2])", "(?:0[1-9]|[12][0-9]|3[01])", "(?:19|20)[0-9]{2}"
 _DATE = rf"(?:{_YEAR}[ .]?{_MONTH}[ .]?{_DAY}|{_DAY}[ .]?{_MONTH}[ .]?{_YEAR})"
-_DATE_RANGE = re.compile(rf"(?<![0-9]){_DATE}[-\u2010\u2212]+{_DATE}(?![0-9])")
+DATE_RANGE = re.compile(rf"(?<![0-9])(?P<left>{_DATE})[-\u2010\u2212]+{_DATE}(?![0-9])")
 
 
 class PhoneRecognizer:
@@ -112,7 +112,7 @@ class PhoneRecognizer:
         # an ordered set: the same number can match in several regions
         found = dict.fromkeys((m.start, m.end) for m in self._matches(doc.text) if self._keep(m.number))
         for m in _DASHED.finditer(doc.text):
-            if _DATE_RANGE.search(doc.text, m.start(1), m.end(2)):
+            if DATE_RANGE.search(doc.text, m.start(1), m.end(2)):
                 continue
             # With the sign or the minutes beside it, which make libphonenumber refuse an amount or a time.
             start = m.start(1) - _amount_sign(doc.text[max(0, m.start(1) - 1) : m.start(1)])

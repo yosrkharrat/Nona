@@ -542,6 +542,19 @@ def test_arabic_look_ahead_spreads_listed_names_only() -> None:
         ("98100004-22123457PERSON_1", "PHONE_1-PHONE_2PERSON_1"),
         ("carte 42342432-97178960", "carte [CARD]"),  # 16 digits that pass Luhn stay a card
         ("commande 98100004-22123457", "commande 98100004-PHONE_1"),  # as `commande 98100004 - 22123457`
+        # #208: a CIN joined to another number by a dash: what a space gives
+        ("CIN 07311842-22123456", "CIN NATIONAL_ID_1-NATIONAL_ID_2"),
+        ("22123456-07311842 CIN", "NATIONAL_ID_1-NATIONAL_ID_2 CIN"),
+        ("CIN 07311842-01234567abc", "CIN NATIONAL_ID_1-NATIONAL_ID_2abc"),
+        ("CIN 07311842-0612345678", "CIN NATIONAL_ID_1-PHONE_1"),
+        # ... not `07311842-22`, a French mobile, which sent the rest of the next phone
+        ("CIN 07311842-22 123 456", "CIN NATIONAL_ID_1-PHONE_1"),
+        ("cin07311842-22.123.456", "cinNATIONAL_ID_1-PHONE_1"),
+        ("CIN 07311842 -22 123 456", "CIN NATIONAL_ID_1 -PHONE_1"),
+        ("tel 07311842-22", "tel PHONE_1"),  # no CIN: still a phone
+        ("carte 07311842-22", "carte PHONE_1"),
+        ("carte 42342432-97178961", "carte NATIONAL_ID_1-NATIONAL_ID_2"),  # not a card: fails Luhn
+        ("RIB carte 10006035-18359847-8831", "RIB carte RIB_1"),  # a longer value keeps its groups
         # #107: a CIN glued to its cue
         ("cin12345678", "cinNATIONAL_ID_1"),
         ("CIN-07311842 merci", "CIN-NATIONAL_ID_1 merci"),
