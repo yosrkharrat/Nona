@@ -40,8 +40,9 @@ workflow checks before it builds anything.
   ([#105](https://github.com/yosrkharrat/Nona/issues/105)) now do next to another number too. Dev counts are
   unchanged.
 - Two phones joined by a dash with no space (`98100004-22123457`, `98 100 004-22 123 457`) were both sent in
-  clear. They are masked now, unless both read as dates (`20251201-20251231`)
-  or one has dashes or parentheses of its own ([#107](https://github.com/yosrkharrat/Nona/issues/107), fourth part). Dev counts are unchanged.
+  clear. They are masked now ([#107](https://github.com/yosrkharrat/Nona/issues/107), fourth part), except when
+  both read as dates (`20251201-20251231`), when one has dashes or parentheses of its own, or when a grouped one
+  has another number beside it (`98 100 004-22 123 457 34 rue X`). Dev counts are unchanged.
 
 ## [0.1.2] - 2026-12-14
 
