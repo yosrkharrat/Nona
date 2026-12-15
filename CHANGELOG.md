@@ -23,10 +23,9 @@ workflow checks before it builds anything.
   inside it: in `National ID card number of holder 07311842`, `id card` counts from `id`
   ([#104](https://github.com/yosrkharrat/Nona/issues/104)). Dev counts are unchanged.
 - A CIN glued to its cue, or joined to it by one `-`, `_`, `.` or `/`, was sent unmasked: `cin12345678`,
-  `CIN-07311842`, `c.i.n.07311842`. It is masked now. A value glued to a word is also masked whole when part of
-  it was already found on its own: `ibanTN59 1000 6035 …` went out as `ibanTN59 RIB_1`, with the start of the
-  IBAN in clear, and is now `ibanIBAN_1` ([#107](https://github.com/yosrkharrat/Nona/issues/107), first part).
-  Dev counts are unchanged.
+  `CIN-07311842`, `c.i.n.07311842`. So was an IBAN glued to `iban`, `rib`, `compte` or `account`, in whole
+  (`ibanNL91ABNA…`) or in part (`ibanTN59 1000 6035 …` went out as `ibanTN59 RIB_1`). Both are masked now
+  ([#107](https://github.com/yosrkharrat/Nona/issues/107), first part). Dev counts are unchanged.
 
 ## [0.1.2] - 2026-12-14
 

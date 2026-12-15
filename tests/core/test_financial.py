@@ -34,6 +34,14 @@ def found(recognizer: Recognizer, text: str) -> list[str]:
         ("(IBAN: DE89 3704 0044 0532 0130 00)", ["DE89 3704 0044 0532 0130 00"]),
         (f"{TN_IBAN} ou DE89370400440532013000", [TN_IBAN, "DE89370400440532013000"]),
         (f"الايبان {TN_IBAN}", [TN_IBAN]),
+        # Glued to a word for an account (#107).
+        ("ibanNL91ABNA0417164300", ["NL91ABNA0417164300"]),
+        ("ibanGB82 WEST 1234 5698 7654 32", ["GB82 WEST 1234 5698 7654 32"]),
+        (f"iban{TN_IBAN}", [TN_IBAN]),
+        (f"iban{TN_IBAN} 22 123 456", [TN_IBAN]),  # digits after it
+        (f"mon_iban{TN_IBAN}", [TN_IBAN]),
+        (f"rib{TN_IBAN}", [TN_IBAN]),
+        (f"الايبان{TN_IBAN}", [TN_IBAN]),
         (
             "IBAN FR14 2004 1010 0505 0001 3M02 606 pour le remboursement",
             ["FR14 2004 1010 0505 0001 3M02 606"],
@@ -54,7 +62,9 @@ def test_iban_found(text: str, expected: list[str]) -> None:
         "AB12 3456 7890 1234 56",
         "5910006035183598478831",  # no country code
         "ISBN 978-3-16-148410-0",
-        "xTN5910006035183598478831",  # glued to a word
+        "xTN5910006035183598478831",  # glued to another word: left to the second pass (`core/pipeline.py`)
+        "visa52 4242 4242 4242 4242",  # `sa52…` passes mod 97
+        "ibanTN58 1000 6035 1835 9847 8831",  # glued, wrong check digits
         "FR14 2004 1010 0505 0001 3M02 607",
         "no iban here",
     ],

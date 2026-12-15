@@ -12,7 +12,7 @@ expected. The span resolver keeps the longest span.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 
 from nona.core.checksums import compact, iban_valid, luhn_valid, tn_rib_valid
 from nona.core.normalize import NormalizedDoc
@@ -22,6 +22,9 @@ from nona.core.types import EntityType, Span
 _ALNUM = re.compile(r"[a-z0-9]+")
 _DIGITS = re.compile(r"[0-9]+")
 _SEPARATORS = frozenset(" -")
+# A word for an account glued in front of an IBAN (`ibanNL91ABNA…`, #107). Only these words: after any other,
+# the country code may be the end of the word (`visa52 4242…`, `sa52…`), and mod 97 passes 1 in 97.
+_ACCOUNT_WORD = re.compile(r"(?<![^\W_])(?:iban|rib|compte|account|(?:ال)?[اآ]يبان)(?=[a-z]{2}[0-9]{2})")
 _MAX_RUN = 42  # longest IBAN (34) with a separator every 4 characters
 
 
@@ -56,11 +59,16 @@ def _scan(
     accept: Callable[[str], bool],
     etype: EntityType,
     detector: str,
+    glued_after: re.Pattern[str] | None = None,
 ) -> list[Span]:
+    """The longest accepted run from each token start, and from each end of a `glued_after` match."""
     spans: list[Span] = []
     covered = 0
     text = doc.text
-    for start in _token_starts(text, token):
+    starts: Iterable[int] = _token_starts(text, token)
+    if glued_after is not None:
+        starts = sorted({*starts, *(m.end() for m in glued_after.finditer(text))})
+    for start in starts:
         if start < covered:
             continue
         ends = _run_ends(text, start, token)
@@ -112,7 +120,7 @@ class IbanRecognizer:
         return frozenset({EntityType.IBAN})
 
     def detect(self, doc: NormalizedDoc) -> list[Span]:
-        return _scan(doc, _ALNUM, _iban, EntityType.IBAN, self.name)
+        return _scan(doc, _ALNUM, _iban, EntityType.IBAN, self.name, _ACCOUNT_WORD)
 
 
 class RibRecognizer:

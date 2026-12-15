@@ -539,9 +539,14 @@ def test_arabic_look_ahead_spreads_listed_names_only() -> None:
         ("cin12345678", "cinNATIONAL_ID_1"),
         ("CIN-07311842 merci", "CIN-NATIONAL_ID_1 merci"),
         ("cin22123456", "cinNATIONAL_ID_1"),  # a CIN, not a phone, as after `cin `
-        # #107: a value that holds the whole of what the first pass found replaces it
-        ("ibanTN59 1000 6035 1835 9847 8831", "ibanIBAN_1"),  # the first pass finds its RIB
-        ("carte55555555 55554444", "carte[CARD]"),  # ... a CIN and a phone
+        # #107: an IBAN glued to `iban`, whole: only its RIB was masked, or nothing
+        ("ibanTN59 1000 6035 1835 9847 8831", "ibanIBAN_1"),
+        ("ibanTN59 1000 6035 1835 9847 8831 2 rue X", "ibanIBAN_1 2 rue X"),
+        ("ibanNL91ABNA0417164300 ok", "ibanIBAN_1 ok"),
+        ("ibanFR31 3444 2450 6267 1466 6297 677", "ibanIBAN_1"),  # some of its groups read as a card
+        # #107: a value that holds the whole of what the first pass found (a CIN, a phone) replaces it
+        ("carte55555555 55554444", "carte[CARD]"),
+        ("carte41111111 11111111", "carte[CARD]"),
         ("cin07311842 a@x.com", "cinNATIONAL_ID_1 EMAIL_1"),
     ],
 )
