@@ -26,13 +26,14 @@ _SEPARATORS = frozenset(" -")
 # code and length: those two letters may be the end of a word (`visa52 4242…`, `ibanNo1581…`), and mod 97
 # passes 1 in 97.
 _IBAN_WORD = re.compile(r"(?:iban|[اآأإ]يبان)(?=[a-z]{2}[0-9]{2})")
+_RIB_START = re.compile(r"[0-9]{2}[ -][0-9]{3}[ -]")  # bank, branch
 _MAX_RUN = 42  # longest IBAN (34) with a separator every 4 characters
 
 
 def _token_starts(text: str, token: re.Pattern[str]) -> Iterator[int]:
     """Start of every token that isn't glued to a preceding letter or digit. `_` separates words, as in
-    `core/boundaries.py`: `card_4242…` and `4242…_` are numbers (#93), though a card's short
-    first token stands alone after `x_` (`_scan`)."""
+    `core/boundaries.py`: `card_4242…` and `4242…_` are numbers (#93), though after `x_` a short token
+    stands alone (`_scan`)."""
     for m in token.finditer(text):
         if m.start() == 0 or not text[m.start() - 1].isalnum():
             yield m.start()
@@ -62,10 +63,10 @@ def _scan(
     detector: str,
     starts: Iterable[int] | None = None,
     *,
-    short_alone: bool = False,
+    short_start: re.Pattern[str] | None = None,
 ) -> list[Span]:
-    """The longest accepted run from each of `starts`, by default every token's. With `short_alone`, a short
-    first token after `x_` is never joined to the next one."""
+    """The longest accepted run from each of `starts`, by default every token's. After `x_`, a short first
+    token is joined to the next one only where `short_start` matches."""
     spans: list[Span] = []
     covered = 0
     text = doc.text
@@ -74,16 +75,16 @@ def _scan(
             continue
         ends = _run_ends(text, start, token)
         if (
-            short_alone
-            and start >= 2
+            start >= 2
             and text[start - 1] == "_"
             and text[start - 2].isalnum()
             and ends
             and ends[0] - start < 4
+            and not (short_start and short_start.match(text, start))
         ):
             # A short first token after `x_` stands alone: in `PERSON_2 4139 4411 7715 1620` the `2` is the
-            # placeholder's. A full group starts a run (`card_4242 4242 4242 4242`). For cards only, as Luhn
-            # passes 1 run in 10: a RIB starts with a short group (`rib_08 006 …`, #107).
+            # placeholder's. A full group starts a run (`card_4242 4242 4242 4242`), and so do a RIB's bank
+            # and branch (`rib_08 006 …`, #107).
             ends = ends[:1]
         for end in reversed(ends):
             if accept(text[start:end]):
@@ -95,6 +96,11 @@ def _scan(
 
 def _iban(candidate: str) -> bool:
     return re.match(r"[a-z]{2}\d{2}", candidate) is not None and iban_valid(candidate)
+
+
+def iban_starts(text: str, start: int) -> bool:
+    """Whether an IBAN of a known country starts at `start` of a normalized text."""
+    return any(iban_of_country(text[start:end]) for end in _run_ends(text, start, _ALNUM))
 
 
 def card_number(candidate: str) -> bool:
@@ -147,7 +153,7 @@ class RibRecognizer:
         return frozenset({EntityType.RIB})
 
     def detect(self, doc: NormalizedDoc) -> list[Span]:
-        return _scan(doc, _DIGITS, tn_rib_valid, EntityType.RIB, self.name)
+        return _scan(doc, _DIGITS, tn_rib_valid, EntityType.RIB, self.name, short_start=_RIB_START)
 
 
 class CardRecognizer:
@@ -165,4 +171,4 @@ class CardRecognizer:
         return frozenset({EntityType.CARD})
 
     def detect(self, doc: NormalizedDoc) -> list[Span]:
-        return _scan(doc, _DIGITS, _card, EntityType.CARD, self.name, short_alone=True)
+        return _scan(doc, _DIGITS, _card, EntityType.CARD, self.name)

@@ -94,6 +94,7 @@ def test_iban_not_found(text: str) -> None:
          [rib("111112222222222222"), rib("333334444444444444")]),
         ("rib_08 006 0123456789012 31", ["08 006 0123456789012 31"]),  # a short group after `_` (#107)
         (f"rib_{TN_RIB}", [TN_RIB]),
+        ("PERSON_2 4242 4242 4242 4242 045", []),  # the `2` is the placeholder's, though the 20 digits pass
         (f"El RIB mte3i {rib('070071234500000099')}, ab3ath", [rib("070071234500000099")]),
     ],
 )  # fmt: skip

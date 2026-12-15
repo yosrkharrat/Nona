@@ -43,6 +43,14 @@ def found(recognizer: Recognizer, text: str) -> list[str]:
         ("sami@example.com2024.", ["sami@example.com"]),
         ("sami@ex2ample.co2m.tn", ["sami@ex2ample.co2m.tn"]),  # in the domain, it is
         ("a@x.com50b@y.tn", ["x.com50b@y.tn"]),  # ... or in the next address: as before
+        ("a@x.com2" + "b" * 64 + "@y.tn", ["x.com2" + "b" * 64 + "@y.tn"]),
+        ("a@x.com2@home", ["a@x.com"]),  # no address follows
+        (
+            "a@x.comFR76 3000 6000 0112 3456 7890 189",
+            ["a@x.com"],
+        ),  # an IBAN follows: its country code isn't the TLD's
+        ("a@x.com.TN5910006035183598478831", ["a@x.com"]),
+        ("a@x.FR76 3000 6000 0112 3456 7890 189", []),  # nothing is left of the TLD: as before
         ("ＡＨＭＥＤ@example.com", ["ＡＨＭＥＤ@example.com"]),  # noqa: RUF001 - full-width on purpose
     ],
 )

@@ -6,6 +6,7 @@ import re
 
 from nona.core.boundaries import GLUED_PLACEHOLDER
 from nona.core.normalize import NormalizedDoc
+from nona.core.recognizers.financial import iban_starts
 from nona.core.recognizers.span import to_span
 from nona.core.types import EntityType, Span
 
@@ -14,16 +15,19 @@ from nona.core.types import EntityType, Span
 # A `.` before it doesn't hide it (`.a@x.com`): the address is matched from its leftmost start, so a dot
 # inside a local part (`x.y@`) is never a start. The address ends before anything but a letter or a digit:
 # a `-` or `_` can't end a domain, so in `a@x.com- merci` and `a@x.com_x` it was glued to the address, not
-# part of it (#93). Nor can a digit be in a TLD: `a@x.com2` is the address and a digit glued to it (#107),
-# which `core/pipeline.py` masks with it (#150), unless another `@` follows (`a@x.com50b@y.tn`).
+# part of it (#93).
+# Failing that, before a digit: none can be in a TLD, so `a@x.com2` is the address and a digit glued to it
+# (#107), which `core/pipeline.py` masks with it (#150). Unless another address follows (`a@x.com50b@y.tn`).
+_DOMAIN = r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}"
 _EMAIL = re.compile(
-    r"""
+    rf"""
     (?<![\w%+-])
     [\w%+-]+(?:\.[\w%+-]+)*
     @
-    (?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+
-    [a-z]{2,63}
-    (?: (?![^\W_]) | (?=\d)(?![\w.%+-]{1,64}@) )
+    (?:
+        {_DOMAIN} (?![^\W_])
+        | {_DOMAIN} (?=\d)(?!\d++[\w.%+-]{{0,64}}@[a-z0-9-]{{1,63}}\.[a-z0-9])
+    )
     """,
     re.VERBOSE,
 )
@@ -49,7 +53,13 @@ class EmailRecognizer:
     def detect(self, doc: NormalizedDoc) -> list[Span]:
         spans: list[Span] = []
         for m in _EMAIL.finditer(doc.text):
-            end = _before_placeholder(doc, m.start(), m.end())
+            end = m.end()
+            if doc.text[end : end + 1].isdigit() and iban_starts(doc.text, end - 2):
+                # `a@x.comFR76 3000…`: the last two letters are the IBAN's country code.
+                end -= 2
+                if not _EMAIL.fullmatch(doc.text, m.start(), end):
+                    continue
+            end = _before_placeholder(doc, m.start(), end)
             spans.append(to_span(doc, m.start(), end, EntityType.EMAIL, 1.0, self.name))
         return spans
 

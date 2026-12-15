@@ -558,6 +558,10 @@ def test_arabic_look_ahead_spreads_listed_names_only() -> None:
         ("écris à sami.trabelsi@gmail.com2 vite", "écris à EMAIL_1 vite"),
         ("écris à sami.trabelsi@gmail.com\u0662 vite", "écris à EMAIL_1 vite"),
         ("a@x.com22123456", "EMAIL_1PHONE_1"),
+        ("a@x.comFR76 3000 6000 0112 3456 7890 189", "EMAIL_1IBAN_1"),
+        ("sami.trabelsi@gmail.com.TN59 1000 6035 1835 9847 8831 ok", "EMAIL_1.IBAN_1 ok"),
+        ("ahmed.bensalah@yahoo.fr.DE89 3704 0044 0532 0130 00", "EMAIL_1.IBAN_1"),
+        ("PERSON_2 4242 4242 4242 4242 045", "PERSON_2 [CARD] 045"),  # 20 digits that pass mod 97
     ],
 )
 def test_a_value_glued_to_a_word_is_found(text: str, masked: str) -> None:
