@@ -543,6 +543,8 @@ def test_arabic_look_ahead_spreads_listed_names_only() -> None:
         ("ibanTN59 1000 6035 1835 9847 8831", "ibanIBAN_1"),
         ("ibanTN59 1000 6035 1835 9847 8831 2 rue X", "ibanIBAN_1 2 rue X"),
         ("ibanNL91ABNA0417164300 ok", "ibanIBAN_1 ok"),
+        ("ibanNo1581 9332 9937 7196 8592", "ibanNoRIB_1"),  # `No`: number, though `no1581…` passes mod 97
+        ("ibanNO9386011117947", "ibanIBAN_1"),  # Norway, on the second pass
         ("ibanFR31 3444 2450 6267 1466 6297 677", "ibanIBAN_1"),  # some of its groups read as a card
         # #107: a value that holds the whole of what the first pass found (a CIN, a phone) replaces it
         ("carte55555555 55554444", "carte[CARD]"),
@@ -561,6 +563,8 @@ def test_a_value_glued_to_a_word_is_found(text: str, masked: str) -> None:
     [
         ("visa52 4242 4242 4242 4242", "visa52 [CARD]"),  # `sa52 4242…` passes mod 97
         ("carte31 4242 4242 4242 4242", "carte31 [CARD]"),  # `te31 4242…` too
+        ("accountNo4242424242001842", "accountNo[CARD]"),
+        ("ibanNo4242424242001842", "ibanNo[CARD]"),
         ("achat60 4242 4242 4242 4242", "achat60 [CARD]"),  # ... and `AT` is a country, with that length
     ],
 )

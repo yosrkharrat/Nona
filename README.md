@@ -92,7 +92,7 @@ leak rate under 100% still means some personal data gets through, and context (a
 identify someone without any name ([threat model](docs/design/01-requirements.md)). Known ways it fails today:
 
 - Values glued to other text can still leak: two values joined by `-` or `.`, an e-mail followed by a
-  digit ([#107](https://github.com/yosrkharrat/Nona/issues/107)).
+  digit, an IBAN glued to a word other than `iban` ([#107](https://github.com/yosrkharrat/Nona/issues/107)).
 - Names: a lowercase part next to a found name can leak
   ([#83](https://github.com/yosrkharrat/Nona/issues/83)), and one model span holding two people gets one
   placeholder ([#82](https://github.com/yosrkharrat/Nona/issues/82)).

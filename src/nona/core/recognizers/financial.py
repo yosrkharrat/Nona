@@ -22,9 +22,11 @@ from nona.core.types import EntityType, Span
 _ALNUM = re.compile(r"[a-z0-9]+")
 _DIGITS = re.compile(r"[0-9]+")
 _SEPARATORS = frozenset(" -")
-# A word for an account glued in front of an IBAN (`ibanNL91ABNA…`, #107). Only these words: after any other,
-# the country code may be the end of the word (`visa52 4242…`, `sa52…`), and mod 97 passes 1 in 97.
-_ACCOUNT_WORD = re.compile(r"(?<![^\W_])(?:iban|rib|compte|account|(?:ال)?[اآ]يبان)(?=[a-z]{2}[0-9]{2})")
+# The word `iban` glued in front of an IBAN (`ibanNL91ABNA…`, #107). No other word: the country code may be
+# the end of it (`visa52 4242…`, `accountNo4242…`), and mod 97 passes 1 in 97.
+# Nor `ibanNo1581…`, `ibanNr…`, which mean a number: a Norwegian IBAN is left to the second pass
+# (`core/pipeline.py`).
+_IBAN_WORD = re.compile(r"(?:iban|[اآأإ]يبان)(?!n[or])(?=[a-z]{2}[0-9]{2})")
 _MAX_RUN = 42  # longest IBAN (34) with a separator every 4 characters
 
 
@@ -59,16 +61,13 @@ def _scan(
     accept: Callable[[str], bool],
     etype: EntityType,
     detector: str,
-    glued_after: re.Pattern[str] | None = None,
+    starts: Iterable[int] | None = None,
 ) -> list[Span]:
-    """The longest accepted run from each token start, and from each end of a `glued_after` match."""
+    """The longest accepted run from each of `starts`, by default every token's."""
     spans: list[Span] = []
     covered = 0
     text = doc.text
-    starts: Iterable[int] = _token_starts(text, token)
-    if glued_after is not None:
-        starts = sorted({*starts, *(m.end() for m in glued_after.finditer(text))})
-    for start in starts:
+    for start in _token_starts(text, token) if starts is None else starts:
         if start < covered:
             continue
         ends = _run_ends(text, start, token)
@@ -120,7 +119,11 @@ class IbanRecognizer:
         return frozenset({EntityType.IBAN})
 
     def detect(self, doc: NormalizedDoc) -> list[Span]:
-        return _scan(doc, _ALNUM, _iban, EntityType.IBAN, self.name, _ACCOUNT_WORD)
+        glued = [m.end() for m in _IBAN_WORD.finditer(doc.text)]
+        return [
+            *_scan(doc, _ALNUM, _iban, EntityType.IBAN, self.name),
+            *_scan(doc, _ALNUM, _iban, EntityType.IBAN, self.name, glued),
+        ]
 
 
 class RibRecognizer:
