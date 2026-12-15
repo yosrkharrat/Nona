@@ -13,6 +13,7 @@ from nona.core import Anonymized, DetectorError, EntityType, Nona, NormalizedDoc
 from nona.core.normalize import DROPPED, normalize
 from nona.core.pipeline import _blanked
 from nona.core.pseudonymize import DEFAULT_POLICIES
+from nona.core.recognizers.phone import PhoneRecognizer
 from nona.core.recognizers.span import to_span
 from nona.core.resolver import REDACTED_BY_DEFAULT
 
@@ -566,6 +567,55 @@ def test_arabic_look_ahead_spreads_listed_names_only() -> None:
 def test_a_value_glued_to_a_word_is_found(text: str, masked: str) -> None:
     """#93: each recognizer ended a value at a word boundary, so a value glued to a word went upstream."""
     assert Nona().anonymize(text).text == masked
+
+
+@pytest.mark.parametrize(
+    ("text", "masked"),
+    [
+        ("iban TN59 1000 6035 1835 9847 8831 22 123 456", "iban IBAN_1 PHONE_1"),
+        ("iban TN59 1000 6035 1835 9847 8831  22 123 456", "iban IBAN_1  PHONE_1"),
+        ("rib 10006035183598478831 22 123 456", "rib RIB_1 PHONE_1"),
+        ("carte 4242 4242 4242 4242 22 123 456", "carte [CARD] PHONE_1"),
+        ("carte 4242 4242 4242 4242 06 12 34 56 78", "carte [CARD] PHONE_1"),
+        ("tel 22 123 456 4242 4242 4242 4242", "tel PHONE_1 [CARD]"),  # before it too
+        ("tel 22123456-4242424242424242", "tel PHONE_1-[CARD]"),
+        ("4242424242424242-22123456", "[CARD]-PHONE_1"),
+        ("cin 07311842 22 123 456", "cin NATIONAL_ID_1 PHONE_1"),
+        ("10.0.0.1 22 123 456", "IP_ADDRESS_1 PHONE_1"),
+        ("carte4242424242424242 22 123 456", "carte[CARD] PHONE_1"),  # the card is found on the second pass
+        ("22 123 456 4242 4242 4242 4242 98 100 004", "PHONE_1 [CARD] PHONE_2"),
+        # nothing more to find
+        ("carte 4242 4242 4242 4242 12/27 123", "carte [CARD] 12/27 123"),
+        ("iban TN59 1000 6035 1835 9847 8831 1500 dt", "iban IBAN_1 1500 dt"),
+        ("carte 4242 4242 4242 4242, commande 22123456", "carte [CARD], commande 22123456"),
+    ],
+)
+def test_a_phone_right_after_or_before_another_number_is_found(text: str, masked: str) -> None:
+    """#107: libphonenumber read both numbers as one, which is no phone, and the phone went upstream."""
+    assert Nona().anonymize(text).text == masked
+
+
+@pytest.mark.parametrize(
+    ("text", "passes"),
+    [
+        ("carte 4242 4242 4242 4242 22 123 456", 2),
+        ("carte 4242 4242 4242 4242, merci. tel 22 123 456", 1),
+        ("rien du tout", 1),
+    ],
+)
+def test_phones_are_searched_again_only_beside_another_number(
+    text: str, passes: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    detect = PhoneRecognizer.detect
+
+    def counting(self: PhoneRecognizer, doc: NormalizedDoc) -> list[Span]:
+        calls.append(doc.text)
+        return detect(self, doc)
+
+    monkeypatch.setattr(PhoneRecognizer, "detect", counting)
+    Nona().anonymize(text)
+    assert len(calls) == passes
 
 
 @pytest.mark.parametrize("policies", [{}, {EntityType.IBAN: Policy.KEEP}])

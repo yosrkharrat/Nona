@@ -41,6 +41,10 @@ but no value went upstream (#87). The second pass only searches what no first-pa
 takes the resolver's pick away from a value found before. But a CIN, found by its cue alone, gives way to a
 longer value that holds it whole: `carte41111111 11111111` is a card (#107).
 
+A phone next to another number, with no word between them (`TN59 … 8831 22 123 456`, `22123456-4242…`), is
+searched for once more with the values found so far blanked out (`_beside_numbers`, #107). That only adds
+phones, clear of every value found.
+
 A structured value's placeholder is never followed by a decimal digit, which restore would read as part of
 its number (`IP_ADDRESS_1` + `1` = `IP_ADDRESS_11`, another value): the span is widened over the digits right
 after it (`fe80::\u03011`, a match cut inside a character's cluster), up to the next span that isn't written
@@ -115,6 +119,7 @@ _GLUED_DIGITS = re.compile(
     r"(?<![^\W\d_])(?<![0-9])(?P<left>[^\W\d_]*)(?P<digits>[0-9](?:[ .\-/]?[0-9])*)"
     r"(?=(?P<right>[^\W\d_]*+)(?![0-9]))"
 )
+_NUMBER_GAP = 4  # characters libphonenumber lets stand between two groups of one number
 _GLUED_DIGITS_MIN = 4  # digits in the run: no personal value is shorter (`1.2.3.4`)
 
 
@@ -177,6 +182,35 @@ def _blanked(doc: NormalizedDoc, *, digits: bool = True) -> tuple[NormalizedDoc,
     if not glued:
         return None
     return NormalizedDoc(text, _apply(doc, mask), doc.origin), mask
+
+
+def _beside_numbers(doc: NormalizedDoc, found: Sequence[Span]) -> tuple[NormalizedDoc, bytearray] | None:
+    """`doc` with the structured values in `found` turned into `BLANK`, and their original characters; `None`
+    when no digit outside them sits next to a number among them, at most `_NUMBER_GAP` characters away on the
+    same line. libphonenumber reads `4242 4242 4242 4242 22 123 456` as one number, which is no phone, and
+    never tries the phone alone (#107). Linear in the text's length."""
+    text = doc.original
+    taken = bytearray(len(text))
+    numbers = [s for s in found if s.type not in _PROSE]
+    for s in numbers:
+        taken[s.start : s.end] = b"\x01" * len(s)
+
+    def digit_from(i: int, step: int) -> bool:
+        for _ in range(_NUMBER_GAP + 1):
+            if not 0 <= i < len(text) or text[i].isalpha() or text[i] in "\r\n":
+                return False
+            if text[i].isdecimal():
+                return not taken[i]
+            i += step
+        return False
+
+    if not any(
+        (text[s.end - 1].isdecimal() and digit_from(s.end, 1))
+        or (text[s.start].isdecimal() and digit_from(s.start - 1, -1))
+        for s in numbers
+    ):
+        return None
+    return NormalizedDoc(text, _apply(doc, taken), doc.origin), taken
 
 
 def _apply(doc: NormalizedDoc, mask: bytearray) -> str:
@@ -535,6 +569,20 @@ class Nona:
                     if s.type not in _PROSE
                     and not any(mask[s.start : s.end])
                     and not (cut[s.start] or cut[s.end])
+                )
+        beside = _beside_numbers(doc if blanked is None else blanked[0], found)
+        if beside is not None:
+            view, taken = beside
+            for recognizer in self._recognizers:
+                if EntityType.PHONE not in recognizer.supported_types:
+                    continue
+                try:
+                    with watch.recognizer(recognizer.name):
+                        more = recognizer.detect(view)
+                except Exception as exc:
+                    raise DetectorError(recognizer.name) from exc
+                found.extend(
+                    s for s in more if s.type is EntityType.PHONE and not any(taken[s.start : s.end])
                 )
         self._cache.put(key, found)
         return tuple(found)
