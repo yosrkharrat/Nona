@@ -38,8 +38,8 @@ first pass found. People, places and organizations aren't searched again: a name
 is often glued to a placeholder once masked (`PHONE_1PERSON_1`, `PERSON_1PHONE_1`, `CUSTOM_1PERSON_1`), or
 to letters on its left (`telPHONE_1`): restore doesn't write those back, so the reply keeps the placeholder,
 but no value went upstream (#87). What the second pass finds never cuts into a first-pass span: it lies clear
-of them, or holds them whole (the IBAN of `ibanTN59 1000…` holds the RIB the first pass finds, #107), so no
-part of a value found before is sent in clear.
+of them, or holds them whole (the IBAN of `ibanTN59 1000…` holds the RIB the first pass finds, #107). The
+longer value then wins, with its own policy, as it does when nothing is glued (`iban TN59 1000…`).
 
 A structured value's placeholder is never followed by a decimal digit, which restore would read as part of
 its number (`IP_ADDRESS_1` + `1` = `IP_ADDRESS_11`, another value): the span is widened over the digits right

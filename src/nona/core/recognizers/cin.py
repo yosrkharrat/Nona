@@ -48,11 +48,11 @@ CONTEXT = re.compile(rf"{_CUE}(?!\w)")
 # `national-id` can't push a number 5 tokens after `id` out of the window (#104).
 _ANY_CUE = re.compile(rf"(?=({CONTEXT.pattern}))")
 # A number glued to its cue, or joined to it by one `-`, `_`, `.` or `/`: `cin12345678`, `CIN-07311842`
-# (#107).
-# `_NUMBER` refuses those joiners, which are in dates, grouped phones and decimals: 8 digits right after a cue
-# are none of these, but for a compact date (`carte_20250312`), masked as after a space. Letters may follow
-# (`cin12345678abc`), as after `cin 12345678abc` on the second pass (`core/pipeline.py`), but not letters then
-# a digit: that is a key.
+# (#107). `_NUMBER` refuses those joiners, which are in dates, grouped phones and decimals: 8 digits right
+# after a cue are none of these, but for a compact date (`carte_20250312`), masked as after a space. Letters
+# may follow (`cin12345678abc`), as after `cin 12345678abc` on the second pass (`core/pipeline.py`), but not
+# letters then a digit: that is a key. The cue and the number then count as any other, so every result is the
+# one a space would give: in `carte-22123456 ref 07311842` the second number has its own label.
 _GLUED = re.compile(rf"(?P<cue>{_CUE})[ \t]*[-_./]?(?P<number>\d{{8}})(?=[^\W\d_]*+(?!\d))(?![.,/-]\d)")
 
 # Labels of other 8-digit numbers: order, invoice, parcel, tracking, receipt, reference. Only nouns that
