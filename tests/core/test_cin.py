@@ -71,6 +71,11 @@ def found(text: str) -> list[str]:
         ("cin12345678abc", ["12345678"]),  # letters after it, as in `cin 12345678abc` (#93)
         ("cin12345678_x", ["12345678"]),
         ("CIN-07311842 et 01234567", ["07311842", "01234567"]),
+        # ... and it counts as a cue and a number like any other: same results as with a space.
+        ("cin07311842 ou 01234567", ["07311842", "01234567"]),
+        ("01234567 ou cin07311842", ["01234567", "07311842"]),
+        ("CIN-07311842 facture 52930417", ["07311842"]),
+        ("cin07311842, commande 52930417", ["07311842"]),
         # A cue then two numbers: the second is left out when its own label sits right before it (#100).
         ("رقم بطاقة التعريف 07311842 و رقم الفاتورة 52930417", ["07311842"]),
         ("رقم بطاقة التعريف 07311842 والفاتورة 52930417", ["07311842"]),

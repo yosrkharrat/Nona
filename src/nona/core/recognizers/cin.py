@@ -49,10 +49,11 @@ CONTEXT = re.compile(rf"{_CUE}(?!\w)")
 _ANY_CUE = re.compile(rf"(?=({CONTEXT.pattern}))")
 # A number glued to its cue, or joined to it by one `-`, `_`, `.` or `/`: `cin12345678`, `CIN-07311842`
 # (#107).
-# `_NUMBER` refuses those joiners, which are in dates, grouped phones and decimals; right after a cue they are
-# none of these. Letters may follow (`cin12345678abc`), as after `cin 12345678abc` on the second pass
-# (`core/pipeline.py`), but not letters then a digit: that is a key. Only ever adds a number.
-_GLUED = re.compile(rf"{_CUE}[ \t]*[-_./]?(?P<number>\d{{8}})(?=[^\W\d_]*+(?!\d))(?![.,/-]\d)")
+# `_NUMBER` refuses those joiners, which are in dates, grouped phones and decimals: 8 digits right after a cue
+# are none of these, but for a compact date (`carte_20250312`), masked as after a space. Letters may follow
+# (`cin12345678abc`), as after `cin 12345678abc` on the second pass (`core/pipeline.py`), but not letters then
+# a digit: that is a key.
+_GLUED = re.compile(rf"(?P<cue>{_CUE})[ \t]*[-_./]?(?P<number>\d{{8}})(?=[^\W\d_]*+(?!\d))(?![.,/-]\d)")
 
 # Labels of other 8-digit numbers: order, invoice, parcel, tracking, receipt, reference. Only nouns that
 # can't be read another way, since a label that drops a real CIN leaks it: `de suivi`, not `suivi`;
@@ -97,9 +98,9 @@ class CinRecognizer:
 
     def detect(self, doc: NormalizedDoc) -> list[Span]:
         text = doc.text
-        glued = {m.span("number") for m in _GLUED.finditer(text)}
-        numbers = list(_NUMBER.finditer(text))
-        if not numbers and not glued:
+        glued = list(_GLUED.finditer(text))
+        numbers = sorted({m.span() for m in _NUMBER.finditer(text)} | {m.span("number") for m in glued})
+        if not numbers:
             return []
         starts = [m.start() for m in _WORD.finditer(text)]
 
@@ -107,19 +108,21 @@ class CinRecognizer:
             return bisect_left(starts, hi) - bisect_left(starts, lo)
 
         cued: set[int] = set()
-        first_after = [n.start() for n in numbers]
-        for cue in _ANY_CUE.finditer(text):
+        number_starts = [s for s, _ in numbers]
+        for start, end in {m.span(1) for m in _ANY_CUE.finditer(text)} | {m.span("cue") for m in glued}:
             # The whole cue must fit in the 5 tokens next to the number.
-            start, end = cue.span(1)
-            j = bisect_left(first_after, end)
+            j = bisect_left(number_starts, end)
             k = j
-            while k < len(numbers) and words(start, numbers[k].start()) <= WINDOW:
-                if k == j or not _own_label(text[numbers[k - 1].end() : numbers[k].start()]):
+            while k < len(numbers) and words(start, numbers[k][0]) <= WINDOW:
+                if k == j or not _own_label(text[numbers[k - 1][1] : numbers[k][0]]):
                     cued.add(k)
                 k += 1
             k = j - 1
-            while k >= 0 and words(numbers[k].end(), end) <= WINDOW:
+            while k >= 0 and words(numbers[k][1], end) <= WINDOW:
                 cued.add(k)
                 k -= 1
-        found = glued | {n.span() for i, n in enumerate(numbers) if i in cued}
-        return [to_span(doc, s, e, EntityType.NATIONAL_ID, 0.95, self.name) for s, e in sorted(found)]
+        return [
+            to_span(doc, s, e, EntityType.NATIONAL_ID, 0.95, self.name)
+            for i, (s, e) in enumerate(numbers)
+            if i in cued
+        ]
