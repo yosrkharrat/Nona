@@ -553,7 +553,12 @@ def test_arabic_look_ahead_spreads_listed_names_only() -> None:
             "CIN :\n-07311842\ntel :\n-22123456",
             "CIN :\n-NATIONAL_ID_1\ntel :\n-NATIONAL_ID_2",
         ),  # as after `- `
-        ("carte ref 2024A-12345678", "carte ref 2024A-12345678"),  # the second pass blanks the `A`
+        ("CIN 07311842A-01234567", "CIN NATIONAL_ID_1A-NATIONAL_ID_2"),  # the second pass blanks the `A`
+        (
+            "carte ref 2024A-12345678",
+            "carte ref 2024A-NATIONAL_ID_1",
+        ),  # ... here too: over-masks, never leaks
+        ("| CIN |-07311842|", "| CIN |-NATIONAL_ID_1|"),
         # ... not `07311842-22`, a French mobile, which sent the rest of the next phone
         ("CIN 07311842-22 123 456", "CIN NATIONAL_ID_1-PHONE_1"),
         ("cin07311842-22.123.456", "cinNATIONAL_ID_1-PHONE_1"),

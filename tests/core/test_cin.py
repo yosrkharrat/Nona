@@ -56,7 +56,7 @@ def found(text: str) -> list[str]:
         ("National ID card number of holder 07311842", ["07311842"]),
         ("cin one two three four 08123456", ["08123456"]),  # context exactly 5 tokens away
         ("CIN 08123456 et 01234567", ["08123456", "01234567"]),
-        # A number glued to its cue, or joined to it by one `-`, `_`, `.` or `/` (#107, #208).
+        # A number glued to its cue, or joined to it by one `_`, `.` or `/`, or one to three `-` (#107, #208).
         ("cin12345678", ["12345678"]),
         ("ma cin12345678 merci", ["12345678"]),
         ("cin_12345678", ["12345678"]),
@@ -66,6 +66,7 @@ def found(text: str) -> list[str]:
         ("c.i.n.07311842", ["07311842"]),
         ("CIN -07311842", ["07311842"]),
         ("CIN--07311842", ["07311842"]),
+        ("CIN---07311842", ["07311842"]),
         ("ID card-07311842", ["07311842"]),
         ("national-id card07311842", ["07311842"]),
         ("بطاقة12345678", ["12345678"]),  # noqa: RUF001

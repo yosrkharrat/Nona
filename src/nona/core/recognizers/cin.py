@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 from bisect import bisect_left
 
-from nona.core.boundaries import BLANK, INVISIBLE
+from nona.core.boundaries import INVISIBLE
 from nona.core.normalize import NormalizedDoc
 from nona.core.recognizers.phone import DATE_RANGE
 from nona.core.recognizers.span import to_span
@@ -24,11 +24,11 @@ from nona.core.types import EntityType, Span
 
 WINDOW = 5  # word tokens on each side
 
-# One to three dashes before it join it to a letter or a digit (`A-12345678`, `2024-12345678`), also to one
-# the second pass blanked (the `A` of `2024A-12345678`). Otherwise they are a bullet or a separator
-# (`-07311842` on its own line, #208). `_` after it hides nothing (#93).
-_JOINS = rf"[\w{re.escape(BLANK)}]"
-_NUMBER = re.compile(rf"(?<![\w.,/])(?<!{_JOINS}-)(?<!{_JOINS}--)(?<!{_JOINS}---)\d{{8}}(?![^\W_]|[.,/-]\d)")
+# One to three dashes before it join it to a letter or a digit (`A-12345678`, `2024-12345678`). Otherwise
+# they are a bullet or a separator (`-07311842` on its own line, #208). `_` after it hides nothing (#93).
+# The second pass blanks the `A` of `2024A-12345678`, which is then masked near a cue: refusing a dash after
+# a blank too would send the second CIN of `07311842A-01234567`.
+_NUMBER = re.compile(r"(?<![\w.,/])(?<!\w-)(?<!\w--)(?<!\w---)\d{8}(?![^\W_]|[.,/-]\d)")
 # Two whole numbers, 8 digits or more each, maybe grouped, joined by a dash: `07311842-22123456` (#208).
 # `_NUMBER` refuses a dash next to a digit, since one also groups the digits of a date, a card or a key, so
 # such a dash is read as a space. Not next to a shorter group (`12345678-9012`), nor between two dates.
