@@ -38,8 +38,9 @@ first pass found. People, places and organizations aren't searched again: a name
 is often glued to a placeholder once masked (`PHONE_1PERSON_1`, `PERSON_1PHONE_1`, `CUSTOM_1PERSON_1`), or
 to letters on its left (`telPHONE_1`): restore doesn't write those back, so the reply keeps the placeholder,
 but no value went upstream (#87). What the second pass finds never cuts into a first-pass span: it lies clear
-of them, or holds them whole (the IBAN of `ibanTN59 1000…` holds the RIB the first pass finds, #107). The
-longer value then wins, with its own policy, as it does when nothing is glued (`iban TN59 1000…`).
+of them, or holds them whole (the IBAN of `ibanTN59 1000…` holds the RIB the first pass finds, #107), but
+never a card, which stays redacted. The longer value then wins, with its own policy, as it does when nothing
+is glued (`iban TN59 1000…`).
 
 A structured value's placeholder is never followed by a decimal digit, which restore would read as part of
 its number (`IP_ADDRESS_1` + `1` = `IP_ADDRESS_11`, another value): the span is widened over the digits right
@@ -57,14 +58,14 @@ import copy
 import dataclasses
 import os
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from collections.abc import Mapping as AbcMapping
 from typing import TypedDict
 
 from nona.core.boundaries import BLANK, GLUED_PLACEHOLDER, NAME_TYPES, PROCLITICS
 from nona.core.cache import DetectionCache, cache_key, fingerprint
 from nona.core.canonical import canonical_tokens, compatible, name_words
-from nona.core.checksums import iban_valid
+from nona.core.checksums import iban_of_country, iban_valid
 from nona.core.normalize import DROPPED, NormalizedDoc, normalize
 from nona.core.observe import Stage, observer
 from nona.core.pseudonymize import (
@@ -177,6 +178,35 @@ def _blanked(doc: NormalizedDoc, *, digits: bool = True) -> tuple[NormalizedDoc,
     if not glued:
         return None
     return NormalizedDoc(text, _apply(doc, mask), doc.origin), mask
+
+
+def _beside(text: str, found: Sequence[Span], mask: bytearray) -> Callable[[Span], bool]:
+    """Which second-pass spans may join `found`, the first pass's: those clear of what was blanked (`mask`),
+    and of every first-pass span or holding whole each one they touch (`ibanTN59 1000…`: its RIB, #107). One
+    cutting into a first-pass span (an e-mail into a phone) would win the resolver and leave the rest of it in
+    clear. Two that hold a span are refused, as they would hide it behind their own policy:
+    - one that touches a card: redacted, it must not end up inside a value that isn't;
+    - an IBAN whose country or length is wrong: its two letters are the end of a word (`sa52…` in `visa52…`),
+      and mod 97 passes 1 in 97.
+    Linear in the text's length, plus each span's."""
+    taken = {(s.start, s.end) for s in found}
+    cut = bytearray(len(text) + 1)  # `cut[i]`: a first-pass span goes on across `i`
+    held = bytearray(len(text))
+    blocked = bytearray(mask)
+    for s in found:
+        cut[s.start + 1 : s.end] = b"\x01" * (len(s) - 1)
+        held[s.start : s.end] = b"\x01" * len(s)
+        if s.type is EntityType.CARD:
+            blocked[s.start : s.end] = b"\x01" * len(s)
+
+    def fits(s: Span) -> bool:
+        if any(blocked[s.start : s.end]) or cut[s.start] or cut[s.end] or (s.start, s.end) in taken:
+            return False
+        if s.type is EntityType.IBAN and any(held[s.start : s.end]):
+            return iban_of_country(normalize(s.text_in(text)).text)
+        return True
+
+    return fits
 
 
 def _apply(doc: NormalizedDoc, mask: bytearray) -> str:
@@ -510,14 +540,8 @@ class Nona:
                 raise DetectorError(recognizer.name) from exc
         blanked = _blanked(doc)
         if blanked is not None:
-            # Only clear of the first-pass spans, or holding whole every one it touches (`ibanTN59 1000…`: its
-            # RIB, #107): a longer span cutting into one (an e-mail into a phone) would win the resolver and
-            # leave the rest of it in clear. `cut[i]`: a first-pass span goes on across `i`.
             view, mask = blanked
-            taken = {(s.start, s.end) for s in found}
-            cut = bytearray(len(text) + 1)
-            for start, end in taken:
-                cut[start + 1 : end] = b"\x01" * (end - start - 1)
+            fits = _beside(text, found, mask)
             for recognizer in self._recognizers:
                 if not recognizer.supported_types - _PROSE:
                     continue
@@ -526,13 +550,7 @@ class Nona:
                         more = recognizer.detect(view)
                 except Exception as exc:
                     raise DetectorError(recognizer.name) from exc
-                found.extend(
-                    s
-                    for s in more
-                    if s.type not in _PROSE
-                    and not any(mask[s.start : s.end])
-                    and not (cut[s.start] or cut[s.end] or (s.start, s.end) in taken)
-                )
+                found.extend(s for s in more if s.type not in _PROSE and fits(s))
         self._cache.put(key, found)
         return tuple(found)
 

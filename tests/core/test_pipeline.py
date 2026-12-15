@@ -550,6 +550,31 @@ def test_a_value_glued_to_a_word_is_found(text: str, masked: str) -> None:
     assert Nona().anonymize(text).text == masked
 
 
+@pytest.mark.parametrize("policies", [{}, {EntityType.IBAN: Policy.KEEP}])
+@pytest.mark.parametrize(
+    ("text", "masked"),
+    [
+        ("visa52 4242 4242 4242 4242", "visa52 [CARD]"),  # `sa52 4242…` passes mod 97
+        ("carte31 4242 4242 4242 4242", "carte31 [CARD]"),  # `te31 4242…` too
+        ("achat60 4242 4242 4242 4242", "achat60 [CARD]"),  # ... and `AT` is a country, with that length
+    ],
+)
+def test_a_card_stays_redacted_when_the_word_before_it_reads_as_an_iban(
+    policies: dict[EntityType, Policy], text: str, masked: str
+) -> None:
+    """Security review of #210: the IBAN read from the end of the glued word held the whole card and replaced
+    it, so the card entered the mapping, and went upstream with `IBAN: keep`."""
+    result = Nona(policies={**DEFAULT_POLICIES, **policies}).anonymize(text)
+    assert result.text == masked
+    assert result.entities == ()
+
+
+def test_a_word_read_as_an_iban_never_replaces_what_was_found() -> None:
+    """`ib14242 42424242` passes mod 97, but no country is IB: with `IBAN: keep`, the phone went in clear."""
+    n = Nona(policies={**DEFAULT_POLICIES, EntityType.IBAN: Policy.KEEP})
+    assert n.anonymize("rib14242 42424242").text == "rib14242 PHONE_1"
+
+
 def test_a_denylist_term_glued_to_a_typed_placeholder_is_found() -> None:
     assert (
         Nona(denylist=["projet zeta"]).anonymize("le projet zetaPERSON_1 ok").text == "le CUSTOM_1PERSON_1 ok"
