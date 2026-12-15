@@ -515,8 +515,9 @@ class Nona:
             # (module docstring): `cut[i]` says one goes on across `i`.
             view, mask = blanked
             cut = bytearray(len(text) + 1)
+            cins = {(s.start, s.end) for s in found if s.type is EntityType.NATIONAL_ID}
             for s in found:
-                if s.type is EntityType.NATIONAL_ID:
+                if (s.start, s.end) in cins:  # the CIN, or a phone on the same digits, which it beats
                     cut[s.start + 1 : s.end] = b"\x01" * (len(s) - 1)
                 else:
                     mask[s.start : s.end] = b"\x01" * len(s)

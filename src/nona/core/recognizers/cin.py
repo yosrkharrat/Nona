@@ -53,7 +53,7 @@ _ANY_CUE = re.compile(rf"(?=({CONTEXT.pattern}))")
 # may follow (`cin12345678abc`), as after `cin 12345678abc` on the second pass (`core/pipeline.py`), but not
 # letters then a digit: that is a key. The cue and the number then count as any other, so every result is the
 # one a space would give: in `carte-22123456 ref 07311842` the second number has its own label.
-_GLUED = re.compile(rf"(?P<cue>{_CUE})[ \t]*[-_./]?(?P<number>\d{{8}})(?=[^\W\d_]*+(?!\d))(?![.,/-]\d)")
+_GLUED = re.compile(rf"(?P<cue>{_CUE})(?:[ \t]*[-_./])?(?P<number>\d{{8}})(?=[^\W\d_]*+(?!\d))(?![.,/-]\d)")
 
 # Labels of other 8-digit numbers: order, invoice, parcel, tracking, receipt, reference. Only nouns that
 # can't be read another way, since a label that drops a real CIN leaks it: `de suivi`, not `suivi`;

@@ -548,6 +548,8 @@ def test_arabic_look_ahead_spreads_listed_names_only() -> None:
         ("ibanFR31 3444 2450 6267 1466 6297 677", "ibanIBAN_1"),  # some of its groups read as a card
         # #107: a longer value that holds the CIN whole replaces it, but not a phone
         ("carte41111111 11111111", "carte[CARD]"),
+        ("carte42342432 97178960", "carte[CARD]"),  # its second half is a phone too
+        ("CIN 07311842A, réf 01234567", "CIN NATIONAL_ID_1A, réf NATIONAL_ID_2"),  # not glued: as before
         ("tel22123456 98100004", "telPHONE_1 PHONE_2"),  # 16 digits that pass Luhn
         ("cin07311842 a@x.com", "cinNATIONAL_ID_1 EMAIL_1"),
     ],
