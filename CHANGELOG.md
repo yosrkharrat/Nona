@@ -54,9 +54,10 @@ workflow checks before it builds anything.
   after the dash (`Mes CIN :`, then `-07311842` on its own line), `CIN : -07311842`, `CIN (-07311842)`. So was
   one joined to its cue by two or three dashes (`CIN--07311842`). Both are masked now, as in a list with `- `,
   `*` or `•`. A dash after a letter or a digit still joins (`A-12345678`, `2024-12345678`), but not after
-  letters glued to digits (`2024A-12345678`). As after `- `, any 8 digits after such a dash near a cue count
-  as a CIN: a phone (`tel :`, then `-22123456`), an order number or a negative amount near `carte` (`carte,
-  commande -24176705`) ([#208](https://github.com/yosrkharrat/Nona/issues/208)). Dev counts are unchanged.
+  letters that follow 4 digits or more (`2024A-12345678`). As after `- `, any 8 digits after such a dash near
+  a cue count as a CIN: a phone (`tel :`, then `-22123456`), an order number or a negative amount near `carte`
+  (`carte, commande -24176705`) ([#208](https://github.com/yosrkharrat/Nona/issues/208)). Dev counts are
+  unchanged.
 
 ## [0.1.2] - 2026-12-14
 
