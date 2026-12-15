@@ -24,13 +24,15 @@ from nona.core.types import EntityType, Span
 
 WINDOW = 5  # word tokens on each side
 
-_NUMBER = re.compile(r"(?<![\w.,/-])\d{8}(?![^\W_]|[.,/-]\d)")  # `_` after it hides nothing (#93)
+# A dash before it joins it to a letter or a digit (`A-12345678`, `2024-12345678`), or is a bullet or a
+# separator (`-07311842` on its own line, #208). `_` after it hides nothing (#93).
+_NUMBER = re.compile(r"(?<![\w.,/])(?<!\w-)(?<!\w--)(?<!\w---)\d{8}(?![^\W_]|[.,/-]\d)")
 # Two whole numbers, 8 digits or more each, maybe grouped, joined by a dash: `07311842-22123456` (#208).
 # `_NUMBER` refuses a dash next to a digit, since one also groups the digits of a date, a card or a key, so
 # such a dash is read as a space. Not next to a shorter group (`12345678-9012`), nor between two dates.
 _WHOLE = r"\d(?:[ .]?\d){7}"
 _SHORT_THEN_LONG = r"(?!00\d)\d{1,7}[ .]\d{8}"  # `24 24112003`: two numbers (`00216 98100004` is one)
-_JOINED = re.compile(rf"(?P<left>{_WHOLE})(?P<dash> ?-{{1,3}})(?={_WHOLE})(?!{_SHORT_THEN_LONG})")
+_JOINED = re.compile(rf"(?P<left>{_WHOLE})(?P<dash>-{{1,3}})(?={_WHOLE})(?!{_SHORT_THEN_LONG})")
 _WORD = re.compile(r"\w+")
 # Matched on the normalized (lower-case) view. `carte` alone is in the list on purpose (deep dive A): a bank
 # card number is 13-19 digits, so it can't be mistaken for 8. A missed cue leaks the CIN (#104), so the words

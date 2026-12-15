@@ -96,6 +96,18 @@ def found(text: str) -> list[str]:
         ("CIN 07311842-00216 98100004", ["07311842", "98100004"]),
         # A label covers the number right after it only, as with a space: over-masks, never leaks.
         ("CIN 07311842, commande 52930417-52930418", ["07311842", "52930418"]),
+        # A dash with no letter or digit before it is a bullet, not a joiner (#208).
+        ("Mes CIN :\n-07311842\n-01234567", ["07311842", "01234567"]),
+        ("Mes CIN :\r\n\t-07311842\r\n\t-01234567", ["07311842", "01234567"]),
+        ("-07311842\n-01234567\nce sont nos CIN", ["07311842", "01234567"]),
+        ("CIN\n--07311842", ["07311842"]),
+        ("CIN : -07311842", ["07311842"]),
+        ("CIN:-07311842", ["07311842"]),
+        ("CIN (-07311842)", ["07311842"]),
+        ("CIN 07311842  -01234567", ["07311842", "01234567"]),
+        ("بطاقة :\n-٠٧٣١١٨٤٢", ["٠٧٣١١٨٤٢"]),
+        ("CIN :\n-07311842\n-commande 52930417", ["07311842"]),
+        ("CIN :\n-07311842-01234567", ["07311842", "01234567"]),
         # A cue then two numbers: the second is left out when its own label sits right before it (#100).
         ("رقم بطاقة التعريف 07311842 و رقم الفاتورة 52930417", ["07311842"]),
         ("رقم بطاقة التعريف 07311842 والفاتورة 52930417", ["07311842"]),
@@ -166,6 +178,12 @@ def test_cin_found(text: str, expected: list[str]) -> None:
         "cin-12345678-9012",  # one group of a longer number
         "carte 12345678-9012-3456",
         "carte 2024-12345678",  # a reference
+        "carte 2024--12345678",
+        "carte ref A-12345678",
+        "carte ref_-12345678",
+        "carte :\n-12345678-9012",  # a list of longer numbers
+        "carte :\n-20251201-20251231",
+        "carte, solde -12345678,50",
         "carte 12345678-24 ou 24",
         "carte 12345678-1234-1234-1234-123456789012",  # a UUID
         "carte du 20251201-20251231",  # two dates

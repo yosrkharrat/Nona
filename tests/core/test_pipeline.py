@@ -547,6 +547,8 @@ def test_arabic_look_ahead_spreads_listed_names_only() -> None:
         ("22123456-07311842 CIN", "NATIONAL_ID_1-NATIONAL_ID_2 CIN"),
         ("CIN 07311842-01234567abc", "CIN NATIONAL_ID_1-NATIONAL_ID_2abc"),
         ("CIN 07311842-0612345678", "CIN NATIONAL_ID_1-PHONE_1"),
+        ("CIN et tel :\n-07311842\n-22 123 456", "CIN et tel :\n-NATIONAL_ID_1\n-PHONE_1"),
+        ("CIN :\n-07311842-22 123 456", "CIN :\n-NATIONAL_ID_1-PHONE_1"),
         # ... not `07311842-22`, a French mobile, which sent the rest of the next phone
         ("CIN 07311842-22 123 456", "CIN NATIONAL_ID_1-PHONE_1"),
         ("cin07311842-22.123.456", "cinNATIONAL_ID_1-PHONE_1"),

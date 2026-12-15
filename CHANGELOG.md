@@ -50,6 +50,11 @@ workflow checks before it builds anything.
   number, a date with slashes or a phone with dashes of its own (`CIN 07311842-2020`,
   `CIN 07311842-22-123-456`), or to any number by `.`, `,` or `/`
   ([#208](https://github.com/yosrkharrat/Nona/issues/208)). Dev counts are unchanged.
+- A CIN right after a dash was sent in clear even when the dash joined it to nothing: a list with no space after
+  the dash (`Mes CIN :`, then `-07311842` on its own line), `CIN : -07311842`, `CIN (-07311842)`. It is masked
+  now, as in a list with `- `, `*` or `•`. A dash after a letter or a digit still joins (`A-12345678`,
+  `2024-12345678`). An 8-digit negative amount near `carte` is masked too (`carte, solde -12345678`)
+  ([#208](https://github.com/yosrkharrat/Nona/issues/208)). Dev counts are unchanged.
 
 ## [0.1.2] - 2026-12-14
 
