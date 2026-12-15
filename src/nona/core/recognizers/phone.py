@@ -75,7 +75,7 @@ _DASHED = re.compile(rf"(?<![^\W_])({_DIGITS})[-\u2010\u2212]{{1,3}}(?=({_DIGITS
 # `20251201`, `2025.12.01`, `01.12.2025`, at the end of the first side and at the start of the second.
 _MONTH, _DAY, _YEAR = "(?:0[1-9]|1[0-2])", "(?:0[1-9]|[12][0-9]|3[01])", "(?:19|20)[0-9]{2}"
 _DATE = rf"(?:{_YEAR}[ .]?{_MONTH}[ .]?{_DAY}|{_DAY}[ .]?{_MONTH}[ .]?{_YEAR})"
-DATE_RANGE = re.compile(rf"(?<![0-9])(?P<left>{_DATE})[-\u2010\u2212]+{_DATE}(?![0-9])")
+DATE_RANGE = re.compile(rf"(?<![0-9])(?P<left>{_DATE})[-\u2010\u2212]+(?={_DATE}(?![0-9]))")
 
 
 class PhoneRecognizer:

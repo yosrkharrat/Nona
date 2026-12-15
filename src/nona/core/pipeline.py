@@ -42,9 +42,10 @@ takes the resolver's pick away from a value found before. But a CIN, found by it
 longer value that holds it whole: `carte41111111 11111111` is a card (#107).
 
 A phone next to another number, with no word between them (`TN59 … 8831 22 123 456`, `22123456-4242…`), is
-searched for once more with the values found so far blanked out (`_beside_numbers`, #107). That only adds
-phones, clear of every value found. One right against the value before it (`06 12 34 56 78(71) 234 567`) isn't
-written back by restore, as above.
+searched for once more with the values found so far blanked out (`_beside_numbers`, #107). That adds phones,
+clear of every value found. It drops one only when that phone held a CIN and the first digits of another
+phone, found in its place (`07311842-22` in `CIN 07311842-22 123 456`, #208). One right against the value
+before it (`06 12 34 56 78(71) 234 567`) isn't written back by restore, as above.
 
 A structured value's placeholder is never followed by a decimal digit, which restore would read as part of
 its number (`IP_ADDRESS_1` + `1` = `IP_ADDRESS_11`, another value): the span is widened over the digits right

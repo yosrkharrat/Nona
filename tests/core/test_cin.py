@@ -93,6 +93,9 @@ def found(text: str) -> list[str]:
         ("CIN 07311842-20200312", ["07311842", "20200312"]),  # only one of them reads as a date
         ("CIN 07311842-22123456, commande 52930417", ["07311842", "22123456"]),
         ("CIN 07311842-22123456,50", ["07311842"]),
+        ("CIN 07311842-00216 98100004", ["07311842", "98100004"]),
+        # A label covers the number right after it only, as with a space: over-masks, never leaks.
+        ("CIN 07311842, commande 52930417-52930418", ["07311842", "52930418"]),
         # A cue then two numbers: the second is left out when its own label sits right before it (#100).
         ("رقم بطاقة التعريف 07311842 و رقم الفاتورة 52930417", ["07311842"]),
         ("رقم بطاقة التعريف 07311842 والفاتورة 52930417", ["07311842"]),
@@ -167,6 +170,7 @@ def test_cin_found(text: str, expected: list[str]) -> None:
         "carte 12345678-1234-1234-1234-123456789012",  # a UUID
         "carte du 20251201-20251231",  # two dates
         "carte du 01122025-31122025",
+        "carte du 20251201-20251231-20260115",  # three
         "medecin12345678",  # `cin` is only the end of the word
         "cinq12345678",
         "NATIONAL_ID_12345678",  # a placeholder's name is not a cue
