@@ -584,6 +584,10 @@ def test_a_value_glued_to_a_word_is_found(text: str, masked: str) -> None:
         ("10.0.0.1 22 123 456", "IP_ADDRESS_1 PHONE_1"),
         ("carte4242424242424242 22 123 456", "carte[CARD] PHONE_1"),  # the card is found on the second pass
         ("22 123 456 4242 4242 4242 4242 98 100 004", "PHONE_1 [CARD] PHONE_2"),
+        # a phone whose first digits are glued to a name is left: it would win over the name, and send it
+        ("M. Zorgati22 123 456 4242 4242 4242 4242", "M. PERSON_1 123 456 [CARD]"),
+        ("contact Sami22 123 456 - 98100004", "contact PERSON_1 123 456 - PHONE_1"),
+        ("Ahmed22 123 456\nCarte 4242 4242 4242 4242 12/27", "PERSON_1 123 456\nCarte [CARD] 12/27"),
         # nothing more to find
         ("carte 4242 4242 4242 4242 12/27 123", "carte [CARD] 12/27 123"),
         ("iban TN59 1000 6035 1835 9847 8831 1500 dt", "iban IBAN_1 1500 dt"),

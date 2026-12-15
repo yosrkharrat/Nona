@@ -185,14 +185,17 @@ def _blanked(doc: NormalizedDoc, *, digits: bool = True) -> tuple[NormalizedDoc,
 
 
 def _beside_numbers(doc: NormalizedDoc, found: Sequence[Span]) -> tuple[NormalizedDoc, bytearray] | None:
-    """`doc` with the structured values in `found` turned into `BLANK`, and their original characters; `None`
-    when no digit outside them sits next to a number among them, at most `_NUMBER_GAP` characters away on the
-    same line. libphonenumber reads `4242 4242 4242 4242 22 123 456` as one number, which is no phone, and
-    never tries the phone alone (#107). Linear in the text's length."""
+    """`doc` with the structured values in `found` turned into `BLANK`, and the original characters of every
+    span in `found`, names included: a phone found on that view may touch none of them (`Zorgati22 123 456` is
+    a name). `None` when no digit outside them sits next to a number among them, at most `_NUMBER_GAP`
+    characters away on the same line. libphonenumber reads `4242 4242 4242 4242 22 123 456` as one number,
+    which is no phone, and never tries the phone alone (#107). Linear in the text's length."""
     text = doc.original
-    taken = bytearray(len(text))
+    hidden, taken = bytearray(len(text)), bytearray(len(text))
     numbers = [s for s in found if s.type not in _PROSE]
     for s in numbers:
+        hidden[s.start : s.end] = b"\x01" * len(s)
+    for s in found:
         taken[s.start : s.end] = b"\x01" * len(s)
 
     def digit_from(i: int, step: int) -> bool:
@@ -210,7 +213,7 @@ def _beside_numbers(doc: NormalizedDoc, found: Sequence[Span]) -> tuple[Normaliz
         for s in numbers
     ):
         return None
-    return NormalizedDoc(text, _apply(doc, taken), doc.origin), taken
+    return NormalizedDoc(text, _apply(doc, hidden), doc.origin), taken
 
 
 def _apply(doc: NormalizedDoc, mask: bytearray) -> str:
