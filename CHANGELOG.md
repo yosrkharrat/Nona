@@ -34,7 +34,8 @@ workflow checks before it builds anything.
   its end is still sent ([#107](https://github.com/yosrkharrat/Nona/issues/107), second part). Dev counts are
   unchanged.
 - A phone right before or after another number (a card, an IBAN, a RIB, a CIN, an IP address), with only spaces or
-  a dash between them, was sent in clear: `iban TN59 … 8831 22 123 456`, `tel 22123456-4242 …`. It is masked now
+  a dash between them, was sent in clear: `iban TN59 … 8831 22 123 456`, `tel 22123456-4242 …`. It is masked now,
+  except after a CIN and a bare dash ([#208](https://github.com/yosrkharrat/Nona/issues/208))
   ([#107](https://github.com/yosrkharrat/Nona/issues/107), third part). Dates that read as a phone on their own
   ([#105](https://github.com/yosrkharrat/Nona/issues/105)) now do next to another number too. Dev counts are
   unchanged.
