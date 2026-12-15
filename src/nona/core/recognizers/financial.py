@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterable, Iterator
 
-from nona.core.checksums import compact, iban_valid, luhn_valid, tn_rib_valid
+from nona.core.checksums import compact, iban_of_country, iban_valid, luhn_valid, tn_rib_valid
 from nona.core.normalize import NormalizedDoc
 from nona.core.recognizers.span import to_span
 from nona.core.types import EntityType, Span
@@ -22,11 +22,10 @@ from nona.core.types import EntityType, Span
 _ALNUM = re.compile(r"[a-z0-9]+")
 _DIGITS = re.compile(r"[0-9]+")
 _SEPARATORS = frozenset(" -")
-# The word `iban` glued in front of an IBAN (`ibanNL91ABNA…`, #107). No other word: the country code may be
-# the end of it (`visa52 4242…`, `accountNo4242…`), and mod 97 passes 1 in 97.
-# Nor `ibanNo1581…`, `ibanNr…`, which mean a number: a Norwegian IBAN is left to the second pass
-# (`core/pipeline.py`).
-_IBAN_WORD = re.compile(r"(?:iban|[اآأإ]يبان)(?!n[or])(?=[a-z]{2}[0-9]{2})")
+# The word `iban` glued in front of an IBAN (`ibanNL91ABNA…`, #107). No other word, and only with a country's
+# code and length: those two letters may be the end of a word (`visa52 4242…`, `ibanNo1581…`), and mod 97
+# passes 1 in 97.
+_IBAN_WORD = re.compile(r"(?:iban|[اآأإ]يبان)(?=[a-z]{2}[0-9]{2})")
 _MAX_RUN = 42  # longest IBAN (34) with a separator every 4 characters
 
 
@@ -122,7 +121,7 @@ class IbanRecognizer:
         glued = [m.end() for m in _IBAN_WORD.finditer(doc.text)]
         return [
             *_scan(doc, _ALNUM, _iban, EntityType.IBAN, self.name),
-            *_scan(doc, _ALNUM, _iban, EntityType.IBAN, self.name, glued),
+            *_scan(doc, _ALNUM, iban_of_country, EntityType.IBAN, self.name, glued),
         ]
 
 

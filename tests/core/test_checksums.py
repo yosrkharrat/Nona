@@ -3,7 +3,14 @@ from __future__ import annotations
 import pytest
 
 from nona.bench.generate import TEST_CARDS
-from nona.core.checksums import compact, iban_check_digits, iban_valid, luhn_valid, tn_rib_valid
+from nona.core.checksums import (
+    compact,
+    iban_check_digits,
+    iban_of_country,
+    iban_valid,
+    luhn_valid,
+    tn_rib_valid,
+)
 
 
 @pytest.mark.parametrize("number", TEST_CARDS)
@@ -60,3 +67,19 @@ def test_tn_rib() -> None:
 
 def test_compact() -> None:
     assert compact("TN59 1000-6035\t1835") == "TN59100060351835"
+
+
+@pytest.mark.parametrize(
+    ("iban", "known"),
+    [
+        ("TN59 1000 6035 1835 9847 8831", True),
+        ("nl91abna0417164300", True),
+        ("GB82 WEST 1234 5698 7654 32", True),
+        ("rd4622436890898261", False),  # mod 97 passes, but no country is RD
+        ("sa52 4242 4242 4242 4242", False),  # mod 97 passes, but a Saudi IBAN has 24 characters
+        ("TN58 1000 6035 1835 9847 8831", False),  # wrong check digits
+        ("", False),
+    ],
+)
+def test_iban_of_country_wants_a_known_country_and_its_length(iban: str, known: bool) -> None:
+    assert iban_of_country(iban) is known

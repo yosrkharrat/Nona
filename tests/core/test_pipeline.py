@@ -544,11 +544,11 @@ def test_arabic_look_ahead_spreads_listed_names_only() -> None:
         ("ibanTN59 1000 6035 1835 9847 8831 2 rue X", "ibanIBAN_1 2 rue X"),
         ("ibanNL91ABNA0417164300 ok", "ibanIBAN_1 ok"),
         ("ibanNo1581 9332 9937 7196 8592", "ibanNoRIB_1"),  # `No`: number, though `no1581…` passes mod 97
-        ("ibanNO9386011117947", "ibanIBAN_1"),  # Norway, on the second pass
+        ("ibanNO9386011117947", "ibanIBAN_1"),
         ("ibanFR31 3444 2450 6267 1466 6297 677", "ibanIBAN_1"),  # some of its groups read as a card
-        # #107: a value that holds the whole of what the first pass found (a CIN, a phone) replaces it
-        ("carte55555555 55554444", "carte[CARD]"),
+        # #107: a longer value that holds the CIN whole replaces it, but not a phone
         ("carte41111111 11111111", "carte[CARD]"),
+        ("tel22123456 98100004", "telPHONE_1 PHONE_2"),  # 16 digits that pass Luhn
         ("cin07311842 a@x.com", "cinNATIONAL_ID_1 EMAIL_1"),
     ],
 )
@@ -565,6 +565,8 @@ def test_a_value_glued_to_a_word_is_found(text: str, masked: str) -> None:
         ("carte31 4242 4242 4242 4242", "carte31 [CARD]"),  # `te31 4242…` too
         ("accountNo4242424242001842", "accountNo[CARD]"),
         ("ibanNo4242424242001842", "ibanNo[CARD]"),
+        ("ibanCB96 4242 4242 4242 4242", "ibanCB96 [CARD]"),  # no country is CB
+        ("ibanFR21 4242 4242 4242 4242", "ibanFR21 [CARD]"),  # a French IBAN has 27 characters
         ("achat60 4242 4242 4242 4242", "achat60 [CARD]"),  # ... and `AT` is a country, with that length
     ],
 )
@@ -582,6 +584,12 @@ def test_a_word_read_as_an_iban_never_replaces_what_was_found() -> None:
     """`ib14242 42424242` passes mod 97, but no country is IB: with `IBAN: keep`, the phone went in clear."""
     n = Nona(policies={**DEFAULT_POLICIES, EntityType.IBAN: Policy.KEEP})
     assert n.anonymize("rib14242 42424242").text == "rib14242 PHONE_1"
+
+
+def test_a_rib_read_by_chance_never_replaces_the_phones_it_holds() -> None:
+    """Review of #210: 20 digits that pass mod 97, with `RIB: keep`, sent two phones in clear."""
+    n = Nona(policies={**DEFAULT_POLICIES, EntityType.RIB: Policy.KEEP})
+    assert n.anonymize("no22368877 59135172 7517-").text == "noPHONE_1 PHONE_2 7517-"
 
 
 def test_a_denylist_term_glued_to_a_typed_placeholder_is_found() -> None:
