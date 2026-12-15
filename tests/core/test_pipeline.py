@@ -536,6 +536,12 @@ def test_arabic_look_ahead_spreads_listed_names_only() -> None:
         ("commande22123456", "commande22123456"),  # an order cue glued: an order number, as after a space
         ("ref22123456abc", "ref22123456abc"),
         ("iPhone15 pro", "iPhone15 pro"),
+        # #107: two phones joined by a dash, glued to a word
+        ("tel98100004-22123457", "telPHONE_1-PHONE_2"),
+        ("98100004-22123457abc", "PHONE_1-PHONE_2abc"),
+        ("98100004-22123457PERSON_1", "PHONE_1-PHONE_2PERSON_1"),
+        ("carte 42342432-97178960", "carte [CARD]"),  # 16 digits that pass Luhn stay a card
+        ("commande 98100004-22123457", "commande 98100004-PHONE_1"),  # as `commande 98100004 - 22123457`
         # #107: a CIN glued to its cue
         ("cin12345678", "cinNATIONAL_ID_1"),
         ("CIN-07311842 merci", "CIN-NATIONAL_ID_1 merci"),

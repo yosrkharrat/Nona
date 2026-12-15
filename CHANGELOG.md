@@ -39,6 +39,9 @@ workflow checks before it builds anything.
   ([#107](https://github.com/yosrkharrat/Nona/issues/107), third part). Dates that read as a phone on their own
   ([#105](https://github.com/yosrkharrat/Nona/issues/105)) now do next to another number too. Dev counts are
   unchanged.
+- Two phones joined by a dash with no space (`98100004-22123457`, `98 100 004-22 123 457`) were both sent in
+  clear. They are masked now, unless both read as dates (`20251201-20251231`)
+  ([#107](https://github.com/yosrkharrat/Nona/issues/107), fourth part). Dev counts are unchanged.
 
 ## [0.1.2] - 2026-12-14
 

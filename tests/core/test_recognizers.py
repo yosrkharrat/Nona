@@ -84,6 +84,40 @@ def test_email_not_found(text: str) -> None:
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
+        ("tel 98100004-22123457 ok", ["98100004", "22123457"]),
+        ("tel 98 100 004-22 123 457", ["98 100 004", "22 123 457"]),
+        ("98.100.004-22.123.457", ["98.100.004", "22.123.457"]),
+        ("06 12 34 56 78-06 98 76 54 32", ["06 12 34 56 78", "06 98 76 54 32"]),
+        ("+216 98 100 004-22 123 457", ["+216 98 100 004", "22 123 457"]),
+        ("98100004-22123457-55123456", ["98100004", "22123457", "55123456"]),
+        ("98100004--22123457", ["98100004", "22123457"]),
+        ("98100004\u201022123457", ["98100004", "22123457"]),  # hyphen
+        ("98100004\u201122123457", ["98100004", "22123457"]),  # non-breaking hyphen
+        ("98100004\u221222123457", ["98100004", "22123457"]),  # minus sign
+        ("98100004-22123457 34 rue X", ["98100004", "22123457"]),
+        ("71 234 567-80 100 000", ["71 234 567"]),  # a toll-free number is a phone, but nobody's
+        # a dash inside one phone
+        ("22-123-456", ["22-123-456"]),
+        # not two phones: one side isn't one
+        ("ref 2024-98100004", []),
+        ("98100004-2026", []),
+        ("5555-5555-2222-3333", []),
+        ("12345678-98100004", []),
+        ("rapport_20251201-20251231.pdf", []),  # a range of dates, though each reads as a Tunisian mobile
+        ("20251201-20259931", ["20251201", "20259931"]),
+        # glued to a word: left to the second pass (`core/pipeline.py`)
+        ("tel98100004-22123457", []),
+        ("98100004-22123457abc", []),
+    ],
+)
+def test_two_phones_joined_by_a_dash(text: str, expected: list[str]) -> None:
+    """#107: libphonenumber never splits at a bare dash, which also groups the digits of one phone."""
+    assert found(PhoneRecognizer(), text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
         ("nomrou 22 123 456", ["22 123 456"]),
         ("tel 22.123.456 ok", ["22.123.456"]),
         ("a3tih 22123456", ["22123456"]),

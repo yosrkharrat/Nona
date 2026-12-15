@@ -91,10 +91,10 @@ Full results, by language and entity type: [results/README.md](results/README.md
 leak rate under 100% still means some personal data gets through, and context (a job title, a rare event) can
 identify someone without any name ([threat model](docs/design/01-requirements.md)). Known ways it fails today:
 
-- Values glued to other text can still leak: two phones, or a national ID and a number, joined by `-`
-  (`98100004-22123457`, `CIN 07311842-22123456`), an IP address or a national ID and a number joined by `.`, an
-  e-mail and a number (`a@x.com22123456`), a national ID or an IBAN glued to some words (`CIN no.07311842`,
-  `bicNL91ABNA…`) ([#107](https://github.com/yosrkharrat/Nona/issues/107),
+- Values glued to other text can still leak: a national ID joined to a number by `-` or `.`
+  (`CIN 07311842-22123456`), an IP address joined to one by `.`, an e-mail and a number (`a@x.com22123456`), a
+  national ID or an IBAN glued to some words (`CIN no.07311842`, `bicNL91ABNA…`). So can three or more numbers in
+  a row with only spaces between them ([#107](https://github.com/yosrkharrat/Nona/issues/107),
   [#208](https://github.com/yosrkharrat/Nona/issues/208)).
 - Names: a lowercase part next to a found name can leak
   ([#83](https://github.com/yosrkharrat/Nona/issues/83)), and one model span holding two people gets one
