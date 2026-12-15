@@ -51,9 +51,11 @@ workflow checks before it builds anything.
   `CIN 07311842-22-123-456`), or to any number by `.`, `,` or `/`
   ([#208](https://github.com/yosrkharrat/Nona/issues/208)). Dev counts are unchanged.
 - A CIN right after a dash was sent in clear even when the dash joined it to nothing: a list with no space after
-  the dash (`Mes CIN :`, then `-07311842` on its own line), `CIN : -07311842`, `CIN (-07311842)`. It is masked
-  now, as in a list with `- `, `*` or `•`. A dash after a letter or a digit still joins (`A-12345678`,
-  `2024-12345678`). An 8-digit negative amount near `carte` is masked too (`carte, solde -12345678`)
+  the dash (`Mes CIN :`, then `-07311842` on its own line), `CIN : -07311842`, `CIN (-07311842)`. So was one
+  joined to its cue by two or three dashes (`CIN--07311842`). Both are masked now, as in a list with `- `, `*` or
+  `•`. A dash after a letter or a digit still joins (`A-12345678`, `2024-12345678`). As after `- `, any 8 digits
+  after such a dash near a cue count as a CIN: a phone (`tel :`, then `-22123456`), an order number or a negative
+  amount near `carte` (`carte, commande -24176705`)
   ([#208](https://github.com/yosrkharrat/Nona/issues/208)). Dev counts are unchanged.
 
 ## [0.1.2] - 2026-12-14

@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 from bisect import bisect_left
 
-from nona.core.boundaries import INVISIBLE
+from nona.core.boundaries import BLANK, INVISIBLE
 from nona.core.normalize import NormalizedDoc
 from nona.core.recognizers.phone import DATE_RANGE
 from nona.core.recognizers.span import to_span
@@ -24,9 +24,11 @@ from nona.core.types import EntityType, Span
 
 WINDOW = 5  # word tokens on each side
 
-# A dash before it joins it to a letter or a digit (`A-12345678`, `2024-12345678`), or is a bullet or a
-# separator (`-07311842` on its own line, #208). `_` after it hides nothing (#93).
-_NUMBER = re.compile(r"(?<![\w.,/])(?<!\w-)(?<!\w--)(?<!\w---)\d{8}(?![^\W_]|[.,/-]\d)")
+# One to three dashes before it join it to a letter or a digit (`A-12345678`, `2024-12345678`), also to one
+# the second pass blanked (the `A` of `2024A-12345678`). Otherwise they are a bullet or a separator
+# (`-07311842` on its own line, #208). `_` after it hides nothing (#93).
+_JOINS = rf"[\w{re.escape(BLANK)}]"
+_NUMBER = re.compile(rf"(?<![\w.,/])(?<!{_JOINS}-)(?<!{_JOINS}--)(?<!{_JOINS}---)\d{{8}}(?![^\W_]|[.,/-]\d)")
 # Two whole numbers, 8 digits or more each, maybe grouped, joined by a dash: `07311842-22123456` (#208).
 # `_NUMBER` refuses a dash next to a digit, since one also groups the digits of a date, a card or a key, so
 # such a dash is read as a space. Not next to a shorter group (`12345678-9012`), nor between two dates.
@@ -56,13 +58,15 @@ CONTEXT = re.compile(rf"{_CUE}(?!\w)")
 # Every cue, overlapping ones included: in `national-id card`, `id card` also counts from `id`, so the longer
 # `national-id` can't push a number 5 tokens after `id` out of the window (#104).
 _ANY_CUE = re.compile(rf"(?=({CONTEXT.pattern}))")
-# A number glued to its cue, or joined to it by one `-`, `_`, `.` or `/`: `cin12345678`, `CIN-07311842`
-# (#107). `_NUMBER` refuses those joiners, which are in dates, grouped phones and decimals: 8 digits right
+# A number glued to its cue, or joined to it by one `_`, `.` or `/`, or by one to three `-`: `cin12345678`,
+# `CIN-07311842` (#107). `_NUMBER` refuses those joiners, which are in dates, grouped phones and decimals: 8 digits right
 # after a cue are none of these, but for a compact date (`carte_20250312`), masked as after a space. Letters
 # may follow (`cin12345678abc`), as after `cin 12345678abc` on the second pass (`core/pipeline.py`), but not
 # letters then a digit: that is a key. The cue and the number then count as any other, so every result is the
 # one a space would give: in `carte-22123456 ref 07311842` the second number has its own label.
-_GLUED = re.compile(rf"(?P<cue>{_CUE})(?:[ \t]*[-_./])?(?P<number>\d{{8}})(?=[^\W\d_]*+(?!\d))(?![.,/-]\d)")
+_GLUED = re.compile(
+    rf"(?P<cue>{_CUE})(?:[ \t]*(?:-{{1,3}}|[_./]))?(?P<number>\d{{8}})(?=[^\W\d_]*+(?!\d))(?![.,/-]\d)"
+)
 
 # Labels of other 8-digit numbers: order, invoice, parcel, tracking, receipt, reference. Only nouns that
 # can't be read another way, since a label that drops a real CIN leaks it: `de suivi`, not `suivi`;
