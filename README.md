@@ -92,7 +92,7 @@ leak rate under 100% still means some personal data gets through, and context (a
 identify someone without any name ([threat model](docs/design/01-requirements.md)). Known ways it fails today:
 
 - Values glued to other text can still leak: a national ID joined to a number by `.` or `/`, or by `-` to a
-  short number or a date (`CIN 07311842-2020`), an IP address joined to one by `.`, an e-mail and a number
+  short number, a date or a phone with dashes (`CIN 07311842-2020`), an IP address joined to one by `.`, an e-mail and a number
   (`a@x.com22123456`), a national ID or an IBAN glued to some words (`CIN no.07311842`, `bicNL91ABNA…`). So can
   two phones joined by a dash when one has dashes or parentheses of its own (`98100004-22-123-457`), and a
   grouped phone with only a space before the next number (`98 100 004 22 123 457`)

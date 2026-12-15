@@ -163,6 +163,7 @@ def test_cin_found(text: str, expected: list[str]) -> None:
         "cin-12345678-9012",  # one group of a longer number
         "carte 12345678-9012-3456",
         "carte 2024-12345678",  # a reference
+        "carte 12345678-24 ou 24",
         "carte 12345678-1234-1234-1234-123456789012",  # a UUID
         "carte du 20251201-20251231",  # two dates
         "carte du 01122025-31122025",

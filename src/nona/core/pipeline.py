@@ -62,6 +62,7 @@ import copy
 import dataclasses
 import os
 import re
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Sequence
 from collections.abc import Mapping as AbcMapping
 from typing import TypedDict
@@ -217,20 +218,27 @@ def _beside_numbers(doc: NormalizedDoc, found: Sequence[Span]) -> tuple[Normaliz
     return NormalizedDoc(text, _apply(doc, hidden), doc.origin), taken
 
 
-def _without_cut_phones(text: str, found: list[Span]) -> list[Span]:
-    """`found` without the phones that start on a CIN and go on past the `-` right after it. A CIN before a
-    `-` and a digit is only reported when 8 digits or more follow (`recognizers/cin.py`), too many for one
-    phone: libphonenumber took the first of them (`07311842-22` in `07311842-22 123 456`), and the longer span
-    would win and send the rest (#208). That next number is then searched again on its own
-    (`_beside_numbers`)."""
-    cins = {s.start: s.end for s in found if s.type is EntityType.NATIONAL_ID}
-    return [
-        s
-        for s in found
-        if s.type is not EntityType.PHONE
-        or s.start not in cins
-        or not normalize(text[cins[s.start] : s.end]).text.startswith("-")
-    ]
+def _holding_a_cin(found: Sequence[Span]) -> list[Span]:
+    """The phones in `found` that hold a CIN and go on past it: libphonenumber may have taken the first digits
+    of the next number (`07311842-22` in `CIN 07311842-22 123 456`, #208)."""
+    cins = sorted((s.start, s.end) for s in found if s.type is EntityType.NATIONAL_ID)
+    held: list[Span] = []
+    for s in found:
+        if s.type is EntityType.PHONE:
+            i = bisect_left(cins, (s.start, 0))
+            if i < len(cins) and cins[i][1] < s.end:
+                held.append(s)
+    return held
+
+
+def _cut_in_two(phone: Span, others: Sequence[Span]) -> bool:
+    """Whether one of `others`, sorted by start, starts inside `phone` and ends after it."""
+    i = bisect_right(others, phone.start, key=lambda s: s.start)
+    while i < len(others) and others[i].start < phone.end:
+        if others[i].end > phone.end:
+            return True
+        i += 1
+    return False
 
 
 def _apply(doc: NormalizedDoc, mask: bytearray) -> str:
@@ -590,23 +598,32 @@ class Nona:
                     and not any(mask[s.start : s.end])
                     and not (cut[s.start] or cut[s.end])
                 )
-        found = _without_cut_phones(text, found)
-        beside = _beside_numbers(doc if blanked is None else blanked[0], found)
-        if beside is not None:
-            view, taken = beside
-            for recognizer in self._recognizers:
-                if EntityType.PHONE not in recognizer.supported_types:
-                    continue
-                try:
-                    with watch.recognizer(recognizer.name):
-                        more = recognizer.detect(view)
-                except Exception as exc:
-                    raise DetectorError(recognizer.name) from exc
-                found.extend(
-                    s for s in more if s.type is EntityType.PHONE and not any(taken[s.start : s.end])
-                )
+        numbers = doc if blanked is None else blanked[0]
+        if held := set(_holding_a_cin(found)):
+            # One gives way only to a phone that starts inside it and ends after it: what it cut in two.
+            others = self._phones_beside(numbers, [s for s in found if s not in held])
+            found = [s for s in found if s not in held or not _cut_in_two(s, others)]
+        found.extend(self._phones_beside(numbers, found))
         self._cache.put(key, found)
         return tuple(found)
+
+    def _phones_beside(self, doc: NormalizedDoc, found: Sequence[Span]) -> list[Span]:
+        """The phones next to a number in `found` that only show once it is blanked (`_beside_numbers`)."""
+        beside = _beside_numbers(doc, found)
+        if beside is None:
+            return []
+        view, taken = beside
+        phones: list[Span] = []
+        for recognizer in self._recognizers:
+            if EntityType.PHONE not in recognizer.supported_types:
+                continue
+            try:
+                with observer().recognizer(recognizer.name):
+                    more = recognizer.detect(view)
+            except Exception as exc:
+                raise DetectorError(recognizer.name) from exc
+            phones.extend(s for s in more if s.type is EntityType.PHONE and not any(taken[s.start : s.end]))
+        return sorted(phones, key=lambda s: s.start)
 
     @classmethod
     def from_config(cls, path: str | os.PathLike[str] | None = None, *, policy: str = "default") -> Nona:

@@ -46,8 +46,8 @@ workflow checks before it builds anything.
   CIN`) was sent in clear, and often the other number too. Both are masked now, with the result a space would
   give, except between two dates (`carte du 20251201-20251231`). In `CIN 07311842-22 123 456`, `07311842-22` was
   masked as a French phone and `123 456` was sent: the CIN and the phone are now masked each on its own. Still
-  sent: a CIN joined by a dash to a shorter number or a date with slashes (`CIN 07311842-2020`), or to any number
-  by `.`, `,` or `/` ([#208](https://github.com/yosrkharrat/Nona/issues/208)). Dev counts are unchanged.
+  sent: a CIN joined by a dash to a shorter number, a date with slashes or a phone with dashes of its own
+  (`CIN 07311842-2020`, `CIN 07311842-22-123-456`), or to any number by `.`, `,` or `/` ([#208](https://github.com/yosrkharrat/Nona/issues/208)). Dev counts are unchanged.
 
 ## [0.1.2] - 2026-12-14
 

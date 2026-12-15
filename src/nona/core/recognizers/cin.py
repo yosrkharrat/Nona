@@ -29,7 +29,8 @@ _NUMBER = re.compile(r"(?<![\w.,/-])\d{8}(?![^\W_]|[.,/-]\d)")  # `_` after it h
 # `_NUMBER` refuses a dash next to a digit, since one also groups the digits of a date, a card or a key, so
 # such a dash is read as a space. Not next to a shorter group (`12345678-9012`), nor between two dates.
 _WHOLE = r"\d(?:[ .]?\d){7}"
-_JOINED = re.compile(rf"(?P<left>{_WHOLE})(?P<dash> ?-{{1,3}})(?={_WHOLE})")
+_SHORT_THEN_LONG = r"\d{1,7}[ .]\d{8}"  # `24 24112003`: a short number, then another one
+_JOINED = re.compile(rf"(?P<left>{_WHOLE})(?P<dash> ?-{{1,3}})(?={_WHOLE})(?!{_SHORT_THEN_LONG})")
 _WORD = re.compile(r"\w+")
 # Matched on the normalized (lower-case) view. `carte` alone is in the list on purpose (deep dive A): a bank
 # card number is 13-19 digits, so it can't be mistaken for 8. A missed cue leaks the CIN (#104), so the words
