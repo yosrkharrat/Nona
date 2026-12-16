@@ -17,7 +17,7 @@ Everything you write is published with the project. So invent all of it.
   domains belong to no one. The tool refuses any other address, marked or not.
 - **ID card numbers**: 8 random digits.
 - **Cards, IBAN, RIB**: copy one from the list below, digit for digit. The tool accepts these and no other,
-  so that nobody's real number can end up here. You can group the digits as you like.
+  so that nobody's real number can end up here. Spaces or dashes between the digits are fine.
 
 | Type | Values you can copy |
 |---|---|
@@ -110,15 +110,19 @@ that nothing in it is real, not to fix what Nona misses in it.
    than guess, and prints a `note:` for a phone that is no valid Tunisian, French or international number:
    ask for a realistic one if it is random digits (a Tunisian mobile starts with 2, 4, 5 or 9), keep it if it
    is how another country's numbers are written. Don't change a number to one Nona finds.
-   It also notes a text that is marked in one place and written without a mark in another: a forgotten
-   mark, unless it is a name used as a word there.
+   It also notes a text that is marked in one place and written without a mark in another (a forgotten
+   mark, unless it is a name used as a word there), a number of 13 digits or more outside a CARD, IBAN or
+   RIB mark, and a `#` line inside a message.
 
    ```
    uv run python -m nona.bench.outside check their-file.txt --writer w1
    ```
 
-2. Convert it, then read every conversation with its labels. Look for anything that could be real (a
-   plausible full name with a matching number, a real company's address) and for marks that break
+2. Convert it, then read every conversation with its labels. **This read is the check**: the tool catches
+   common slips, not all of them. Look for anything that could be real (a plausible full name with a matching
+   number, a real company's address, a long number that isn't from the list); for a reply glued to the
+   message before it (the writer typed `ChatGPT:` or `Réponse :` and not `bot:`); for a name or a number left
+   unmarked (`sami` after `Sami`, `22 123 456(phone)`); and for marks that break
    [the labelling guidelines](../../../docs/design/05-dataset.md#4-labelling-guidelines). Ask the writer to
    change what is doubtful; fix a misplaced bracket yourself. The format has no mark for a mention that
    even a reader can't attribute (two Samis, then a bare `Sami`): add `"ambiguous": true` to it in the JSONL.

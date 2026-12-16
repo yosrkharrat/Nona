@@ -40,6 +40,18 @@ A phone that is no valid Tunisian, French or international number is only noted 
 be random digits, or another country's way of writing one, which is worth keeping.
 The rest is the maintainer's review, and it is the real check: this program can't know a name is invented.
 
+**What it doesn't see** (three review rounds kept finding more ways to mistype; the list stops here, and
+`python -m nona.bench.review` shows each conversation with its roles and labels):
+- a reply under another label than `bot:` that isn't in `_OTHER_LABEL` (`chatgpt:`, `Réponse :`) is glued
+  to the message before it;
+- a type in round brackets in lower case, `22 123 456(phone)`, is read as prose;
+- a forgotten mark is noted only in the exact spelling of a marked text: not `sami` after `Sami`, nor `Sami`
+  after `Sami Trabelsi`;
+- an address written with non-ASCII letters or without a dot in its domain, outside an EMAIL mark;
+- a card, IBAN or RIB typed outside any mark, or marked `NOT`, is only noted, as any number of 13 digits
+  or more; under another type's mark it isn't;
+- a phone with and without its country code is two entities unless the writer numbers them.
+
 A mistake is reported as `block N, line M: …`, by the file's line number. It never quotes a message; what
 was typed where a type or a language goes is quoted when it is one short word.
 """
@@ -66,6 +78,7 @@ from nona.bench.dataset import (
     dumps_jsonl,
     parse_conversation,
 )
+from nona.bench.metrics import compact as alnum
 from nona.bench.metrics import normalize
 from nona.core.checksums import compact
 from nona.core.types import EntityType
@@ -73,6 +86,7 @@ from nona.core.types import EntityType
 NOT = "NOT"
 TYPES = tuple(t.value for t in EntityType if t is not EntityType.CUSTOM)
 PHONE_REGIONS = ("TN", "FR")
+_NAMES = frozenset({EntityType.PERSON.value, EntityType.LOCATION.value, EntityType.ORGANIZATION.value})
 _ROLES = {"me": "user", "bot": "assistant"}
 _COLON = (
     "[ \t\u00a0\u202f]*[:\uff1a]"  # French typing puts a no-break space before it; `\uff1a` is full-width
@@ -82,7 +96,8 @@ _OTHER_LABEL = re.compile(rf"(?:user|assistant|human|ai|system|moi|you){_COLON}.
 _ROLE = re.compile(rf"(me|bot){_COLON}[ \t]?(.*)", re.IGNORECASE)
 _LANG = re.compile(rf"lang{_COLON}(.*)", re.IGNORECASE)
 _MARK = re.compile(r"\[([^\[\]\n]+)\]\(([A-Za-z_]+)(?: +(\d{1,3}))?\)")
-_BARE_TYPE = re.compile(rf"\((?:{'|'.join((*TYPES, NOT))})(?: +\d+)?\)")  # a mark's end without its start
+# A mark's end without its start, in upper case as the guide writes types: `(person)` is ordinary prose.
+_BARE_TYPE = re.compile(rf"\(\s*(?:{'|'.join((*TYPES, NOT))})\s*\d*\s*\)")
 # Invisible characters an editor leaves next to right-to-left text: no part of a marked value.
 _EDGE = "\u200b\u200c\u200d\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\ufeff"
 _WRITER = re.compile(r"[a-z0-9]{1,12}")
@@ -137,12 +152,24 @@ _LISTED = {
     EntityType.IBAN.value: (frozenset(IBANS), "IBAN"),
     EntityType.RIB.value: (frozenset(RIBS), "RIB"),
 }
+_NOT_EXAMPLE = (
+    "an e-mail must end in @example.com, @example.org or @example.net, so that it can't be a real one"
+)
+# A long number outside a card, IBAN or RIB mark: 13 digits or more, more than a phone has.
+_LONG_NUMBER = re.compile(r"\d(?:[ .\-]?\d){12,}")
 # (type, number, text): a numbered mark has no text in its key, an unnumbered one no number
 Key = tuple[str, int | None, str]
 
 
 class OutsideError(DatasetError):
     """A writer's file can't be read as conversations. The message names the block and the line."""
+
+
+def _same(kind: str, text: str) -> str:
+    """What two unnumbered marks of one type share when they are one entity: a name's normalized text; for
+    the other types its letters and digits alone, as the metrics compare them (`22 123 456`, `22.123.456`).
+    A country code still makes another entity: the writer gives both the same number."""
+    return normalize(text) if kind in _NAMES else alnum(text)
 
 
 def _word(value: str, pattern: str) -> str:
@@ -181,6 +208,8 @@ class _Block:
             raise self.error(line, "spaces go outside the brackets, not inside")
         if kind == NOT and number:
             raise self.error(line, f"{NOT} takes no number")
+        if kind == EntityType.EMAIL.value and not _EXAMPLE_MAIL.fullmatch(text):
+            raise self.error(line, _NOT_EXAMPLE)
         if kind in _LISTED and compact(text).upper() not in _LISTED[kind][0]:
             name = _LISTED[kind][1]
             raise self.error(line, f"not a {name} from the guide's list: copy one from it, digit for digit")
@@ -229,7 +258,7 @@ class _Block:
             if kind == NOT:
                 distractors.append(Distractor(start, end, text, "marked by the writer"))
             else:
-                key: Key = (kind, int(number), "") if number else (kind, None, normalize(text))
+                key: Key = (kind, int(number), "") if number else (kind, None, _same(kind, text))
                 self.entities.setdefault(key, []).append(text)
                 self.first_line.setdefault(key, line)
                 mentions.append((start, end, key))
@@ -242,24 +271,20 @@ class _Block:
         for address in _ADDRESS.finditer(unmarked):
             if not _EXAMPLE_MAIL.fullmatch(address[0]):
                 line = first_line + unmarked.count("\n", 0, address.start())
-                raise self.error(
-                    line,
-                    "an e-mail must end in @example.com, @example.org or @example.net, so that it can't be "
-                    "a real one",
-                )
+                raise self.error(line, _NOT_EXAMPLE)
         return unmarked, mentions, distractors
 
     def one_number_or_none(self) -> None:
         """Refuses text marked without a number that is also a spelling of a numbered entity of its type:
         the writer meant one entity, and two would be made."""
         numbered = {
-            (kind, normalize(spelling))
+            (kind, _same(kind, spelling))
             for (kind, number, _), spellings in self.entities.items()
             if number is not None
             for spelling in spellings
         }
         for key in self.entities:
-            if key[1] is None and (key[0], key[2]) in numbered:
+            if key[1] is None and (key[0], key[2]) in numbered:  # both sides by `_same`
                 raise self.error(
                     self.first_line[key],
                     "this text is marked with a number elsewhere in the conversation: give it that number "
@@ -272,7 +297,7 @@ def _conversation(
 ) -> Conversation:
     reading = _Block(f"block {block}", notes)
     head, text = lines[0]
-    lang = _LANG.fullmatch(text.strip())
+    lang = _LANG.fullmatch(text.strip().lstrip(_EDGE).lstrip())
     if lang is None:
         raise reading.error(head, "a conversation starts with its languages, as `lang: fr`")
     languages = tuple(part.strip() for part in lang[1].split(","))
@@ -282,7 +307,7 @@ def _conversation(
             raise reading.error(head, f"unknown language{typed} (use {', '.join(sorted(LANGUAGES))})")
     messages: list[tuple[str, int, list[str]]] = []  # role, first line, its lines
     for number, line in lines[1:]:
-        stripped = line.strip()
+        stripped = line.strip().lstrip(_EDGE).lstrip()
         if stripped.startswith(_ESCAPE):  # text, whatever it looks like
             line, role = line.replace(_ESCAPE, "", 1), None
         elif _LANG.fullmatch(stripped):
@@ -318,6 +343,22 @@ def _conversation(
     spellings = sorted({t for found in reading.entities.values() for t in found if len(t) >= 3}, key=len)
     again = re.compile("|".join(rf"(?<!\w){re.escape(t)}(?!\w)" for t in reversed(spellings)) or r"(?!)")
     for first_line, (_, turn_text, mentions, distractors) in zip(first_lines, unmarked, strict=True):
+        unlabelled = list(turn_text)  # what no mention covers: a number marked `NOT` is still looked at
+        for a, b, _ in mentions:
+            unlabelled[a:b] = "\x00" * (b - a)
+        for m in _LONG_NUMBER.finditer("".join(unlabelled)):
+            line = first_line + turn_text.count("\n", 0, m.start())
+            notes.append(
+                f"{reading.where}, line {line}: a long number outside a CARD, IBAN or RIB mark: check that "
+                "it is invented"
+            )
+        for offset in (m.start() for m in re.finditer(r"^[ \t]*#", turn_text, flags=re.MULTILINE)):
+            if offset:  # not the message's own first line
+                line = first_line + turn_text.count("\n", 0, offset)
+                notes.append(
+                    f"{reading.where}, line {line}: a line starting with # inside a message is kept as text "
+                    "(a note to yourself goes before `lang:`)"
+                )
         marked = [(a, b) for a, b, _ in mentions] + [(d.start, d.end) for d in distractors]
         lines_noted: set[int] = set()
         for m in again.finditer(turn_text):
@@ -357,7 +398,7 @@ def parse(text: str, writer: str, notes: list[str] | None = None) -> list[Conver
     notes = [] if notes is None else notes
     blocks: list[list[tuple[int, str]]] = [[]]
     for number, line in enumerate(re.split(r"\r\n|\r|\n", text.removeprefix("\ufeff")), 1):
-        stripped = line.strip()
+        stripped = line.strip().lstrip(_EDGE).lstrip()
         if _SEPARATOR.fullmatch(stripped):
             blocks.append([])
         elif blocks[-1] or (stripped and not stripped.startswith("#")):

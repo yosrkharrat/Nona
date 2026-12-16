@@ -211,6 +211,40 @@ def test_spellings_that_read_the_same_are_one_entity() -> None:
     assert rlm not in turn.text
 
 
+def test_one_value_with_other_separators_is_one_entity() -> None:
+    marks = "[22 123 456](PHONE) [22.123.456](PHONE) [4242 4242 4242 4242](CARD) [4242-4242-4242-4242](CARD)"
+    (conv,) = parse(f"lang: fr\nme: {marks} [Ben Amor](PERSON) [Benamor](PERSON)", writer="w1")
+    assert [e.type for e in conv.entities] == [
+        EntityType.PHONE,
+        EntityType.CARD,
+        EntityType.PERSON,
+        EntityType.PERSON,  # a name's spaces count: two names
+    ]
+    with pytest.raises(OutsideError, match="marked with a number elsewhere"):
+        parse("lang: fr\nme: [22 123 456](PHONE 1) [22.123.456](PHONE)", writer="w1")
+
+
+def test_an_invisible_mark_before_a_label_or_a_separator_hides_neither() -> None:
+    rlm = chr(0x200F)
+    text = f"lang: ar\nme: قول ل[سامي](PERSON)\n{rlm}bot: حاضر\n{rlm}---\n{rlm}lang: fr\nme: x"
+    first, second = parse(text, writer="w1")
+    assert [(t.role, t.text) for t in first.turns] == [("user", "قول لسامي"), ("assistant", "حاضر")]
+    assert second.languages == ("fr",)
+
+
+def test_a_long_number_outside_a_bank_mark_and_a_note_line_in_a_message_are_noted() -> None:
+    notes: list[str] = []
+    text = (
+        "lang: fr\nme: ma carte 4539 1488 0343 6467, [4539 1488 0343 6467](NOT)\n# perso: inventé"
+        "\net [4242 4242 4242 4242](CARD), tél [+216 22 123 456](PHONE)"
+    )
+    assert len(parse(text, writer="w1", notes=notes)) == 1
+    assert [n.split(": ", 1)[0] for n in notes] == ["block 1, line 2", "block 1, line 2", "block 1, line 3"]
+    assert notes[0].endswith("a long number outside a CARD, IBAN or RIB mark: check that it is invented")
+    assert "a line starting with # inside a message is kept as text" in notes[2]
+    assert all("4539" not in n for n in notes)
+
+
 def test_a_marked_text_written_again_without_a_mark_is_noted() -> None:
     notes: list[str] = []
     text = (
@@ -343,6 +377,11 @@ def test_a_conversation_with_nothing_marked_is_a_control() -> None:
         ("lang: fr\nme: [Sami](PERSON 1) et Ines (PERSON 2)", "block 1, line 2: a type in round brackets"),
         ("lang: fr\nme: {Sami}(PERSON)", "block 1, line 2: a type in round brackets with no mark"),
         ("lang: fr\nme: x (NOT)", "block 1, line 2: a type in round brackets with no mark"),
+        ("lang: fr\nme: Sami ( PERSON ) et Ines", "block 1, line 2: a type in round brackets with no mark"),
+        ("lang: fr\nme: Ines (PERSON1)", "block 1, line 2: a type in round brackets with no mark"),
+        ("lang: fr\nme: [sami@société.tn](EMAIL)", "block 1, line 2: an e-mail must end in @example.com"),
+        ("lang: fr\nme: [sami at gmail dot com](EMAIL)", "block 1, line 2: an e-mail must end in"),
+        ("lang: fr\nme: a\n" + chr(0x200F) + "lang: en", "block 1, line 3: a new conversation needs"),
         ("lang: fr\nme: [" + chr(0x200F) + "](PERSON)", "block 1, line 2: an empty mark"),
         ("lang: fr\nme: [S](PERSON 1234)", "block 1, line 2: a square bracket that is no mark"),
         ("lang: fr\nme: a\x0cb\nc [a](PERSN)", "block 1, line 3: unknown type 'PERSN'"),
