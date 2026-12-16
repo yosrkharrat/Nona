@@ -368,6 +368,37 @@ def _never_before_a_digit(
     return widened, dropped
 
 
+def _secrets_first(recognized: tuple[Span, ...], *, kept: bool) -> tuple[Span, ...]:
+    """A secret wins every overlap (#230): what another recognizer found across one is cut to what lies
+    outside it. A longer span would otherwise carry the key under its own policy: the e-mail read in
+    `https://<token>@github.com` puts it in the mapping, and restore writes it back; a model's ORGANIZATION
+    span over `OpenAI <key>` is written as it is. Cutting masks more, never less: both pieces keep their type.
+
+    With `SECRET: keep`, secrets are as if not found, so a key block kept as is can't hide the name or the
+    number inside it."""
+    secrets = sorted((s for s in recognized if s.type is EntityType.SECRET), key=lambda s: s.start)
+    if not secrets:
+        return recognized
+    others = [s for s in recognized if s.type is not EntityType.SECRET]
+    if kept:
+        return tuple(others)
+    out = list(secrets)
+    for span in others:
+        pieces = [(span.start, span.end)]
+        for secret in secrets:
+            pieces = [
+                (a, b)
+                for start, end in pieces
+                for a, b in ((start, min(end, secret.start)), (max(start, secret.end), end))
+                if a < b
+            ]
+        out.extend(
+            span if (a, b) == (span.start, span.end) else dataclasses.replace(span, start=a, end=b)
+            for a, b in pieces
+        )
+    return tuple(out)
+
+
 def _behind_clitics(text: str, recognized: Sequence[Span], propagated: Sequence[Span]) -> list[Span]:
     """A recognizer name span that is a propagated form behind one or two Arabic clitics, maybe with what
     normalization drops around them (`لـ`, `لِ`), starts at the form (module docstring), so `لزكرياء` links to
@@ -428,6 +459,9 @@ class Nona:
             raise ValueError(f"terms both allowed and denied: {clash}")
         self._recognizers = list(default_recognizers() if recognizers is None else recognizers)
         self._policies = dict(DEFAULT_POLICIES if policies is None else policies)
+        # `policies` replaces the defaults, but a secret is never pseudonymized by omission: a caller that
+        # lists other types only would get keys put back into the model's answer (#230).
+        self._policies.setdefault(EntityType.SECRET, Policy.REDACT)
         self._resolving = ResolveOptions(
             min_score=min_score,
             allowlist=tuple(allowlist),
@@ -484,7 +518,9 @@ class Nona:
     ) -> tuple[list[Span], dict[Span, frozenset[str]]]:
         known = list(known)
         propagated = known_spans(doc, known)
-        recognized = self._recognize(doc, text)
+        recognized = _secrets_first(
+            self._recognize(doc, text), kept=self._policies.get(EntityType.SECRET) is Policy.KEEP
+        )
         recognized = _behind_clitics(text, _as_people(text, recognized, known, propagated), propagated)
         candidates: list[Span] = self._denied(doc) + propagated
         # A span kept as is (an ORGANIZATION, by default) must not hide a value already masked earlier:

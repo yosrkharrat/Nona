@@ -12,6 +12,7 @@ from nona.core import EntityType, Nona, normalize
 from nona.core.pseudonymize import DEFAULT_POLICIES, Policy
 from nona.core.recognizers import default_recognizers
 from nona.core.recognizers.secret import SecretRecognizer
+from nona.core.types import Span
 
 BODY = "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0"  # 40 characters, letters and digits
 HEX = "0a1b2c3d4e" * 4
@@ -95,10 +96,47 @@ def test_a_private_key_block_is_found_to_its_end_line() -> None:
         assert found(f"a\n{block}\nb") == [block]
 
 
-def test_a_private_key_block_with_no_end_line_is_taken_to_the_end() -> None:
-    cut = PEM.split("-----END")[0]
-    text = f"clé :\n{cut}"
-    assert found(text) == [cut]  # masks more, never less
+def test_a_pgp_private_key_block_is_found() -> None:
+    block = join(
+        "-----BEGIN PGP ",
+        "PRIVATE KEY BLOCK-----\n\n",
+        BODY,
+        "\n=",
+        BODY[:4],
+        "\n-----END PGP ",
+        "PRIVATE KEY BLOCK-----",
+    )
+    assert found(f"a\n{block}\nb") == [block]
+
+
+def test_a_block_with_no_end_line_stops_where_the_key_material_does() -> None:
+    cut = PEM.split("\n-----END")[0]
+    assert found(f"clé :\n{cut}") == [cut]
+    assert found(f"clé :\n{cut}\n\nMerci de corriger, Sami Trabelsi 22 123 456") == [cut]
+    headers = cut.replace("KEY-----\n", "KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,0A1B\n\n")
+    assert found(f"{headers}\n? ensuite") == [headers]
+
+
+def test_quoting_the_begin_line_keeps_the_rest_of_the_message() -> None:
+    begin = join("-----BEGIN ", "RSA PRIVATE KEY-----")
+    text = f"Que veut dire {begin} ? Appelle Sami Trabelsi au 22 123 456"
+    assert found(text) == [begin]
+    out = Nona().anonymize(text).text
+    assert out == "Que veut dire [SECRET] ? Appelle PERSON_1 au PHONE_1"
+
+
+def test_a_block_written_with_escaped_line_breaks_as_in_a_credentials_file() -> None:
+    escaped = PEM.replace("\n", chr(92) + "n")
+    text = f'{{"private_key": "{escaped}{chr(92)}n", "client_email": "x@example.com"}}'
+    assert found(text) == [escaped]
+    cut = escaped.split(chr(92) + "n-----END")[0]
+    assert found(f'{{"private_key": "{cut}') == [cut]
+
+
+def test_an_end_line_too_far_away_does_not_swallow_what_is_between() -> None:
+    begin, end = join("-----BEGIN ", "PRIVATE KEY-----"), join("-----END ", "PRIVATE KEY-----")
+    text = f"{begin}\n{BODY}\nUn long texte, avec Sami. " + "mot " * 9000 + end
+    assert found(text) == [f"{begin}\n{BODY}"]
 
 
 def test_a_public_key_or_a_certificate_is_no_secret() -> None:
@@ -127,6 +165,39 @@ def test_a_public_key_or_a_certificate_is_no_secret() -> None:
 )
 def test_what_only_looks_like_a_token_stays(text: str) -> None:
     assert found(text) == []
+
+
+@pytest.mark.parametrize(
+    "before", [chr(92) + "n", chr(92) + "t", "%3D", "%20", chr(27) + "[32m", chr(27) + "[1;32m"]
+)
+def test_the_letter_that_ends_an_escape_hides_no_token(before: str) -> None:
+    for name in ("openai", "github", "aws-key-id", "jwt"):
+        token = TOKENS[name]
+        assert found(f"KEY:{before}{token}") == [token], (before, name)
+
+
+def test_a_bearer_value_after_an_encoded_space() -> None:
+    value = BODY[:30]
+    assert found(f"Authorization%3A%20Bearer%20{value}&x=1") == [value]
+
+
+def test_a_gitlab_token_is_taken_with_its_dotted_tail() -> None:
+    token = TOKENS["gitlab"] + ".01.0a1b2c3d4"
+    assert found(f"token {token} fin") == [token]
+    assert found(f"token {TOKENS['gitlab']}. Ensuite") == [TOKENS["gitlab"]]
+
+
+def test_a_crafted_run_stays_linear() -> None:
+    import time
+
+    for text in (
+        ("eyJaaaaaaaa-" * 20000),
+        ("s" + "k-" + "a-") * 30000,
+        (join("-----BEGIN ", "PRIVATE KEY-----") + "\n") * 5000,
+    ):
+        started = time.perf_counter()
+        SecretRecognizer().detect(normalize(text[:200_000]) if len(text) > 200_000 else normalize(text))
+        assert time.perf_counter() - started < 2.0, text[:20]
 
 
 def test_a_longer_run_than_the_usual_length_is_taken_whole() -> None:
@@ -170,6 +241,69 @@ def test_digits_inside_or_right_after_a_key_are_never_a_phone() -> None:
     assert Nona().anonymize(f"key {token}").text == "key [SECRET]"
     glued = TOKENS["aws-key-id"] + "22123456"
     assert Nona().anonymize(f"key {glued} ok").text == "key [SECRET] ok"
+
+
+def test_a_token_in_a_credential_url_is_redacted_not_read_as_an_e_mail() -> None:
+    token = TOKENS["github"]
+    out = Nona().anonymize(f"git clone https://{token}@github.com/acme/repo.git")
+    assert token not in out.text
+    assert out.text.startswith("git clone https://[SECRET]")
+    assert Nona.restore(out.text, out.mapping).count(token) == 0  # in no mapping: never written back
+    kept_mail = Nona(policies={**DEFAULT_POLICIES, EntityType.EMAIL: Policy.KEEP})
+    assert token not in kept_mail.anonymize(f"postgres://admin:{TOKENS['openai']}@db.example.com").text
+    assert TOKENS["openai"] not in kept_mail.anonymize(f"x://u:{TOKENS['openai']}@db.example.com").text
+
+
+class _Covering:
+    """A recognizer that returns one span of `etype` over `phrase`, as a model may over a name and a key."""
+
+    name = "fake"
+    fingerprint = "fake"
+
+    def __init__(self, phrase: str, etype: EntityType) -> None:
+        self._phrase, self._type = phrase, etype
+        self.supported_types = frozenset({etype})
+
+    def detect(self, doc: object) -> list[Span]:
+        text: str = doc.original  # type: ignore[attr-defined]
+        at = text.find(self._phrase)
+        return [] if at < 0 else [Span(at, at + len(self._phrase), self._type, 0.9, self.name)]
+
+
+@pytest.mark.parametrize("etype", [EntityType.ORGANIZATION, EntityType.PERSON, EntityType.LOCATION])
+def test_a_name_span_over_a_key_never_carries_it(etype: EntityType) -> None:
+    token = TOKENS["openai"]
+    phrase = f"OpenAI {token}"
+    nona = Nona([*default_recognizers(), _Covering(phrase, etype)])
+    out = nona.anonymize(f"Use the {phrase} for Acme")
+    assert token not in out.text
+    assert "[SECRET]" in out.text
+    assert token not in Nona.restore(out.text, out.mapping)
+
+
+def test_keeping_secrets_hides_nothing_inside_a_block() -> None:
+    begin, end = join("-----BEGIN ", "RSA PRIVATE KEY-----"), join("-----END ", "RSA PRIVATE KEY-----")
+    text = f"{begin}\nAppelle Sami Trabelsi au 22 123 456, sami@example.com\n{end}"
+    keep = Nona(policies={**DEFAULT_POLICIES, EntityType.SECRET: Policy.KEEP})
+    assert keep.anonymize(text).text == f"{begin}\nAppelle PERSON_1 au PHONE_1, EMAIL_1\n{end}"
+    assert Nona().anonymize(text).text == "[SECRET]"  # redacted whole by default
+
+
+def test_policies_that_do_not_list_secrets_still_redact_them() -> None:
+    token = TOKENS["github"]
+    nona = Nona(policies={EntityType.CARD: Policy.REDACT})
+    out = nona.anonymize(f"key {token}")
+    assert out.text == "key [SECRET]"
+    assert token not in Nona.restore("use SECRET_1 [SECRET]", out.mapping)
+
+
+def test_pseudonymized_tokens_that_differ_in_case_are_two() -> None:
+    one = TOKENS["github"]
+    other = one[:4] + one[4:].swapcase()  # the prefix keeps its case
+    nona = Nona(policies={**DEFAULT_POLICIES, EntityType.SECRET: Policy.PSEUDONYMIZE})
+    out = nona.anonymize(f"old {one} new {other}")
+    assert out.text == "old SECRET_1 new SECRET_2"
+    assert Nona.restore("SECRET_2 SECRET_1", out.mapping) == f"{other} {one}"
 
 
 def test_a_private_key_block_is_redacted_whole() -> None:
