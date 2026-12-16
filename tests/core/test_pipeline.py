@@ -569,10 +569,10 @@ def test_arabic_look_ahead_spreads_listed_names_only() -> None:
         ("ref10 006 0351835984788 31 merci", "refRIB_1 merci"),
         ("commande22123456 98100005", "commande22123456 PHONE_1"),  # fails Luhn: an order number, a phone
         ("ref4242424242424243", "ref4242424242424243"),
-        # ... no other run starts inside the one found there
-        ("ref3666 2572 9731 6981 51 443 680", "ref[CARD] PHONE_1"),
-        ("ref5433 5276 3978 5177 12/27", "ref[CARD] 12/27"),
-        ("ref22 850 6871573235328 62 54 385 271", "refRIB_1 PHONE_1"),
+        # ... a run read by chance from the order number never sends the end of the card after it
+        ("ref2022 4242 4242 4242 4242", "ref[CARD]"),
+        ("commande22123451 4111 1111 1111 1111", "commande[CARD]"),
+        ("ref2023 4242 4242 4242 4242", "ref2023 [CARD]"),
         ("facture20251201000127", "facture[CARD]"),  # passes Luhn: over-masks, as after a space
         ("3ref4242424242424242", "3ref4242424242424242"),  # letters and digits mixed: a key
         # #208: a CIN joined to another number by a dash: what a space gives

@@ -41,13 +41,14 @@ def _token_starts(text: str, token: re.Pattern[str]) -> Iterator[int]:
             yield m.start()
 
 
-def _digit_starts(text: str) -> list[int]:
-    """Every token start, and the start of the digits glued to an order word (`ref4242…`, #219). No token
-    starts there, and the second pass (`core/pipeline.py`) leaves that word in place, so that
-    `commande22123456` stays an order number: a card or a RIB, whose checksum says what it is, was sent whole.
-    In one list, so that no run starts inside the one found there."""
-    glued = {m.end() for m in _GLUED_WORD.finditer(text) if order_cue(m[0])}
-    return sorted(glued.union(_token_starts(text, _DIGITS)))
+def _after_order_words(text: str) -> list[int]:
+    """Start of the digits glued to an order word (`ref4242…`, `commande10006…`, #219). No token starts there,
+    and the second pass (`core/pipeline.py`) leaves that word in place, so that `commande22123456` stays an
+    order number: a card or a RIB, whose checksum says what it is, was sent whole.
+
+    Scanned apart from the other starts, never in one list: a run found here by chance would hide the card
+    after it (`ref2022 4242 4242 4242 4242`) and send its end. Both are found, and the resolver joins them."""
+    return [m.end() for m in _GLUED_WORD.finditer(text) if order_cue(m[0])]
 
 
 def _run_ends(text: str, start: int, token: re.Pattern[str]) -> list[int]:
@@ -159,8 +160,11 @@ class RibRecognizer:
         return frozenset({EntityType.RIB})
 
     def detect(self, doc: NormalizedDoc) -> list[Span]:
-        starts = _digit_starts(doc.text)
-        return _scan(doc, _DIGITS, tn_rib_valid, EntityType.RIB, self.name, starts, short_start=_RIB_START)
+        glued = _after_order_words(doc.text)
+        return [
+            *_scan(doc, _DIGITS, tn_rib_valid, EntityType.RIB, self.name, short_start=_RIB_START),
+            *_scan(doc, _DIGITS, tn_rib_valid, EntityType.RIB, self.name, glued),
+        ]
 
 
 class CardRecognizer:
@@ -178,4 +182,8 @@ class CardRecognizer:
         return frozenset({EntityType.CARD})
 
     def detect(self, doc: NormalizedDoc) -> list[Span]:
-        return _scan(doc, _DIGITS, _card, EntityType.CARD, self.name, _digit_starts(doc.text))
+        glued = _after_order_words(doc.text)
+        return [
+            *_scan(doc, _DIGITS, _card, EntityType.CARD, self.name),
+            *_scan(doc, _DIGITS, _card, EntityType.CARD, self.name, glued),
+        ]
