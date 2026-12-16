@@ -375,6 +375,10 @@ def test_phone_regions_are_checked_and_reach_the_default_recognizers() -> None:
         PhoneRecognizer(["tn"])
     with pytest.raises(ValueError, match="region"):
         PhoneRecognizer(["TN", "XX"])
+    with pytest.raises(ValueError, match="region"):
+        PhoneRecognizer([["TN"]])  # type: ignore[list-item]
+    from_generator = PhoneRecognizer(r.upper() for r in ["tn", "fr"])  # type: ignore[arg-type]
+    assert len(from_generator.detect(normalize("le 22 123 456"))) == 1
     uk = "ring 020 7946 0958"
     (phone,) = (
         r for r in default_recognizers(phone_regions=("GB",)) if EntityType.PHONE in r.supported_types

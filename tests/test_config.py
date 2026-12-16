@@ -390,5 +390,21 @@ def test_norway_needs_quotes_and_the_error_says_so(tmp_path: Path) -> None:
     assert _load(tmp_path, 'detection:\n  phone_regions: ["NO"]\n').detection.phone_regions == ["NO"]
 
 
+def test_another_yaml_boolean_gets_the_plain_message(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as caught:
+        _load(tmp_path, "detection:\n  phone_regions: [yes, TN]\n")
+    assert "Norway" not in str(caught.value)
+    assert "two capital letters" in str(caught.value)
+
+
+def test_the_double_zero_prefix_needs_a_region_that_dials_with_it(tmp_path: Path) -> None:
+    """Documented in 02 §5: `+216…` whatever the regions, `00216…` not with `[US]` alone."""
+    text = "le 00216 22 123 456 ou le +216 22 123 457"
+    us = build(_load(tmp_path, DISABLED + "  phone_regions: [US]\n")).profiles["default"]
+    assert us.anonymize(text).text == "le 00216 22 123 456 ou le PHONE_1"
+    gb = build(_load(tmp_path, DISABLED + "  phone_regions: [GB]\n")).profiles["default"]
+    assert gb.anonymize(text).text == "le PHONE_1 ou le PHONE_2"
+
+
 def test_an_empty_phone_regions_key_is_the_default(tmp_path: Path) -> None:
     assert _load(tmp_path, "detection:\n  phone_regions:\n").detection.phone_regions == ["TN", "FR"]

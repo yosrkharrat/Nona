@@ -107,9 +107,10 @@ class Detection(_Strict):
     custom_recognizers: list[Any] = Field(default_factory=list[Any])
     allowlist: list[str] = Field(default_factory=list[str])
     denylist: list[str] = Field(default_factory=list[str])
-    # The countries whose national phone formats are read (`22 123 456`, `06 12 34 56 78`); a number with its
-    # country code is found whatever they are. Each one is another pass over the message, and makes more digit
-    # runs read as a phone (#228).
+    # The countries whose national phone formats are read (`22 123 456`, `06 12 34 56 78`). A number written
+    # `+216…` is found whatever they are; `00216…` only when one of them dials abroad with 00, as both
+    # defaults do. Each one is another pass over the message, and makes more digit runs read as a phone. Only
+    # the default is measured and tested against the glued-value cases (02 §5, #228).
     phone_regions: list[str] = Field(default_factory=lambda: list(DEFAULT_REGIONS))
 
     @field_validator("phone_regions", mode="before")
@@ -119,7 +120,7 @@ class Detection(_Strict):
         if not isinstance(value, list):
             raise ValueError("a list of region codes, such as [TN, FR]")
         regions: list[Any] = value  # pyright: ignore[reportUnknownVariableType]
-        if any(region is False or region is True for region in regions):
+        if any(region is False for region in regions):
             raise ValueError('write Norway\'s code in quotes, "NO": YAML reads a bare NO as false')
         if not 1 <= len(regions) <= MAX_PHONE_REGIONS:
             raise ValueError(f"1 to {MAX_PHONE_REGIONS} region codes")
