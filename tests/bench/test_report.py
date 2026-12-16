@@ -13,12 +13,14 @@ from nona.bench.report import (
     ROWS,
     ReportError,
     escape,
+    interval_cell,
     load_run,
     loss_cell,
     main,
     rate_cell,
     render_headline,
     render_page,
+    wilson,
     write_block,
 )
 
@@ -359,6 +361,50 @@ def test_rate_cell_shows_counts() -> None:
     assert rate_cell({"rate": 0.0409, "hits": 21, "total": 514}) == "4.1% (21/514)"
     assert rate_cell({"rate": None, "hits": 0, "total": 0}) == "n/a (0/0)"
     assert rate_cell(None) == "n/a"
+
+
+def test_wilson_interval() -> None:
+    low, high = wilson(41, 487)
+    assert (round(low, 4), round(high, 4)) == (0.0627, 0.1122)
+    assert wilson(0, 50)[0] == 0.0
+    assert 0.0 < wilson(0, 50)[1] < 0.08  # no leak seen is not no leak: the upper bound stays above zero
+    assert wilson(50, 50)[1] == 1.0
+    assert 0.92 < wilson(50, 50)[0] < 1.0
+
+
+@pytest.mark.parametrize(("hits", "total"), [(0, 0), (3, 2), (-1, 5), (1, -5)])
+def test_wilson_interval_needs_counts_that_make_a_rate(hits: int, total: int) -> None:
+    with pytest.raises(ValueError, match="hits"):
+        wilson(hits, total)
+
+
+def test_interval_cell_adds_the_interval_to_the_counts() -> None:
+    assert interval_cell({"rate": 0.084189, "hits": 41, "total": 487}) == "8.4% (41/487) [6.3, 11.2]"
+    assert interval_cell({"rate": 1.0, "hits": 487, "total": 487}) == "100.0% (487/487) [99.2, 100.0]"
+    assert interval_cell({"rate": None, "hits": 0, "total": 0}) == "n/a (0/0)"
+    assert interval_cell(None) == "n/a"
+    # counts that aren't whole numbers, or make no rate: shown as they are, never a crash (a bad number is
+    # a result)
+    assert interval_cell({"rate": 0.5, "hits": "1", "total": 2}) == "50.0% (1/2)"
+    assert interval_cell({"rate": 1.5, "hits": 3, "total": 2}) == "150.0% (3/2)"
+    assert interval_cell({"rate": 0.5, "hits": True, "total": 2}) == "50.0% (True/2)"
+
+
+def test_headline_leak_columns_carry_an_interval(tmp_path: Path) -> None:
+    headline = _headline(tmp_path)
+    header = [c.strip() for c in headline.split("\n\n")[1].splitlines()[0].split("|")[1:-1]]
+    assert header[1] == "Leak rate [95% CI][^interval]"
+    assert header[2] == "Held-out names [95% CI]"
+    assert "\n[^interval]: " in headline
+    for row in _table_rows(headline):
+        for cell in row[1:3]:
+            assert re.fullmatch(r"\d+\.\d% \(\d+/\d+\) \[\d+\.\d, \d+\.\d\]", cell), cell
+
+
+def test_page_headline_carries_the_interval_note(tmp_path: Path) -> None:
+    page = render_page(load_run(write_run(tmp_path / "r")))
+    assert "Leak rate [95% CI][^interval]" in page
+    assert "\n[^interval]: " in page
 
 
 def test_loss_cell() -> None:
