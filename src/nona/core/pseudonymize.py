@@ -52,6 +52,7 @@ class Policy(StrEnum):
 # 02 §5. Types not listed here are pseudonymized.
 DEFAULT_POLICIES: AbcMapping[EntityType, Policy] = {
     EntityType.CARD: Policy.REDACT,
+    EntityType.SECRET: Policy.REDACT,
     EntityType.ORGANIZATION: Policy.KEEP,
 }
 
@@ -150,7 +151,10 @@ class Pseudonymizer:
         self._unwidened: dict[tuple[EntityType, str], None] = {}  # widened values as found, for propagation
 
     def policy(self, etype: EntityType) -> Policy:
-        return self._policies.get(etype, Policy.PSEUDONYMIZE)
+        """A type the policies don't list is pseudonymized, but for a secret: one is never put in a mapping
+        by omission (#230)."""
+        unlisted = Policy.REDACT if etype is EntityType.SECRET else Policy.PSEUDONYMIZE
+        return self._policies.get(etype, unlisted)
 
     def known_surfaces(self) -> list[tuple[EntityType, str]]:
         """Every surface form of every pseudonymized entity so far, and every redacted value, for forward
