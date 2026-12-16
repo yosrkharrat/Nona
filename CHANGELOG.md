@@ -58,6 +58,11 @@ workflow checks before it builds anything.
   a cue count as a CIN: a phone (`tel :`, then `-22123456`), an order number or a negative amount near `carte`
   (`carte, commande -24176705`) ([#208](https://github.com/yosrkharrat/Nona/issues/208)). Dev counts are
   unchanged.
+- Half of a card was sent in clear when it was grouped 8 + 8 with letters or a typed placeholder glued to its
+  end, and its first half read as a phone: after an order word (`ref 43242211 57438030abc` gave `ref 43242211
+  PHONE_1abc`), or when the second half was no phone (`43242211 10000000abc`). The whole card is redacted now
+  ([#217](https://github.com/yosrkharrat/Nona/issues/217)). When both halves read as phones and nothing is in
+  clear, they are still masked as two phones. Dev counts are unchanged.
 
 ## [0.1.2] - 2026-12-14
 

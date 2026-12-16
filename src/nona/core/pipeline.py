@@ -39,7 +39,9 @@ is often glued to a placeholder once masked (`PHONE_1PERSON_1`, `PERSON_1PHONE_1
 to letters on its left (`telPHONE_1`): restore doesn't write those back, so the reply keeps the placeholder,
 but no value went upstream (#87). The second pass only searches what no first-pass span covers, so it never
 takes the resolver's pick away from a value found before. But a CIN, found by its cue alone, gives way to a
-longer value that holds it whole: `carte41111111 11111111` is a card (#107).
+longer value that holds it whole: `carte41111111 11111111` is a card (#107). And a card is added over the
+phones it holds whole when they leave some of its digits in clear (#217): in `ref 43242211 57438030abc`, the
+first half is an order number after `ref`, and was sent.
 
 A phone next to another number, with no word between them (`TN59 … 8831 22 123 456`, `22123456-4242…`), is
 searched for once more with the values found so far blanked out (`_beside_numbers`, #107). That adds phones,
@@ -88,7 +90,7 @@ from nona.core.recognizers import Recognizer, default_recognizers
 from nona.core.recognizers.financial import card_number
 from nona.core.recognizers.gazetteer import NAMES, common_as_written
 from nona.core.recognizers.ner import NER, place_or_org
-from nona.core.recognizers.phone import order_cue
+from nona.core.recognizers.phone import CUE_SCORE, order_cue
 from nona.core.resolver import (
     cut_at_placeholders,
     denylist_spans,
@@ -230,6 +232,26 @@ def _holding_a_cin(found: Sequence[Span]) -> list[Span]:
             if i < len(cins) and cins[i][1] < s.end:
                 held.append(s)
     return held
+
+
+def _partly_in_clear(text: str, cards: Sequence[Span], found: Sequence[Span]) -> list[Span]:
+    """The `cards` that `found` would send in part (#217): those that only phones and CINs overlap, each held
+    whole, and that have a digit under none of them. A phone after an order cue covers nothing: it is written
+    as it is (`CUE_SCORE`). Linear in the text's length and the spans'."""
+    covered, other, inside = bytearray(len(text)), bytearray(len(text)), bytearray(len(text) + 1)
+    for s in found:
+        if s.score > CUE_SCORE:
+            covered[s.start : s.end] = b"\x01" * len(s)
+        if s.type in (EntityType.PHONE, EntityType.NATIONAL_ID):
+            inside[s.start + 1 : s.end] = b"\x01" * (len(s) - 1)
+        else:
+            other[s.start : s.end] = b"\x01" * len(s)
+    return [
+        c
+        for c in cards
+        if not (inside[c.start] or inside[c.end] or any(other[c.start : c.end]))
+        and any(text[i].isdecimal() and not covered[i] for i in range(c.start, c.end))
+    ]
 
 
 def _cut_in_two(phone: Span, others: Sequence[Span]) -> bool:
@@ -584,6 +606,7 @@ class Nona:
                     cut[s.start + 1 : s.end] = b"\x01" * (len(s) - 1)
                 else:
                     mask[s.start : s.end] = b"\x01" * len(s)
+            cards: list[Span] = []
             for recognizer in self._recognizers:
                 if not recognizer.supported_types - _PROSE:
                     continue
@@ -599,6 +622,8 @@ class Nona:
                     and not any(mask[s.start : s.end])
                     and not (cut[s.start] or cut[s.end])
                 )
+                cards.extend(s for s in more if s.type is EntityType.CARD)
+            found.extend(_partly_in_clear(text, cards, found))
         numbers = doc if blanked is None else blanked[0]
         if held := set(_holding_a_cin(found)):
             # One gives way only to a phone that starts inside it and ends after it: what it cut in two. The
