@@ -88,6 +88,9 @@ Full results, by language and entity type: [results/README.md](results/README.md
 <sub>Commit `443bbab8f22a`, `test` dataset sha256 `1a0347c981f2`. Versions: Nona: urchade/gliner_multi-v2.1@443d26d654e0324125a96bebd8e796c14ff2efe6, microsoft/mdeberta-v3-base@a0484667b22365f84929a935b5e50a51f71f159d; Presidio: presidio-analyzer 2.2.366; LLM Guard: llm-guard 0.3.16, model Isotonic/deberta-v3-base_finetuned_ai4privacy_v2@9ea992753ab2686be4a8f64605ccc7be197ad794. Load measured on Apple M4, 16.0 GB, with k6 v2.4.0 (commit/dd9395906d, go1.26.11, darwin/arm64) on the same machine.</sub>
 <!-- nona:results:end -->
 
+Most of the gain comes with the NER model. What Nona's own layers add to that model alone is measured on
+`dev`: [results/layers](results/layers/README.md).
+
 **What these numbers don't say.** Nona reduces what reaches the model; it doesn't make text anonymous: a
 leak rate under 100% still means some personal data gets through, and context (a job title, a rare event) can
 identify someone without any name ([threat model](docs/design/01-requirements.md)). Known ways it fails today:
@@ -211,6 +214,7 @@ model that makes mistakes. **Each rate describes the answers it replays**, not e
 ```bash
 uv run nona bench --systems identity --split dev     # table on stdout, JSON in results/
 uv run nona bench --systems nona,nona-lib --split dev   # through the proxy vs. the same Nona called directly
+uv run nona bench --systems gliner,gliner-structured --split dev   # the NER model alone, and with Nona's patterns
 uv sync --extra ner --group bench   # + the Presidio baselines and their spaCy models (~970 MB); keep your extras
 uv run nona bench --systems presidio,presidio-fr --split dev   # Presidio as shipped, and set up for this data
 uv run nona bench --systems llmguard --split dev   # LLM Guard, in its own environment: bench/llmguard/README.md

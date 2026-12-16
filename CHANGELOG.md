@@ -6,6 +6,12 @@ workflow checks before it builds anything.
 
 ## [Unreleased]
 
+### Added
+- `nona bench --systems gliner,gliner-structured`: the NER model as a baseline, alone and with Nona's
+  structured recognizers, and a page that takes Nona apart on `dev` to show what its own layers add to the
+  model ([results/layers](results/layers/README.md),
+  [#223](https://github.com/yosrkharrat/Nona/issues/223)).
+
 ### Changed
 - The results table gives a 95% interval next to the leak rate and the held-out names rate:
   `8.4% (41/487) [6.3, 11.2]`. It is a Wilson score interval computed from the published counts; nothing was

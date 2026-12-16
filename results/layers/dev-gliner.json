@@ -1,0 +1,503 @@
+{
+  "system": "gliner",
+  "split": "dev",
+  "dataset": {
+    "path": "bench/data/dev.jsonl",
+    "sha256": "89107d270b9011fed0ba2520af85669d8d6ac3bfa0774cb383bad8400239566d",
+    "conversations": 277,
+    "turns": 611,
+    "mentions": 763
+  },
+  "nona_version": "0.1.2",
+  "commit": "03fcd0f440b9e3f1aecddea7ca2a68644f73624c",
+  "python": "3.12",
+  "versions": {
+    "gliner": "0.2.30",
+    "ner_encoder": "microsoft/mdeberta-v3-base@a0484667b22365f84929a935b5e50a51f71f159d",
+    "ner_model": "urchade/gliner_multi-v2.1@443d26d654e0324125a96bebd8e796c14ff2efe6",
+    "protobuf": "7.36.2",
+    "safetensors": "0.8.0",
+    "sentencepiece": "0.2.3",
+    "tokenizers": "0.23.3",
+    "torch": "2.15.0",
+    "transformers": "5.22.2"
+  },
+  "leak_rate": {
+    "rate": 0.391473,
+    "hits": 202,
+    "total": 516
+  },
+  "obfuscated_rate": {
+    "rate": 0.0,
+    "hits": 0,
+    "total": 516
+  },
+  "partial_leak_rate": {
+    "rate": 0.032946,
+    "hits": 17,
+    "total": 516
+  },
+  "deleted_rate": {
+    "rate": 0.0,
+    "hits": 0,
+    "total": 516
+  },
+  "held_out_person_leak_rate": {
+    "rate": 0.141463,
+    "hits": 29,
+    "total": 205
+  },
+  "assistant_turn_leak_rate": {
+    "rate": 0.239631,
+    "hits": 52,
+    "total": 217
+  },
+  "location_organization_leak_rate": {
+    "rate": 0.181818,
+    "hits": 4,
+    "total": 22
+  },
+  "over_masking": {
+    "tokens": {
+      "rate": 0.060702,
+      "hits": 289,
+      "total": 4761
+    },
+    "distractors": {
+      "rate": 0.064516,
+      "hits": 10,
+      "total": 155
+    }
+  },
+  "linking": {
+    "all": {
+      "mentions_with_placeholder": {
+        "rate": 0.661804,
+        "hits": 499,
+        "total": 754
+      },
+      "partly_leaking": {
+        "rate": 0.086172,
+        "hits": 43,
+        "total": 499
+      },
+      "wrong_merge": {
+        "rate": 0.184426,
+        "hits": 45,
+        "total": 244
+      },
+      "wrong_split": {
+        "rate": 0.371429,
+        "hits": 39,
+        "total": 105
+      },
+      "ambiguity": {
+        "rate": 0.283019,
+        "hits": 60,
+        "total": 212
+      }
+    },
+    "PERSON": {
+      "mentions_with_placeholder": {
+        "rate": 0.856818,
+        "hits": 377,
+        "total": 440
+      },
+      "partly_leaking": {
+        "rate": 0.0,
+        "hits": 0,
+        "total": 377
+      },
+      "wrong_merge": {
+        "rate": 0.222826,
+        "hits": 41,
+        "total": 184
+      },
+      "wrong_split": {
+        "rate": 0.430233,
+        "hits": 37,
+        "total": 86
+      },
+      "ambiguity": {
+        "rate": 0.300518,
+        "hits": 58,
+        "total": 193
+      }
+    }
+  },
+  "restoration": null,
+  "leak_rate_by_language_and_type": {
+    "aeb-Arab": {
+      "PERSON": {
+        "rate": 0.302326,
+        "hits": 13,
+        "total": 43
+      },
+      "LOCATION": {
+        "rate": 0.666667,
+        "hits": 2,
+        "total": 3
+      },
+      "EMAIL": {
+        "rate": 1.0,
+        "hits": 1,
+        "total": 1
+      },
+      "PHONE": {
+        "rate": 0.85,
+        "hits": 17,
+        "total": 20
+      },
+      "RIB": {
+        "rate": 1.0,
+        "hits": 3,
+        "total": 3
+      },
+      "NATIONAL_ID": {
+        "rate": 1.0,
+        "hits": 3,
+        "total": 3
+      }
+    },
+    "aeb-Arab+en": {
+      "PERSON": {
+        "rate": 0.0,
+        "hits": 0,
+        "total": 3
+      },
+      "PHONE": {
+        "rate": 1.0,
+        "hits": 3,
+        "total": 3
+      }
+    },
+    "aeb-Arab+fr": {
+      "PERSON": {
+        "rate": 0.0,
+        "hits": 0,
+        "total": 10
+      },
+      "LOCATION": {
+        "rate": 0.0,
+        "hits": 0,
+        "total": 4
+      },
+      "EMAIL": {
+        "rate": 0.0,
+        "hits": 0,
+        "total": 3
+      },
+      "PHONE": {
+        "rate": 1.0,
+        "hits": 4,
+        "total": 4
+      },
+      "IBAN": {
+        "rate": 1.0,
+        "hits": 3,
+        "total": 3
+      },
+      "RIB": {
+        "rate": 0.666667,
+        "hits": 2,
+        "total": 3
+      }
+    },
+    "aeb-Latn": {
+      "PERSON": {
+        "rate": 0.454545,
+        "hits": 10,
+        "total": 22
+      },
+      "LOCATION": {
+        "rate": 0.0,
+        "hits": 0,
+        "total": 1
+      },
+      "EMAIL": {
+        "rate": 0.2,
+        "hits": 1,
+        "total": 5
+      },
+      "PHONE": {
+        "rate": 0.875,
+        "hits": 7,
+        "total": 8
+      },
+      "RIB": {
+        "rate": 1.0,
+        "hits": 3,
+        "total": 3
+      },
+      "NATIONAL_ID": {
+        "rate": 1.0,
+        "hits": 3,
+        "total": 3
+      }
+    },
+    "aeb-Latn+aeb-Arab": {
+      "PERSON": {
+        "rate": 0.0,
+        "hits": 0,
+        "total": 2
+      }
+    },
+    "aeb-Latn+en": {
+      "PERSON": {
+        "rate": 0.142857,
+        "hits": 1,
+        "total": 7
+      },
+      "EMAIL": {
+        "rate": 0.25,
+        "hits": 1,
+        "total": 4
+      },
+      "PHONE": {
+        "rate": 0.666667,
+        "hits": 2,
+        "total": 3
+      }
+    },
+    "aeb-Latn+fr": {
+      "PERSON": {
+        "rate": 0.217391,
+        "hits": 10,
+        "total": 46
+      },
+      "LOCATION": {
+        "rate": 0.0,
+        "hits": 0,
+        "total": 1
+      },
+      "EMAIL": {
+        "rate": 0.25,
+        "hits": 1,
+        "total": 4
+      },
+      "PHONE": {
+        "rate": 0.611111,
+        "hits": 11,
+        "total": 18
+      },
+      "IBAN": {
+        "rate": 1.0,
+        "hits": 3,
+        "total": 3
+      },
+      "CARD": {
+        "rate": 1.0,
+        "hits": 3,
+        "total": 3
+      },
+      "NATIONAL_ID": {
+        "rate": 1.0,
+        "hits": 3,
+        "total": 3
+      }
+    },
+    "ar": {
+      "PERSON": {
+        "rate": 0.121212,
+        "hits": 4,
+        "total": 33
+      },
+      "EMAIL": {
+        "rate": 0.0,
+        "hits": 0,
+        "total": 3
+      },
+      "PHONE": {
+        "rate": 1.0,
+        "hits": 10,
+        "total": 10
+      },
+      "IBAN": {
+        "rate": 1.0,
+        "hits": 3,
+        "total": 3
+      },
+      "NATIONAL_ID": {
+        "rate": 1.0,
+        "hits": 1,
+        "total": 1
+      }
+    },
+    "ar+en": {
+      "PERSON": {
+        "rate": 0.0,
+        "hits": 0,
+        "total": 4
+      },
+      "PHONE": {
+        "rate": 0.25,
+        "hits": 1,
+        "total": 4
+      },
+      "IBAN": {
+        "rate": 1.0,
+        "hits": 1,
+        "total": 1
+      }
+    },
+    "ar+fr": {
+      "PERSON": {
+        "rate": 0.0,
+        "hits": 0,
+        "total": 3
+      },
+      "EMAIL": {
+        "rate": 1.0,
+        "hits": 3,
+        "total": 3
+      },
+      "CARD": {
+        "rate": 1.0,
+        "hits": 3,
+        "total": 3
+      }
+    },
+    "en": {
+      "PERSON": {
+        "rate": 0.0,
+        "hits": 0,
+        "total": 28
+      },
+      "EMAIL": {
+        "rate": 0.0,
+        "hits": 0,
+        "total": 7
+      },
+      "PHONE": {
+        "rate": 0.666667,
+        "hits": 12,
+        "total": 18
+      },
+      "IBAN": {
+        "rate": 1.0,
+        "hits": 3,
+        "total": 3
+      },
+      "CARD": {
+        "rate": 1.0,
+        "hits": 2,
+        "total": 2
+      },
+      "IP_ADDRESS": {
+        "rate": 1.0,
+        "hits": 4,
+        "total": 4
+      }
+    },
+    "en+ar": {
+      "PERSON": {
+        "rate": 0.0,
+        "hits": 0,
+        "total": 6
+      },
+      "EMAIL": {
+        "rate": 0.333333,
+        "hits": 1,
+        "total": 3
+      },
+      "IBAN": {
+        "rate": 0.666667,
+        "hits": 2,
+        "total": 3
+      }
+    },
+    "en+fr": {
+      "PERSON": {
+        "rate": 0.0,
+        "hits": 0,
+        "total": 3
+      },
+      "EMAIL": {
+        "rate": 1.0,
+        "hits": 3,
+        "total": 3
+      }
+    },
+    "fr": {
+      "PERSON": {
+        "rate": 0.0625,
+        "hits": 5,
+        "total": 80
+      },
+      "LOCATION": {
+        "rate": 0.222222,
+        "hits": 2,
+        "total": 9
+      },
+      "EMAIL": {
+        "rate": 0.5,
+        "hits": 4,
+        "total": 8
+      },
+      "PHONE": {
+        "rate": 0.615385,
+        "hits": 16,
+        "total": 26
+      },
+      "IBAN": {
+        "rate": 1.0,
+        "hits": 2,
+        "total": 2
+      },
+      "RIB": {
+        "rate": 1.0,
+        "hits": 5,
+        "total": 5
+      },
+      "CARD": {
+        "rate": 1.0,
+        "hits": 2,
+        "total": 2
+      },
+      "IP_ADDRESS": {
+        "rate": 1.0,
+        "hits": 2,
+        "total": 2
+      },
+      "NATIONAL_ID": {
+        "rate": 1.0,
+        "hits": 2,
+        "total": 2
+      }
+    },
+    "fr+aeb-Latn": {
+      "PERSON": {
+        "rate": 0.0,
+        "hits": 0,
+        "total": 1
+      },
+      "PHONE": {
+        "rate": 1.0,
+        "hits": 1,
+        "total": 1
+      },
+      "NATIONAL_ID": {
+        "rate": 1.0,
+        "hits": 1,
+        "total": 1
+      }
+    },
+    "fr+ar": {
+      "PERSON": {
+        "rate": 0.0,
+        "hits": 0,
+        "total": 4
+      },
+      "LOCATION": {
+        "rate": 0.0,
+        "hits": 0,
+        "total": 4
+      },
+      "PHONE": {
+        "rate": 1.0,
+        "hits": 1,
+        "total": 1
+      }
+    }
+  }
+}
