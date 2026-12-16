@@ -9,9 +9,12 @@ Neither has the gazetteer, the span cleaning and retyping of `core/recognizers/n
 view, cue-backed low scores, linking or look-ahead: that is the difference to `nona-ner-lib`.
 
 Each turn is read on its own, and each span becomes `<TYPE>`, as Presidio's default anonymizer writes it.
-Where two spans overlap the longer one is kept, the earlier one at equal length. An ORGANIZATION is written
-as it is, as under Nona's default policy: masking it would count as over-masking that Nona doesn't have.
-A long text is read in windows, as Nona reads it: the model ignores what comes after `max_words`.
+Spans that overlap are masked together, under the type of the longest (the earliest at equal length): what
+any of them found is never written. An ORGANIZATION is no span at all, as Nona's default policy writes it as
+it is: masking it would count as over-masking that Nona doesn't have, and it must not hide a value found
+under it. A recognizer's span counts from Nona's default `min_score`, so an order number the phone
+recognizer scores low (`commande n° 24176705`) stays, as in Nona. A long text is read in windows, as Nona
+reads it: the model ignores what comes after `max_words`.
 
 Systems off the wire: no restoration.
 """
@@ -28,6 +31,7 @@ from nona.core.types import EntityType, Span
 
 THRESHOLD = 0.5  # ADR-0008, and `detection.ner_threshold`'s default
 OVERLAP_WORDS = 32  # `NerRecognizer`'s default
+MIN_SCORE = 0.5  # `Nona`'s default: what the resolver drops below
 _NAMES = frozenset({EntityType.PERSON, EntityType.LOCATION, EntityType.ORGANIZATION})
 
 
@@ -64,29 +68,33 @@ class BareModelSystem:
     def payloads(self, conversation: Conversation) -> Sequence[str]:
         return [self._mask(turn.text) for turn in conversation.turns]
 
-    def _spans(self, text: str) -> list[Span]:
+    def _found(self, text: str) -> list[Span]:
+        """Every span to mask: the model's, but for organizations, and the recognizers' confident ones."""
         found: list[Span] = []
         labels = list(LABELS)
         for start, end in windows(text, self._model.max_words, self._overlap):
             for p in self._model.predict(text[start:end], labels, self._threshold):
-                if p.label in LABELS and p.start < p.end:
-                    found.append(Span(start + p.start, start + p.end, LABELS[p.label], p.score, "gliner"))
+                etype = LABELS.get(p.label)
+                if etype in (None, EntityType.ORGANIZATION) or not 0 <= p.start < p.end <= end - start:
+                    continue
+                found.append(Span(start + p.start, start + p.end, etype, min(p.score, 1.0), "gliner"))
         if self._recognizers:
             doc = normalize(text)
             for recognizer in self._recognizers:
-                found.extend(recognizer.detect(doc))
-        kept: list[Span] = []
-        for span in sorted(found, key=lambda s: (s.start - s.end, s.start)):  # longest first, then earliest
-            if not any(span.overlaps(k) for k in kept):
-                kept.append(span)
-        return sorted(kept, key=lambda s: s.start)
+                found.extend(s for s in recognizer.detect(doc) if s.score >= MIN_SCORE)
+        return found
 
     def _mask(self, text: str) -> str:
+        """`text` with each run of overlapping spans written as the `<TYPE>` of its longest span."""
         parts: list[str] = []
         at = 0
-        for span in self._spans(text):
-            if span.type is EntityType.ORGANIZATION:
-                continue
-            parts += [text[at : span.start], f"<{span.type.value}>"]
-            at = span.end
+        group: list[Span] = []
+        for span in [*sorted(self._found(text), key=lambda s: (s.start, -s.end)), None]:
+            if group and (span is None or span.start >= max(s.end for s in group)):
+                longest = min(group, key=lambda s: (s.start - s.end, s.start))
+                parts += [text[at : group[0].start], f"<{longest.type.value}>"]
+                at = max(s.end for s in group)
+                group = []
+            if span is not None:
+                group.append(span)
         return "".join([*parts, text[at:]])

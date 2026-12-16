@@ -78,14 +78,51 @@ def test_a_long_text_is_read_in_windows() -> None:
     assert all(len(call[0].split()) <= 8 for call in model.calls)
 
 
-def test_overlapping_spans_keep_the_longer_then_the_earlier() -> None:
+def test_overlapping_spans_are_masked_together_as_the_longest() -> None:
     model = FakeModel(
         {"Sami Trabelsi": ("person", 0.6), "Trabelsi": ("location", 0.99), "ab": ("person", 0.9)}
     )
     system = BareModelSystem(model, name="gliner")
     assert system.payloads(_conversation("Sami Trabelsi")) == ["<PERSON>"]
+    # a partial overlap: nothing either span found is written; the earlier names it at equal length
     twice = FakeModel({"ab": ("person", 0.9), "bc": ("location", 0.9)})
-    assert BareModelSystem(twice, name="gliner").payloads(_conversation("abc")) == ["<PERSON>c"]
+    out = BareModelSystem(twice, name="gliner").payloads(_conversation("xabcx abx"))
+    assert out == ["x<PERSON>x <PERSON>x"]
+    longer = FakeModel({"ab": ("person", 0.9), "bcd": ("location", 0.9)})
+    assert BareModelSystem(longer, name="gliner").payloads(_conversation("abcd")) == ["<LOCATION>"]
+
+
+def test_a_model_span_cut_by_a_value_hides_none_of_it() -> None:
+    model = FakeModel({"écris à sami": ("person", 0.9)})
+    system = BareModelSystem(model, structured_recognizers(), name="gliner-structured")
+    assert system.payloads(_conversation("écris à sami@example.com vite")) == ["<EMAIL> vite"]
+
+
+def test_an_organization_span_hides_no_value_under_it() -> None:
+    model = FakeModel({"el CIN mte3i 02277565": ("organization", 0.51)})
+    system = BareModelSystem(model, structured_recognizers(), name="gliner-structured")
+    assert system.payloads(_conversation("el CIN mte3i 02277565")) == ["el CIN mte3i <NATIONAL_ID>"]
+
+
+def test_a_low_scored_recognizer_span_stays_as_in_nona() -> None:
+    system = BareModelSystem(FakeModel({}), structured_recognizers(), name="gliner-structured")
+    text = "Ma commande n° 24176705 est en retard"
+    assert system.payloads(_conversation(text)) == [text]
+
+
+def test_a_prediction_outside_its_window_is_ignored_and_a_score_is_capped() -> None:
+    class Odd(FakeModel):
+        def predict(self, text: str, labels: Sequence[str], threshold: float) -> list[NerPrediction]:
+            return [
+                NerPrediction(-1, 3, "person", 0.9),
+                NerPrediction(0, len(text) + 1, "person", 0.9),
+                NerPrediction(2, 2, "person", 0.9),
+                NerPrediction(0, 4, "animal", 0.9),
+                NerPrediction(0, 4, "person", 1.0000001),
+            ]
+
+    out = BareModelSystem(Odd({}), name="gliner").payloads(_conversation("Sami arrive"))
+    assert out == ["<PERSON> arrive"]
 
 
 def test_with_structured_recognizers_values_are_masked_too() -> None:
