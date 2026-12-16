@@ -35,6 +35,7 @@ class Recognizer(Protocol):
 
 def default_recognizers(phone_regions: Sequence[str] = DEFAULT_REGIONS) -> list[Recognizer]:
     """The structured recognizers of FR-1 and the gazetteer, in a fixed order (determinism, ADR-0002).
+    Not secrets: `Nona` finds those before any recognizer runs (`recognizers/secret.py`).
     `phone_regions` are the countries whose national phone formats are read (`detection.phone_regions`)."""
     return [
         EmailRecognizer(),
@@ -44,7 +45,6 @@ def default_recognizers(phone_regions: Sequence[str] = DEFAULT_REGIONS) -> list[
         RibRecognizer(),
         CardRecognizer(),
         CinRecognizer(),
-        SecretRecognizer(),
         GazetteerRecognizer(),
     ]
 

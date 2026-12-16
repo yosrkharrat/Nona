@@ -92,6 +92,8 @@ from nona.core.recognizers.financial import card_number
 from nona.core.recognizers.gazetteer import NAMES, common_as_written
 from nona.core.recognizers.ner import NER, place_or_org
 from nona.core.recognizers.phone import CUE_SCORE, order_cue
+from nona.core.recognizers.secret import NAME as SECRET_DETECTOR
+from nona.core.recognizers.secret import secret_spans
 from nona.core.resolver import (
     cut_at_placeholders,
     denylist_spans,
@@ -368,35 +370,50 @@ def _never_before_a_digit(
     return widened, dropped
 
 
-def _secrets_first(recognized: tuple[Span, ...], *, kept: bool) -> tuple[Span, ...]:
-    """A secret wins every overlap (#230): what another recognizer found across one is cut to what lies
-    outside it. A longer span would otherwise carry the key under its own policy: the e-mail read in
-    `https://<token>@github.com` puts it in the mapping, and restore writes it back; a model's ORGANIZATION
-    span over `OpenAI <key>` is written as it is. Cutting masks more, never less: both pieces keep their type.
+def _hidden(text: str, secrets: Sequence[tuple[int, int]]) -> str:
+    """`text` with each secret turned into line breaks, same length: what the recognizers read (#230). A
+    line break is what no value, name or cue goes across."""
+    parts: list[str] = []
+    at = 0
+    for start, end in secrets:
+        parts += [text[at:start], "\n" * (end - start)]
+        at = end
+    return "".join([*parts, text[at:]])
 
-    With `SECRET: keep`, secrets are as if not found, so a key block kept as is can't hide the name or the
-    number inside it."""
-    secrets = sorted((s for s in recognized if s.type is EntityType.SECRET), key=lambda s: s.start)
-    if not secrets:
-        return recognized
-    others = [s for s in recognized if s.type is not EntityType.SECRET]
-    if kept:
-        return tuple(others)
-    out = list(secrets)
-    for span in others:
-        pieces = [(span.start, span.end)]
-        for secret in secrets:
-            pieces = [
-                (a, b)
-                for start, end in pieces
-                for a, b in ((start, min(end, secret.start)), (max(start, secret.end), end))
-                if a < b
-            ]
-        out.extend(
-            span if (a, b) == (span.start, span.end) else dataclasses.replace(span, start=a, end=b)
-            for a, b in pieces
-        )
-    return tuple(out)
+
+def _with_secrets(
+    text: str, spans: list[Span], seeds: dict[Span, frozenset[str]], secrets: Sequence[tuple[int, int]]
+) -> tuple[list[Span], dict[Span, frozenset[str]]]:
+    """`spans` and the secrets, as SECRET spans. The recognizers read the text with the secrets hidden
+    (`_hidden`), so a span of theirs holds no part of one; a span that reaches across one all the same (a
+    model's, over the words on both sides) is cut to those words, each piece trimmed, and loses its seeds.
+    `secrets` are sorted and apart, so each span looks at its own with a bisection."""
+    starts = [start for start, _ in secrets]
+    out: list[Span] = []
+    for span in spans:
+        i = max(bisect_right(starts, span.start) - 1, 0)
+        pieces: list[tuple[int, int]] = []
+        at = span.start
+        while i < len(secrets) and secrets[i][0] < span.end:
+            start, end = secrets[i]
+            if end > at:
+                if start > at:
+                    pieces.append((at, start))
+                at = end
+            i += 1
+        if at == span.start:
+            out.append(span)
+            continue
+        seeds.pop(span, None)
+        for a, b in [*pieces, (at, span.end)]:
+            while a < b and text[a].isspace():
+                a += 1
+            while a < b and text[b - 1].isspace():
+                b -= 1
+            if a < b:
+                out.append(dataclasses.replace(span, start=a, end=b))
+    out.extend(Span(start, end, EntityType.SECRET, 1.0, SECRET_DETECTOR) for start, end in secrets)
+    return sorted(out, key=lambda s: s.start), seeds
 
 
 def _behind_clitics(text: str, recognized: Sequence[Span], propagated: Sequence[Span]) -> list[Span]:
@@ -496,9 +513,16 @@ class Nona:
         (`Pseudonymizer.seeds`)."""
         watch = observer()
         with watch.stage(Stage.NORMALIZE):
-            doc = normalize(text)
+            # Secrets first (#230): the recognizers read the text without them, so nothing else can hold,
+            # cut or carry one. With `SECRET: keep` they are not looked for at all: the text is read as if
+            # this type didn't exist.
+            secrets = [] if self._policies.get(EntityType.SECRET) is Policy.KEEP else secret_spans(text)
+            read = _hidden(text, secrets) if secrets else text
+            doc = normalize(read)
         with watch.stage(Stage.DETECT):
-            spans, span_seeds = self._detect_in(doc, text, known, seeds)
+            spans, span_seeds = self._detect_in(doc, read, known, seeds)
+            if secrets:
+                spans, span_seeds = _with_secrets(text, spans, span_seeds, secrets)
             keep = {s for s in spans if self._policies.get(s.type) is Policy.KEEP}
             widened, dropped = _never_before_a_digit(text, spans, keep)
             if not widened:
@@ -518,9 +542,7 @@ class Nona:
     ) -> tuple[list[Span], dict[Span, frozenset[str]]]:
         known = list(known)
         propagated = known_spans(doc, known)
-        recognized = _secrets_first(
-            self._recognize(doc, text), kept=self._policies.get(EntityType.SECRET) is Policy.KEEP
-        )
+        recognized = self._recognize(doc, text)
         recognized = _behind_clitics(text, _as_people(text, recognized, known, propagated), propagated)
         candidates: list[Span] = self._denied(doc) + propagated
         # A span kept as is (an ORGANIZATION, by default) must not hide a value already masked earlier:

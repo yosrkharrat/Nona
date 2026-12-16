@@ -60,7 +60,7 @@ from nona.core.types import EntityType, Span
 # says what it is.
 PRIORITY: dict[EntityType, int] = {
     EntityType.CUSTOM: 100,
-    EntityType.SECRET: 95,  # the digits and dots inside a key are never a phone, a card or an address
+    EntityType.SECRET: 95,  # found before the recognizers run (`recognizers/secret.py`); for a custom one
     EntityType.IBAN: 90,
     EntityType.RIB: 85,
     EntityType.CARD: 80,

@@ -324,8 +324,10 @@ policies:
     EMAIL: pseudonymize
     PHONE: pseudonymize
     CARD: redact                          # irreversible
-    SECRET: redact                        # an API key, a token, a private key block, by its known shape (#230);
-                                          # `keep` for an app that hands the model a token on purpose
+    SECRET: redact                        # an API key, a token, a private key block, by its known shape (#230).
+                                          # `keep` for an app that hands the model a token on purpose: secrets
+                                          # are then not looked for, and the text is read as without this type
+                                          # (a run of digits inside a token can still be taken for a card)
     LOCATION: pseudonymize
     ORGANIZATION: keep
 on_detector_error: reject                 # fail closed (ADR-0003)

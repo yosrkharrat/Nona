@@ -6,12 +6,14 @@ would report, and none is a real credential.
 
 from __future__ import annotations
 
+from itertools import pairwise
+
 import pytest
 
 from nona.core import EntityType, Nona, normalize
-from nona.core.pseudonymize import DEFAULT_POLICIES, Policy
+from nona.core.pseudonymize import DEFAULT_POLICIES, Policy, pseudonymize
 from nona.core.recognizers import default_recognizers
-from nona.core.recognizers.secret import SecretRecognizer
+from nona.core.recognizers.secret import MAX_BLOCK, SecretRecognizer, secret_spans
 from nona.core.types import Span
 
 BODY = "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0"  # 40 characters, letters and digits
@@ -153,7 +155,6 @@ def test_a_public_key_or_a_certificate_is_no_secret() -> None:
         join("s", "k-", "this-is-only-a-long-hyphenated-word"),  # no digit, no capital
         join("s", "k-", "a1B2"),  # too short
         join("task", "-", BODY),  # `sk-` inside a word
-        join("x", "gh", "p_", BODY[:36]),
         join("gh", "p_", "short1"),
         join("MAK", "IA", "Q7XW2M4NP9RT3VY8"),
         "eyJ alone, or eyJhbGciOi.only-two-parts",
@@ -187,19 +188,6 @@ def test_a_gitlab_token_is_taken_with_its_dotted_tail() -> None:
     assert found(f"token {TOKENS['gitlab']}. Ensuite") == [TOKENS["gitlab"]]
 
 
-def test_a_crafted_run_stays_linear() -> None:
-    import time
-
-    for text in (
-        ("eyJaaaaaaaa-" * 20000),
-        ("s" + "k-" + "a-") * 30000,
-        (join("-----BEGIN ", "PRIVATE KEY-----") + "\n") * 5000,
-    ):
-        started = time.perf_counter()
-        SecretRecognizer().detect(normalize(text[:200_000]) if len(text) > 200_000 else normalize(text))
-        assert time.perf_counter() - started < 2.0, text[:20]
-
-
 def test_a_longer_run_than_the_usual_length_is_taken_whole() -> None:
     longer = TOKENS["aws-key-id"] + "EXTRA99"
     assert found(f"key {longer} end") == [longer]  # never the first 20 characters alone
@@ -210,10 +198,98 @@ def test_several_secrets_in_one_text() -> None:
     assert found(f"{a},{b}\n{PEM}") == [a, b, PEM]
 
 
-def test_the_recognizer_is_a_default_one_with_a_fixed_fingerprint() -> None:
-    (secret,) = (r for r in default_recognizers() if EntityType.SECRET in r.supported_types)
-    assert (secret.name, secret.fingerprint) == ("regex:secret", "default")  # type: ignore[attr-defined]
-    assert secret.supported_types == frozenset({EntityType.SECRET})
+def test_secrets_are_found_by_nona_itself_not_by_a_default_recognizer() -> None:
+    assert not any(EntityType.SECRET in r.supported_types for r in default_recognizers())
+    recognizer = SecretRecognizer()
+    assert (recognizer.name, recognizer.fingerprint) == ("regex:secret", "default")
+    assert recognizer.supported_types == frozenset({EntityType.SECRET})
+    assert Nona([]).anonymize(f"key {TOKENS['github']}").text == "key [SECRET]"  # with no recognizer at all
+
+
+def test_spans_are_sorted_and_apart() -> None:
+    begin = join("-----BEGIN ", "PRIVATE KEY-----")
+    text = f"{begin}\n{TOKENS['github']}\n{begin}{begin} Bearer {TOKENS['jwt']}"
+    spans = secret_spans(text)
+    assert spans == sorted(spans)
+    assert all(a_end < b_start for (_, a_end), (b_start, _) in pairwise(spans))
+
+
+@pytest.mark.parametrize(
+    "name", ["github", "github-fine-grained", "gitlab", "slack", "stripe", "supabase", "pypi"]
+)
+def test_a_long_prefix_is_read_glued_to_anything(name: str) -> None:
+    token = TOKENS[name]
+    for before in ("PERSON_1", "tel22123456", "x", "9"):
+        assert found(f"{before}{token}") == [token], (before, name)
+    assert Nona().anonymize(f"tel22123456{token}").text == "telPHONE_1[SECRET]"
+
+
+@pytest.mark.parametrize("name", ["openai", "aws-key-id", "jwt", "huggingface", "npm", "google", "sendgrid"])
+def test_a_short_prefix_needs_a_word_start(name: str) -> None:
+    assert found(f"x{TOKENS[name]}") == []
+
+
+def test_a_bearer_value_with_percent_escapes_or_a_bar_is_taken_whole() -> None:
+    value = join(BODY[:22], "%2B", BODY[:10], "%2B", BODY[:20], "%3D", BODY[:12], "%3D%3D")
+    assert found(f"Authorization: Bearer {value}") == [value]
+    assert found(f"Authorization%3A%20Bearer%20{value}") == [value]
+    laravel = join("12|", BODY)
+    assert found(f"Authorization: Bearer {laravel}") == [laravel]
+
+
+def test_a_webhook_secret_with_base64_signs() -> None:
+    token = join("wh", "sec_", BODY[:20], "+", BODY[:10], "/", BODY[:6], "=")
+    assert found(f"secret {token} ok") == [token]
+
+
+@pytest.mark.parametrize(
+    "before", [chr(92) + "u003d", chr(92) + "u0026", chr(27) + "[38;5;196m", chr(27) + "[100m"]
+)
+def test_more_escapes_hide_no_token(before: str) -> None:
+    for name in ("openai", "aws-key-id", "jwt"):
+        assert found(f"token{before}{TOKENS[name]}") == [TOKENS[name]], (before, name)
+
+
+def test_a_key_longer_than_the_reach_is_taken_whole() -> None:
+    lines = "\n".join([BODY + BODY[:24]] * 600)
+    begin, end = join("-----BEGIN ", "RSA PRIVATE KEY-----"), join("-----END ", "RSA PRIVATE KEY-----")
+    block = f"{begin}\n{lines}\n{end}"
+    assert len(block) > MAX_BLOCK
+    assert found(f"a\n{block}\nb") == [block]
+
+
+def test_quoting_a_begin_line_before_a_real_block_keeps_the_text_between() -> None:
+    begin = join("-----BEGIN ", "RSA PRIVATE KEY-----")
+    text = f"Que veut dire {begin} ? Appelle Sami Trabelsi au 22 123 456. Voici ma clé :\n{PEM}\nmerci"
+    assert found(text) == [begin, PEM]
+    out = Nona().anonymize(text).text
+    assert out == "Que veut dire [SECRET] ? Appelle PERSON_1 au PHONE_1. Voici ma clé :\n[SECRET]\nmerci"
+
+
+def test_the_slow_inputs_of_the_reviews_stay_fast() -> None:
+    import time
+
+    begin = join("-----BEGIN ", "PRIVATE KEY-----")
+    log = "".join(f"10.0.0.{i % 250} u{i}@example.com Authorization: Bearer {BODY}{i}\n" for i in range(3000))
+    inputs = {
+        "a line of spaces": (begin + " " * 32700 + "!\n") * 12,
+        "a line of tabs": (begin + "\n" + "\t" * 32700 + ".\n") * 12,
+        "a header of spaces": (begin + "\nComment: " + " " * 32000 + chr(92) + "x\n") * 12,
+        "glued markers": begin * 74000,
+        "marker lines": (begin + "\n") * 71000,
+        "one marker and no line end": begin + "x" * 2_000_000,
+        "eyJ runs": "eyJaaaaaaaa-" * 160000,
+        "eyJ after a colour code": "1meyJaaaaaaaa" * 150000,
+        "three thousand log lines": log,
+        "plain text": "le chat mange la souris. " * 80000,
+    }
+    for name, text in inputs.items():
+        started = time.perf_counter()
+        secret_spans(text)
+        assert time.perf_counter() - started < 1.0, name
+    started = time.perf_counter()
+    assert Nona().anonymize(log).text.count("[SECRET]") == 3000
+    assert time.perf_counter() - started < 10.0  # the secrets add nothing to what the other values cost
 
 
 # --------------------------------------------------------------------------- through the pipeline
@@ -246,12 +322,12 @@ def test_digits_inside_or_right_after_a_key_are_never_a_phone() -> None:
 def test_a_token_in_a_credential_url_is_redacted_not_read_as_an_e_mail() -> None:
     token = TOKENS["github"]
     out = Nona().anonymize(f"git clone https://{token}@github.com/acme/repo.git")
-    assert token not in out.text
-    assert out.text.startswith("git clone https://[SECRET]")
-    assert Nona.restore(out.text, out.mapping).count(token) == 0  # in no mapping: never written back
+    assert out.text == "git clone https://[SECRET]@github.com/acme/repo.git"
+    assert out.entities == ()  # nothing in the mapping: no piece of an address either
     kept_mail = Nona(policies={**DEFAULT_POLICIES, EntityType.EMAIL: Policy.KEEP})
-    assert token not in kept_mail.anonymize(f"postgres://admin:{TOKENS['openai']}@db.example.com").text
-    assert TOKENS["openai"] not in kept_mail.anonymize(f"x://u:{TOKENS['openai']}@db.example.com").text
+    assert kept_mail.anonymize(f"postgres://admin:{TOKENS['openai']}@db.example.com").text == (
+        "postgres://admin:[SECRET]@db.example.com"
+    )
 
 
 class _Covering:
@@ -266,19 +342,35 @@ class _Covering:
 
     def detect(self, doc: object) -> list[Span]:
         text: str = doc.original  # type: ignore[attr-defined]
-        at = text.find(self._phrase)
-        return [] if at < 0 else [Span(at, at + len(self._phrase), self._type, 0.9, self.name)]
+        if len(self._phrase) > len(text):
+            return []
+        return [Span(0, len(self._phrase), self._type, 0.9, self.name)]
 
 
-@pytest.mark.parametrize("etype", [EntityType.ORGANIZATION, EntityType.PERSON, EntityType.LOCATION])
-def test_a_name_span_over_a_key_never_carries_it(etype: EntityType) -> None:
+def test_a_span_that_reaches_across_a_key_is_cut_to_the_words_around_it() -> None:
     token = TOKENS["openai"]
-    phrase = f"OpenAI {token}"
-    nona = Nona([*default_recognizers(), _Covering(phrase, etype)])
-    out = nona.anonymize(f"Use the {phrase} for Acme")
-    assert token not in out.text
-    assert "[SECRET]" in out.text
-    assert token not in Nona.restore(out.text, out.mapping)
+    text = f"OpenAI {token} Tunis"
+    person = Nona([_Covering(text, EntityType.PERSON)]).anonymize(f"{text} ok")
+    assert person.text == "PERSON_1 [SECRET] PERSON_2 ok"
+    assert token not in Nona.restore(person.text, person.mapping)
+    assert Nona.restore("PERSON_1/PERSON_2", person.mapping) == "OpenAI/Tunis"  # trimmed: no space, no key
+    organization = Nona([_Covering(text, EntityType.ORGANIZATION)]).anonymize(f"{text} ok")
+    assert organization.text == "OpenAI [SECRET] Tunis ok"
+
+
+def test_a_span_that_only_holds_a_key_and_spaces_leaves_no_piece() -> None:
+    token = TOKENS["github"]
+    out = Nona([_Covering(f" {token} ", EntityType.PERSON)]).anonymize(f" {token} fin")
+    assert out.text == " [SECRET] fin"
+    assert out.entities == ()
+
+
+def test_a_card_inside_a_bearer_value_goes_with_the_secret() -> None:
+    value = join("4242", "4242", "4242", "4242", "-", BODY[:8])
+    nona = Nona(policies={**DEFAULT_POLICIES, EntityType.SECRET: Policy.PSEUDONYMIZE})
+    out = nona.anonymize(f"Authorization: Bearer {value}")
+    assert out.text == "Authorization: Bearer SECRET_1"
+    assert Nona().anonymize(f"Authorization: Bearer {value}").text == "Authorization: Bearer [SECRET]"
 
 
 def test_keeping_secrets_hides_nothing_inside_a_block() -> None:
@@ -287,6 +379,15 @@ def test_keeping_secrets_hides_nothing_inside_a_block() -> None:
     keep = Nona(policies={**DEFAULT_POLICIES, EntityType.SECRET: Policy.KEEP})
     assert keep.anonymize(text).text == f"{begin}\nAppelle PERSON_1 au PHONE_1, EMAIL_1\n{end}"
     assert Nona().anonymize(text).text == "[SECRET]"  # redacted whole by default
+    glued = f"{begin}\ntel22123456\n{end}"  # the second pass reads inside a kept block too
+    assert keep.anonymize(glued).text == f"{begin}\ntelPHONE_1\n{end}"
+
+
+def test_keeping_secrets_is_reading_the_text_as_before() -> None:
+    """With `keep` nothing is looked for: the other recognizers read the token, as they did before #230."""
+    token = TOKENS["github"]
+    keep = Nona(policies={**DEFAULT_POLICIES, EntityType.SECRET: Policy.KEEP})
+    assert keep.anonymize(f"https://{token}@github.com/x").text == "https://EMAIL_1/x"
 
 
 def test_policies_that_do_not_list_secrets_still_redact_them() -> None:
@@ -295,6 +396,10 @@ def test_policies_that_do_not_list_secrets_still_redact_them() -> None:
     out = nona.anonymize(f"key {token}")
     assert out.text == "key [SECRET]"
     assert token not in Nona.restore("use SECRET_1 [SECRET]", out.mapping)
+    # the exported function too: a secret is in no mapping unless a policy says so
+    span = Span(4, 4 + len(token), EntityType.SECRET, 1.0, "regex:secret")
+    direct = pseudonymize(f"key {token}", [span], {EntityType.CARD: Policy.REDACT})
+    assert direct.text == "key [SECRET]"
 
 
 def test_pseudonymized_tokens_that_differ_in_case_are_two() -> None:

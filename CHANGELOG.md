@@ -9,9 +9,11 @@ workflow checks before it builds anything.
 ### Added
 - Secrets are redacted: an API key or a token with a known prefix (OpenAI, Anthropic, GitHub, GitLab, AWS key
   ids, Google, Slack, Stripe, Hugging Face, npm, PyPI, SendGrid, Supabase), a JWT, what follows `Bearer`, and a
-  PEM private key block become `[SECRET]` and are never restored. **On by default**: set `SECRET: keep` in a
-  policy profile for an app that hands the model a token on purpose. Not found: a password in a sentence, a
-  `password=…` assignment, a key with no prefix. `dev` counts are unchanged
+  private key block become `[SECRET]` and are never restored. They are found before anything else, so no
+  other value can hold one: `https://<token>@github.com` loses the token, not an e-mail address. **On by
+  default**: `SECRET: keep` in a policy profile turns it off, for an app that hands the model a token on
+  purpose, and the text is then read exactly as before. Not found: a password in a sentence, a `password=…`
+  assignment, a key with no prefix. `dev` counts are unchanged
   ([#230](https://github.com/yosrkharrat/Nona/issues/230)).
 - `detection.phone_regions` in `nona.yaml`: the countries whose national phone formats are read, `[TN, FR]`
   by default. A UK number written `020 7946 0958` is masked once `GB` is listed. A number written `+44 …` was

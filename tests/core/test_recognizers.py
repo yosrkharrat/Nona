@@ -229,11 +229,10 @@ def test_default_recognizers_cover_their_types() -> None:
         "checksum:rib",
         "checksum:card",
         "context:cin",
-        "regex:secret",
         "gazetteer",
     ]
     covered = frozenset().union(*(r.supported_types for r in recognizers))
-    assert covered == TYPES | {EntityType.SECRET}  # the benchmark's generator makes no secret (#230)
+    assert covered == TYPES  # not SECRET: `Nona` finds secrets before any recognizer runs (#230)
 
 
 def test_spans_carry_type_score_and_detector() -> None:
