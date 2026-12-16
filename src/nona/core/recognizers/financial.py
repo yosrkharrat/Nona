@@ -16,6 +16,7 @@ from collections.abc import Callable, Iterable, Iterator
 
 from nona.core.checksums import compact, iban_of_country, iban_valid, luhn_valid, tn_rib_valid
 from nona.core.normalize import NormalizedDoc
+from nona.core.recognizers.phone import order_cue
 from nona.core.recognizers.span import to_span
 from nona.core.types import EntityType, Span
 
@@ -27,6 +28,7 @@ _SEPARATORS = frozenset(" -")
 # passes 1 in 97.
 _IBAN_WORD = re.compile(r"(?:iban|[اآأإ]يبان)(?=[a-z]{2}[0-9]{2})")
 _RIB_START = re.compile(r"[0-9]{2}[ -][0-9]{3}[ -]")  # bank, branch
+_GLUED_WORD = re.compile(r"(?<![^\W_])[^\W\d_]++(?=[0-9])")
 _MAX_RUN = 42  # longest IBAN (34) with a separator every 4 characters
 
 
@@ -37,6 +39,13 @@ def _token_starts(text: str, token: re.Pattern[str]) -> Iterator[int]:
     for m in token.finditer(text):
         if m.start() == 0 or not text[m.start() - 1].isalnum():
             yield m.start()
+
+
+def _after_order_words(text: str) -> list[int]:
+    """Start of the digits glued to an order word (`ref4242…`, `commande10006…`, #219). No token starts there,
+    and the second pass (`core/pipeline.py`) leaves that word in place, so that `commande22123456` stays an
+    order number: a card or a RIB, whose checksum says what it is, was sent whole."""
+    return [m.end() for m in _GLUED_WORD.finditer(text) if order_cue(m[0])]
 
 
 def _run_ends(text: str, start: int, token: re.Pattern[str]) -> list[int]:
@@ -148,7 +157,11 @@ class RibRecognizer:
         return frozenset({EntityType.RIB})
 
     def detect(self, doc: NormalizedDoc) -> list[Span]:
-        return _scan(doc, _DIGITS, tn_rib_valid, EntityType.RIB, self.name, short_start=_RIB_START)
+        glued = _after_order_words(doc.text)
+        return [
+            *_scan(doc, _DIGITS, tn_rib_valid, EntityType.RIB, self.name, short_start=_RIB_START),
+            *_scan(doc, _DIGITS, tn_rib_valid, EntityType.RIB, self.name, glued),
+        ]
 
 
 class CardRecognizer:
@@ -166,4 +179,8 @@ class CardRecognizer:
         return frozenset({EntityType.CARD})
 
     def detect(self, doc: NormalizedDoc) -> list[Span]:
-        return _scan(doc, _DIGITS, _card, EntityType.CARD, self.name)
+        glued = _after_order_words(doc.text)
+        return [
+            *_scan(doc, _DIGITS, _card, EntityType.CARD, self.name),
+            *_scan(doc, _DIGITS, _card, EntityType.CARD, self.name, glued),
+        ]

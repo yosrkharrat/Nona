@@ -554,6 +554,22 @@ def test_arabic_look_ahead_spreads_listed_names_only() -> None:
         ("tel 96 77 61 97 55135665 12kg", "tel PHONE_1 PHONE_2 12kg"),
         # ... and a phone it hid is searched for again
         ("abc63098629 22600026 18 06 12 34 56 78", "abc[CARD] PHONE_1"),
+        # #219: a card or a RIB glued to an order word: what a space gives
+        ("ref4242424242424242", "ref[CARD]"),
+        ("Commande4242 4242 4242 4242.", "Commande[CARD]."),
+        ("facture4242-4242-4242-4242 12/27", "facture[CARD] 12/27"),
+        ("réf4242424242424242abc", "réf[CARD]abc"),
+        ("ref4242424242424242PERSON_1", "ref[CARD]PERSON_1"),
+        ("refno4242424242424242", "refno[CARD]"),
+        ("طلبية4242424242424242", "طلبية[CARD]"),
+        ("ref26848043 84543058", "ref[CARD]"),
+        ("ref43242211 57438030abc", "ref[CARD]abc"),
+        ("ref4242424242424242 22 123 456", "ref[CARD] PHONE_1"),
+        ("ref10006035183598478831", "refRIB_1"),
+        ("ref10 006 0351835984788 31 merci", "refRIB_1 merci"),
+        ("commande22123456 98100005", "commande22123456 PHONE_1"),  # fails Luhn: an order number, a phone
+        ("ref4242424242424243", "ref4242424242424243"),
+        ("3ref4242424242424242", "3ref4242424242424242"),  # letters and digits mixed: a key
         # #208: a CIN joined to another number by a dash: what a space gives
         ("CIN 07311842-22123456", "CIN NATIONAL_ID_1-NATIONAL_ID_2"),
         ("22123456-07311842 CIN", "NATIONAL_ID_1-NATIONAL_ID_2 CIN"),
