@@ -8,8 +8,10 @@ from pathlib import Path
 import pytest
 
 from nona.bench.dataset import load_jsonl
-from nona.bench.outside import OutsideError, main, parse
+from nona.bench.generate import TEST_CARDS
+from nona.bench.outside import CARDS, IBANS, RIBS, OutsideError, main, parse
 from nona.bench.runner import REPO_ROOT
+from nona.core.checksums import compact, iban_valid, luhn_valid, tn_rib_valid
 from nona.core.types import EntityType
 
 ONE = """\
@@ -102,7 +104,7 @@ def test_role_labels_in_any_case_with_spaces_around() -> None:
 
 def test_a_backslash_keeps_a_line_as_text() -> None:
     bs = chr(92)
-    pasted = f"{bs}me: are you there?\n{bs}bot: yes\n{bs}---\n{bs}lang: fr\nuser: admin"
+    pasted = f"{bs}me: are you there?\n{bs}bot: yes\n{bs}---\n{bs}lang: fr\n{bs}user: admin"
     text = f"lang: en\nme: here is the chat\n{pasted}"
     (conv,) = parse(text, writer="w1")
     assert [t.text for t in conv.turns] == [
@@ -183,31 +185,99 @@ def test_an_address_anywhere_must_be_on_an_example_domain(text: str) -> None:
         parse(f"lang: fr\nme: {text}", writer="w1")
 
 
-def test_an_example_address_or_an_at_sign_alone_is_fine() -> None:
-    text = "lang: fr\nme: écris à ines@example.com. Rendez-vous @ 15h, cc @sami, [x@example.org](NOT)!"
-    assert len(parse(text, writer="w1")) == 1
+@pytest.mark.parametrize(
+    "text",
+    [
+        "écris à ines@example.com. Rendez-vous @ 15h, cc @sami, [x@example.org](NOT)!",
+        "ابعث ل ines@example.com" + chr(0x60C) + " شكرا",
+        chr(0xAB) + "ines@example.com" + chr(0xBB) + " ou " + chr(0x201C) + "ines@example.com" + chr(0x201D),
+        "ines@example.com" + chr(0x2026) + " **ines@example.com**",
+        "rdv@14h et prix 3@2",
+    ],
+)
+def test_an_example_address_in_any_punctuation_or_an_at_sign_alone_is_fine(text: str) -> None:
+    assert len(parse(f"lang: fr\nme: {text}", writer="w1")) == 1
+
+
+def test_spellings_that_read_the_same_are_one_entity() -> None:
+    rlm, eastern = chr(0x200F), "".join(chr(0x660 + int(d)) if d.isdigit() else d for d in "22 123 456")
+    nfd = "Ine" + chr(0x300) + "s"
+    names = f"[سامي{rlm}](PERSON) [سامي](PERSON) [Inès](PERSON) [{nfd}](PERSON)"
+    text = f"lang: ar\nme: {names} [{eastern}](PHONE) [22 123 456](PHONE)"
+    (conv,) = parse(text, writer="w1")
+    assert [e.type for e in conv.entities] == [EntityType.PERSON, EntityType.PERSON, EntityType.PHONE]
+    (turn,) = conv.turns
+    assert turn.mentions[0].text == "سامي"  # the invisible mark at the edge is no part of the name
+    assert rlm not in turn.text
+
+
+def test_a_marked_text_written_again_without_a_mark_is_noted() -> None:
+    notes: list[str] = []
+    text = (
+        "lang: fr\nme: [Sami Trabelsi](PERSON) arrive.\nDis à Sami Trabelsi de venir, et à Samir aussi."
+        "\nbot: ok [Sami Trabelsi](PERSON), Sami Trabelsi et Sami Trabelsi"
+    )
+    assert len(parse(text, writer="w1", notes=notes)) == 1
+    again = "a text marked elsewhere in this conversation is written here without a mark"
+    assert [n.split(": ")[0] for n in notes] == ["block 1, line 3", "block 1, line 4"]
+    assert all(again in n for n in notes)
+    assert all("Sami" not in n for n in notes)
+
+
+def test_no_note_for_text_that_is_marked_each_time_or_only_part_of_a_word() -> None:
+    notes: list[str] = []
+    parse(
+        "lang: fr\nme: [Sami](PERSON) et [Sami](PERSON), Samir, [Al](PERSON) va à Alger",
+        writer="w1",
+        notes=notes,
+    )
+    assert notes == []
+
+
+def test_an_error_never_quotes_a_message() -> None:
+    with pytest.raises(OutsideError) as error:
+        parse("lang: fr me: appelle Sami Trabelsi", writer="w1")
+    assert "Sami" not in str(error.value)
+    assert str(error.value).startswith("block 1, line 1: unknown language (use")
 
 
 @pytest.mark.parametrize(
     ("mark", "name"),
     [
-        ("[4539 1234 5678 9012](CARD)", "card number"),
-        ("[TN59 1000 6035 1835 9847 8830](IBAN)", "IBAN"),
-        ("[17388772940907849674](RIB)", "RIB"),
+        ("[4539 1234 5678 9012](CARD)", "card number"),  # random digits
+        ("[4539 1488 0343 6467](CARD)", "card number"),  # passes Luhn: could be the writer's own
+        ("[TN59 1000 6035 1835 9847 8831](IBAN)", "IBAN"),
+        ("[10006035183598478831](RIB)", "RIB"),
+        ("[4242 4242 4242 424" + chr(0xB2) + "](CARD)", "card number"),  # a superscript two: no crash
     ],
 )
-def test_a_bank_number_needs_a_valid_checksum(mark: str, name: str) -> None:
-    with pytest.raises(OutsideError, match=f"block 1, line 2: not a valid {name}: copy one from the guide"):
+def test_a_bank_number_must_be_one_of_the_listed_test_values(mark: str, name: str) -> None:
+    with pytest.raises(OutsideError, match=f"block 1, line 2: not a {name} from the guide's list"):
         parse(f"lang: fr\nme: {mark}", writer="w1")
+
+
+def test_a_listed_bank_number_is_accepted_however_it_is_grouped() -> None:
+    marks = "[4242-4242-4242-4242](CARD) [tn59 6223 4725 3989 6408 1287](IBAN) [17 388 7729409078496 73](RIB)"
+    text = f"lang: fr\nme: {marks}"
+    (conv,) = parse(text, writer="w1")
+    assert [e.type for e in conv.entities] == [EntityType.CARD, EntityType.IBAN, EntityType.RIB]
+
+
+def test_the_listed_values_are_valid_and_no_ones() -> None:
+    assert set(CARDS) == set(TEST_CARDS)  # the published test numbers: they can't be charged
+    assert all(luhn_valid(card) for card in CARDS)
+    assert all(iban_valid(iban) for iban in IBANS)
+    assert all(tn_rib_valid(rib) for rib in RIBS)
 
 
 def test_the_guides_values_are_valid() -> None:
     guide = (REPO_ROOT / "bench" / "data" / "outside" / "README.md").read_text(encoding="utf-8")
     values = re.findall(r"^\| (CARD|IBAN|RIB) \| (.+) \|$", guide, flags=re.MULTILINE)
     assert {kind for kind, _ in values} == {"CARD", "IBAN", "RIB"}
+    listed = {"CARD": set(CARDS), "IBAN": set(IBANS), "RIB": set(RIBS)}
     for kind, cells in values:
-        for value in re.findall(r"`([^`]+)`", cells):
-            parse(f"lang: fr\nme: [{value}]({kind})", writer="w1")
+        shown = {compact(value) for value in re.findall(r"`([^`]+)`", cells)}
+        assert shown == listed[kind]  # the guide shows every value the tool takes, and no other
 
 
 def test_an_odd_phone_is_a_note_not_an_error() -> None:
@@ -248,7 +318,7 @@ def test_a_conversation_with_nothing_marked_is_a_control() -> None:
     [
         ("me: bonjour", "block 1, line 1: a conversation starts with its languages"),
         ("lang: fr, tn\nme: x", "block 1, line 1: unknown language 'tn'"),
-        ("lang:\nme: x", "block 1, line 1: unknown language ''"),
+        ("lang:\nme: x", "block 1, line 1: unknown language (use"),
         ("lang: fr\nbonjour", "block 1, line 2: write who speaks first"),
         ("lang: fr", "block 1, line 1: no message"),
         ("lang: fr\nme:\nbot: x", "block 1, line 2: an empty message"),
@@ -265,7 +335,17 @@ def test_a_conversation_with_nothing_marked_is_a_control() -> None:
         ("lang: fr\nme: a\n—\nlang: en\nme: b", "block 1, line 3: a line of dashes that isn't `---`"),
         ("lang: fr\nme: a\n--\nJean", "block 1, line 3: a line of dashes that isn't `---`"),
         ("lang: fr\nme: a\n———\nlang: en\nme: b", "block 1, line 3: a line of dashes that isn't `---`"),
-        ("lang: fr\nuser: bonjour", "block 1, line 2: write who speaks first"),
+        ("lang: fr\nuser: bonjour", "block 1, line 2: a message starts with `me:` or `bot:`"),
+        ("lang: fr\nme: a\nassistant: b", "block 1, line 3: a message starts with `me:` or `bot:`"),
+        ("lang: fr\nme: a\n  Assistant : b", "block 1, line 3: a message starts with `me:` or `bot:`"),
+        ("lang: fr\nme: a\nAI: b", "block 1, line 3: a message starts with `me:` or `bot:`"),
+        ("lang: fr\nme: le 22 123 456(PHONE)", "block 1, line 2: a type in round brackets with no mark"),
+        ("lang: fr\nme: [Sami](PERSON 1) et Ines (PERSON 2)", "block 1, line 2: a type in round brackets"),
+        ("lang: fr\nme: {Sami}(PERSON)", "block 1, line 2: a type in round brackets with no mark"),
+        ("lang: fr\nme: x (NOT)", "block 1, line 2: a type in round brackets with no mark"),
+        ("lang: fr\nme: [" + chr(0x200F) + "](PERSON)", "block 1, line 2: an empty mark"),
+        ("lang: fr\nme: [S](PERSON 1234)", "block 1, line 2: a square bracket that is no mark"),
+        ("lang: fr\nme: a\x0cb\nc [a](PERSN)", "block 1, line 3: unknown type 'PERSN'"),
         ("", "no conversation"),
         ("# only a note\n\n---\n", "no conversation"),
     ],

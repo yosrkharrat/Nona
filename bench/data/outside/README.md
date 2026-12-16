@@ -16,16 +16,17 @@ Everything you write is published with the project. So invent all of it.
 - **E-mails**: always at `example.com`, `example.org` or `example.net` (`sami.trabelsi@example.com`). These
   domains belong to no one. The tool refuses any other address, marked or not.
 - **ID card numbers**: 8 random digits.
-- **Cards, IBAN, RIB**: copy one from the list below. A real one carries a check digit that random digits
-  don't have, so the tool refuses invented ones.
+- **Cards, IBAN, RIB**: copy one from the list below, digit for digit. The tool accepts these and no other,
+  so that nobody's real number can end up here. You can group the digits as you like.
 
-| Type | Values you can copy (write them with or without the spaces) |
+| Type | Values you can copy |
 |---|---|
-| CARD | `4242 4242 4242 4242` `4111 1111 1111 1111` `5555 5555 5555 4444` `5105 1051 0510 5100` `4012 8888 8888 1881` `3782 822463 10005` |
-| IBAN | `TN59 6223 4725 3989 6408 1287` `TN59 0439 7714 2378 7710 3977` `TN59 1294 2793 6619 1639 2904` `FR76 3373 8521 9949 4922 7234 703` `FR76 0578 4058 4738 4883 5226 849` |
-| RIB | `17 388 7729409078496 73` `50696295227738960124` `17393861500907924560` `20522672777683890133` |
+| CARD | `4242 4242 4242 4242` `4000 0566 5566 5556` `4111 1111 1111 1111` `4012 8888 8888 1881` `5555 5555 5555 4444` `5200 8282 8282 8210` `5105 1051 0510 5100` `2223 0031 2200 3222` `3782 8224 6310 005` `3714 4963 5398 431` `6011 1111 1111 1117` `3056 9300 0902 0004` |
+| IBAN | `TN59 6223 4725 3989 6408 1287` `TN59 0439 7714 2378 7710 3977` `TN59 1294 2793 6619 1639 2904` `TN59 9311 4681 3618 8330 5592` `TN59 1848 2527 8502 3121 0101` `TN59 9344 8431 8892 2644 3014` `FR76 3373 8521 9949 4922 7234 703` `FR76 0578 4058 4738 4883 5226 849` `FR76 2697 5447 2190 6115 0005 272` `FR76 1166 9234 0781 1167 5203 587` `FR76 4445 0388 1035 1227 7235 644` `FR76 1333 1856 6161 9551 6832 536` |
+| RIB | `17388772940907849673` `50696295227738960124` `17393861500907924560` `20522672777683890133` `70899025568785195865` `02855681627600685082` `46163087831378351512` `14742227661052839317` |
 
-The cards are the test numbers that payment companies publish: they can't be charged.
+The cards are the test numbers that payment companies publish: they can't be charged. The IBANs and RIBs
+are random digits with a valid check key.
 - **Never paste a real message**, even with the names changed.
 
 ## What to write
@@ -109,6 +110,8 @@ that nothing in it is real, not to fix what Nona misses in it.
    than guess, and prints a `note:` for a phone that is no valid Tunisian, French or international number:
    ask for a realistic one if it is random digits (a Tunisian mobile starts with 2, 4, 5 or 9), keep it if it
    is how another country's numbers are written. Don't change a number to one Nona finds.
+   It also notes a text that is marked in one place and written without a mark in another: a forgotten
+   mark, unless it is a name used as a word there.
 
    ```
    uv run python -m nona.bench.outside check their-file.txt --writer w1
@@ -136,4 +139,6 @@ that nothing in it is real, not to fix what Nona misses in it.
 
 4. Measure, once the split is complete: `uv run nona bench --split outside --systems nona-ner`. Publish the
    number as it comes, next to the `test` one, and add the split to the
-   [datasheet](../DATASHEET.md): how many writers, how they were found, what they were told (this page).
+   [datasheet](../DATASHEET.md): how many writers, how they were found, what they were told (this page), and
+   the file's sha256. Unlike `test`, nothing stops this command from being run again: not tuning on the split
+   is a rule to keep, not one the tool enforces.
