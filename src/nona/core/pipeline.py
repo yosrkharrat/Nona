@@ -594,6 +594,7 @@ class Nona:
             except Exception as exc:
                 raise DetectorError(recognizer.name) from exc
         blanked = _blanked(doc)
+        cards: list[Span] = []
         if blanked is not None:
             # Only where no first-pass span lies: a longer span cutting into one (an e-mail into a phone)
             # would win the resolver and leave the rest of it in clear. A CIN may be held whole, not cut
@@ -606,7 +607,6 @@ class Nona:
                     cut[s.start + 1 : s.end] = b"\x01" * (len(s) - 1)
                 else:
                     mask[s.start : s.end] = b"\x01" * len(s)
-            cards: list[Span] = []
             for recognizer in self._recognizers:
                 if not recognizer.supported_types - _PROSE:
                     continue
@@ -623,7 +623,6 @@ class Nona:
                     and not (cut[s.start] or cut[s.end])
                 )
                 cards.extend(s for s in more if s.type is EntityType.CARD)
-            found.extend(_partly_in_clear(text, cards, found))
         numbers = doc if blanked is None else blanked[0]
         if held := set(_holding_a_cin(found)):
             # One gives way only to a phone that starts inside it and ends after it: what it cut in two. The
@@ -634,6 +633,10 @@ class Nona:
                 covered = {i for s in kept for i in range(s.start, s.end)}
                 found = kept + [o for o in others if covered.isdisjoint(range(o.start, o.end))]
         found.extend(self._phones_beside(numbers, found))
+        # Once every phone is known: a card read by chance may start inside one that only that search finds.
+        if split := _partly_in_clear(text, cards, found):
+            found.extend(split)
+            found.extend(self._phones_beside(numbers, found))
         self._cache.put(key, found)
         return tuple(found)
 
