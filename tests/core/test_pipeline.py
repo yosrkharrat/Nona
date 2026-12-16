@@ -573,6 +573,11 @@ def test_arabic_look_ahead_spreads_listed_names_only() -> None:
         ("ref2022 4242 4242 4242 4242", "ref[CARD]"),
         ("commande22123451 4111 1111 1111 1111", "commande[CARD]"),
         ("ref2023 4242 4242 4242 4242", "ref2023 [CARD]"),
+        # ... nor with letters glued to that card, which only the second pass finds
+        ("ref2022 4242 4242 4242 4242kg", "ref[CARD]kg"),
+        ("commande37307607 5244 0404 8761 9323abc", "commande[CARD]abc"),
+        ("ref 36939331-23-498-055PERSON_1", "ref [CARD]PERSON_1"),  # 13 of its 16 digits pass Luhn too
+        ("carte 12 553 5495387297950 08PERSON_1", "carte RIB_1PERSON_1"),  # a card read inside a RIB
         ("facture20251201000127", "facture[CARD]"),  # passes Luhn: over-masks, as after a space
         ("3ref4242424242424242", "3ref4242424242424242"),  # letters and digits mixed: a key
         # #208: a CIN joined to another number by a dash: what a space gives

@@ -68,7 +68,9 @@ workflow checks before it builds anything.
   its word (`commande22123456`) is still left as it is
   ([#219](https://github.com/yosrkharrat/Nona/issues/219)). As after a space, digits that pass the card check
   by chance (1 in 10) are read as a card: an order number and the number next to it, or a long invoice number
-  (`facture20251201000127`). Dev counts are unchanged.
+  (`facture20251201000127`). With something glued to its end, a card or a RIB was also sent in part when a
+  shorter run of its digits passed a checksum by chance (`ref 36939331-23-498-055PERSON_1` gave `ref
+  [CARD]-055PERSON_1`); it is masked whole. Dev counts are unchanged.
 
 ## [0.1.2] - 2026-12-14
 

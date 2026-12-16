@@ -47,7 +47,8 @@ def _after_order_words(text: str) -> list[int]:
     order number: a card or a RIB, whose checksum says what it is, was sent whole.
 
     Scanned apart from the other starts, never in one list: a run found here by chance would hide the card
-    after it (`ref2022 4242 4242 4242 4242`) and send its end. Both are found, and the resolver joins them."""
+    after it (`ref2022 4242 4242 4242 4242`) and send its end. Both are found, the second maybe on the second pass
+    (`_partly_in_clear`), and the resolver joins them."""
     return [m.end() for m in _GLUED_WORD.finditer(text) if order_cue(m[0])]
 
 
