@@ -11,6 +11,10 @@ workflow checks before it builds anything.
   structured recognizers, and a page that takes Nona apart on `dev` to show what its own layers add to the
   model ([results/layers](results/layers/README.md),
   [#223](https://github.com/yosrkharrat/Nona/issues/223)).
+- A kit for people outside the project to write benchmark conversations: a plain-text format with the
+  personal data marked inline (`[Sami Trabelsi](PERSON)`), `python -m nona.bench.outside` to check and convert
+  a writer's file, and a writer's guide ([bench/data/outside](bench/data/outside/README.md),
+  [#226](https://github.com/yosrkharrat/Nona/issues/226)). No conversation and no number from it yet.
 
 ### Changed
 - The results table gives a 95% interval next to the leak rate and the held-out names rate:

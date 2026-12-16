@@ -95,6 +95,10 @@ Most of the gain comes with the NER model. What Nona's own layers add to that mo
 leak rate under 100% still means some personal data gets through, and context (a job title, a rare event) can
 identify someone without any name ([threat model](docs/design/01-requirements.md)). Known ways it fails today:
 
+- The benchmark is the project's own: every conversation was written by the same people as the detection
+  rules, most of them from templates, so it only holds the cases they thought of. A kit for outside writers
+  is ready ([bench/data/outside](bench/data/outside/README.md)); there is no number from it yet
+  ([#226](https://github.com/yosrkharrat/Nona/issues/226)).
 - Values glued to other text can still leak: a national ID joined to a number by `.`, `,` or `/`, or by `-` to
   a short number, a date with slashes or a phone with dashes (`CIN 07311842-2020`) or to a word or a list
   number before it (`CIN Sami-07311842`, `1-07311842`), an IP address joined to one by `.`, an e-mail and a
@@ -222,6 +226,7 @@ uv run nona bench --systems llmguard --split dev   # LLM Guard, in its own envir
 uv run python -m nona.bench.dataset check bench/data/dev.jsonl bench/data/test.jsonl
 uv run python -m nona.bench.dataset stats bench/data/dev.jsonl    # size and language balance (05 §7)
 uv run python -m nona.bench.review bench/data/dev.jsonl --source llm   # each conversation with its labels
+uv run python -m nona.bench.outside check their-file.txt --writer w1   # an outside writer's file: bench/data/outside
 uv run python -m nona.bench.answers export --split dev --out /tmp/todo.jsonl   # requests that need an answer
 uv run python -m nona.bench.answers import answered.jsonl --author "claude-…" --split dev   # check and merge
 uv run nona bench --systems nona-ner --split dev --answers qwen2.5-0.5b   # replay qwen's answers instead
