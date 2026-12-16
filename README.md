@@ -31,10 +31,10 @@ You get back:    "...Sami Trabelsi..."   (restored locally)
 | E-mail and IP addresses | by their shape |
 | IBAN, Tunisian RIB, payment cards | by their checksum; a card is removed for good (`[CARD]`), never put back |
 | Tunisian ID card numbers (CIN) | when a word next to the number says it is one |
-| API keys, tokens, private key blocks | by their known prefix or shape; removed for good (`[SECRET]`) |
 
 Not found: other countries' ID numbers (a US SSN, a French social security number, a passport), dates of
-birth, street numbers and postcodes, passwords, and anything inside an image or a file.
+birth, street numbers and postcodes, passwords and API keys
+([#230](https://github.com/yosrkharrat/Nona/issues/230)), and anything inside an image or a file.
 
 ## Try it
 
@@ -133,7 +133,6 @@ ready ([bench/data/outside](bench/data/outside/README.md)); there is no number f
   [#208](https://github.com/yosrkharrat/Nona/issues/208) and
   [#219](https://github.com/yosrkharrat/Nona/issues/219), and no fix is planned for them until the benchmark
   shows which ones people really type.
-- Secrets without a known prefix: a password in a sentence, a `password=…` line, a random key.
 
 **It masks too much, sometimes.** Some dates and year ranges are read as phone numbers (`2024-2025`,
 [#105](https://github.com/yosrkharrat/Nona/issues/105)).
