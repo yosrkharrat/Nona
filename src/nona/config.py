@@ -28,12 +28,14 @@ from pathlib import Path
 from typing import Any, Literal, get_origin
 
 import yaml
+from phonenumbers import SUPPORTED_REGIONS
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from nona.core.cache import DetectionCache
 from nona.core.pipeline import Nona
 from nona.core.pseudonymize import DEFAULT_POLICIES, Policy
 from nona.core.recognizers import Recognizer, default_recognizers
+from nona.core.recognizers.phone import DEFAULT_REGIONS
 from nona.core.types import EntityType
 from nona.models import GLINER
 from nona.proxy.settings import ProxySettings
@@ -43,6 +45,7 @@ PROFILE_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")  # a profile name arrives in a
 URL = re.compile(r"https?://[^\s/]+(?:/\S*)?")
 _ENTITY_TYPES = frozenset(t.value for t in EntityType)
 _LATER = "not supported in this version"
+MAX_PHONE_REGIONS = 8  # each one is another pass over every message
 
 PolicyName = Literal["pseudonymize", "redact", "keep"]
 
@@ -104,6 +107,29 @@ class Detection(_Strict):
     custom_recognizers: list[Any] = Field(default_factory=list[Any])
     allowlist: list[str] = Field(default_factory=list[str])
     denylist: list[str] = Field(default_factory=list[str])
+    # The countries whose national phone formats are read (`22 123 456`, `06 12 34 56 78`); a number with its
+    # country code is found whatever they are. Each one is another pass over the message, and makes more digit
+    # runs read as a phone (#228).
+    phone_regions: list[str] = Field(default_factory=lambda: list(DEFAULT_REGIONS))
+
+    @field_validator("phone_regions", mode="before")
+    @classmethod
+    def _known_regions(cls, value: Any) -> Any:
+        """Checked before the strict types, to say what is wrong without repeating the values."""
+        if not isinstance(value, list):
+            raise ValueError("a list of region codes, such as [TN, FR]")
+        regions: list[Any] = value  # pyright: ignore[reportUnknownVariableType]
+        if any(region is False or region is True for region in regions):
+            raise ValueError('write Norway\'s code in quotes, "NO": YAML reads a bare NO as false')
+        if not 1 <= len(regions) <= MAX_PHONE_REGIONS:
+            raise ValueError(f"1 to {MAX_PHONE_REGIONS} region codes")
+        if any(not isinstance(r, str) or r not in SUPPORTED_REGIONS for r in regions):
+            raise ValueError(
+                "region codes are two capital letters that libphonenumber knows, such as TN or GB"
+            )
+        if len(set(regions)) != len(regions):
+            raise ValueError("each region code once")
+        return regions
 
     @field_validator("languages")
     @classmethod
@@ -224,7 +250,7 @@ def _field_names(model: type[BaseModel]) -> set[str]:
 # What an error may name: the config's own keys, entity types, and an index into one of its lists. Anything
 # else may be data: a list written without its dashes turns its terms (names, numbers) into keys.
 _NAMED = frozenset(_field_names(NonaConfig) | _ENTITY_TYPES | {"default", "[key]"})
-_LISTS = frozenset({"languages", "custom_recognizers", "allowlist", "denylist"})
+_LISTS = frozenset({"languages", "custom_recognizers", "allowlist", "denylist", "phone_regions"})
 
 
 def _path(loc: tuple[int | str, ...]) -> str:
@@ -300,7 +326,7 @@ def build(config: NonaConfig, source: Path | None = None) -> Loaded:
     """Loads the NER model under `detection.ner: required` (`ModelError` if it can't) and builds every
     profile. `source` is the file the config came from, for the startup log."""
     detection = config.detection
-    recognizers: list[Recognizer] = default_recognizers()
+    recognizers: list[Recognizer] = default_recognizers(detection.phone_regions)
     ner = detection.ner == "required"
     if ner:
         from nona.core.recognizers import NerRecognizer

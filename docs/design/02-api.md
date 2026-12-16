@@ -309,6 +309,11 @@ detection:
                                           #     pattern: '\bCL-\d{6}\b'
   allowlist: ["Acme Corp", "Nona"]
   denylist:  ["Projet Jasmin"]
+  phone_regions: [TN, FR]                 # the countries whose national phone formats are read (`22 123 456`,
+                                          # `06 12 34 56 78`); a number with its country code is found whatever
+                                          # they are. 1 to 8 region codes, each once; Norway in quotes ("NO").
+                                          # Each region is another pass over the message and makes more digit
+                                          # runs read as a phone: the published numbers are for this default
 policies:
   default:
     PERSON: pseudonymize

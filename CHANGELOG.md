@@ -7,6 +7,10 @@ workflow checks before it builds anything.
 ## [Unreleased]
 
 ### Added
+- `detection.phone_regions` in `nona.yaml`: the countries whose national phone formats are read, `[TN, FR]`
+  by default. A UK number written `020 7946 0958` is masked once `GB` is listed; a number with its country
+  code was already found whatever the regions. Each region added is another pass over the message and makes
+  more digit runs read as a phone ([#228](https://github.com/yosrkharrat/Nona/issues/228)).
 - `nona bench --systems gliner,gliner-structured`: the NER model as a baseline, alone and with Nona's
   structured recognizers, and a page that takes Nona apart on `dev` to show what its own layers add to the
   model ([results/layers](results/layers/README.md),

@@ -335,3 +335,60 @@ def test_duplicate_unknown_key_not_named(tmp_path: Path) -> None:
     with pytest.raises(ConfigError) as caught:
         _load(tmp_path, "detection:\n  denylist: {Ahmed: 1, Ahmed: 2}\n")
     assert "Ahmed" not in str(caught.value)
+
+
+# --------------------------------------------------------------------------- phone regions (#228)
+
+UK = "ring me on 020 7946 0958 tomorrow"
+
+
+def test_phone_regions_default_to_tunisia_and_france(tmp_path: Path) -> None:
+    assert load_config(None).detection.phone_regions == ["TN", "FR"]
+    default = build(_load(tmp_path, DISABLED)).profiles["default"]
+    assert default.anonymize(UK).text == UK  # a UK national format is not read by default
+    assert default.anonymize("le 22 123 456 ou le 06 12 34 56 78").text == "le PHONE_1 ou le PHONE_2"
+
+
+def test_a_region_added_reads_its_national_format(tmp_path: Path) -> None:
+    text = DISABLED + "  phone_regions: [TN, FR, GB]\n"
+    config = _load(tmp_path, text)
+    assert config.detection.phone_regions == ["TN", "FR", "GB"]
+    nona = build(config).profiles["default"]
+    assert nona.anonymize(UK).text == "ring me on PHONE_1 tomorrow"
+    assert nona.anonymize("le 22 123 456").text == "le PHONE_1"
+
+
+def test_the_regions_listed_replace_the_default(tmp_path: Path) -> None:
+    nona = build(_load(tmp_path, DISABLED + "  phone_regions: [GB]\n")).profiles["default"]
+    assert nona.anonymize("le 22 123 456").text == "le 22 123 456"
+    assert nona.anonymize("le +216 22 123 456").text == "le PHONE_1"  # international: whatever the regions
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "[]",
+        "[tn]",
+        "[XX]",
+        "[TN, TN]",
+        "TN",
+        "[TN, 33]",
+        "[Sami Trabelsi]",
+        "[TN, FR, GB, US, DE, ES, IT, MA, DZ]",  # nine
+    ],
+)
+def test_bad_phone_regions(tmp_path: Path, value: str) -> None:
+    with pytest.raises(ConfigError) as caught:
+        _load(tmp_path, f"detection:\n  phone_regions: {value}\n")
+    assert "detection.phone_regions" in str(caught.value)
+    assert "Trabelsi" not in str(caught.value)
+
+
+def test_norway_needs_quotes_and_the_error_says_so(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match='"NO"'):
+        _load(tmp_path, "detection:\n  phone_regions: [NO]\n")
+    assert _load(tmp_path, 'detection:\n  phone_regions: ["NO"]\n').detection.phone_regions == ["NO"]
+
+
+def test_an_empty_phone_regions_key_is_the_default(tmp_path: Path) -> None:
+    assert _load(tmp_path, "detection:\n  phone_regions:\n").detection.phone_regions == ["TN", "FR"]

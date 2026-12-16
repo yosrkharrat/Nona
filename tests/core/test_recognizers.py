@@ -368,3 +368,17 @@ def test_phone_without_adjacent_order_cue_keeps_full_score(text: str) -> None:
 
 def test_order_cue_applies_to_its_own_number_only() -> None:
     assert scores("Facture 71234567, Tél 22 123 456") == [("71234567", CUE_SCORE), ("22 123 456", 1.0)]
+
+
+def test_phone_regions_are_checked_and_reach_the_default_recognizers() -> None:
+    with pytest.raises(ValueError, match="region"):
+        PhoneRecognizer(["tn"])
+    with pytest.raises(ValueError, match="region"):
+        PhoneRecognizer(["TN", "XX"])
+    uk = "ring 020 7946 0958"
+    (phone,) = (
+        r for r in default_recognizers(phone_regions=("GB",)) if EntityType.PHONE in r.supported_types
+    )
+    assert [uk[s.start : s.end] for s in phone.detect(normalize(uk))] == ["020 7946 0958"]
+    (default,) = (r for r in default_recognizers() if EntityType.PHONE in r.supported_types)
+    assert default.detect(normalize(uk)) == []

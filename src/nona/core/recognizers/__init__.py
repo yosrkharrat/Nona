@@ -7,6 +7,7 @@ recognizers can be combined freely (union first, recall first: NFR-5).
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Protocol
 
 from nona.core.normalize import NormalizedDoc
@@ -16,7 +17,7 @@ from nona.core.recognizers.financial import CardRecognizer, IbanRecognizer, RibR
 from nona.core.recognizers.gazetteer import GazetteerRecognizer
 from nona.core.recognizers.ip import IpRecognizer
 from nona.core.recognizers.ner import NerModel, NerPrediction, NerRecognizer
-from nona.core.recognizers.phone import PhoneRecognizer
+from nona.core.recognizers.phone import DEFAULT_REGIONS, PhoneRecognizer
 from nona.core.recognizers.span import to_span
 from nona.core.types import EntityType, Span
 
@@ -31,11 +32,12 @@ class Recognizer(Protocol):
     def detect(self, doc: NormalizedDoc) -> list[Span]: ...
 
 
-def default_recognizers() -> list[Recognizer]:
-    """The structured recognizers of FR-1 and the gazetteer, in a fixed order (determinism, ADR-0002)."""
+def default_recognizers(phone_regions: Sequence[str] = DEFAULT_REGIONS) -> list[Recognizer]:
+    """The structured recognizers of FR-1 and the gazetteer, in a fixed order (determinism, ADR-0002).
+    `phone_regions` are the countries whose national phone formats are read (`detection.phone_regions`)."""
     return [
         EmailRecognizer(),
-        PhoneRecognizer(),
+        PhoneRecognizer(phone_regions),
         IpRecognizer(),
         IbanRecognizer(),
         RibRecognizer(),
