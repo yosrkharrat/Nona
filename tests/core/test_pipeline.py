@@ -552,7 +552,8 @@ def test_arabic_look_ahead_spreads_listed_names_only() -> None:
         # ... nor one read by chance across phones, the first of which only the last search finds
         ("41 931 484 0749786720 12kg", "PHONE_1 PHONE_2 12kg"),
         ("tel 96 77 61 97 55135665 12kg", "tel PHONE_1 PHONE_2 12kg"),
-        ("ref 43242211 57438030abc 22 123 456", "ref [CARD]abc PHONE_1"),  # the phone after it too
+        # ... and a phone it hid is searched for again
+        ("abc63098629 22600026 18 06 12 34 56 78", "abc[CARD] PHONE_1"),
         # #208: a CIN joined to another number by a dash: what a space gives
         ("CIN 07311842-22123456", "CIN NATIONAL_ID_1-NATIONAL_ID_2"),
         ("22123456-07311842 CIN", "NATIONAL_ID_1-NATIONAL_ID_2 CIN"),
