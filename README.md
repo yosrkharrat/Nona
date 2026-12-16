@@ -68,9 +68,9 @@ pipeline stage, what it masked, traces.
 <!-- nona:results:start -->
 Measured once on the frozen `test` split: 353 synthetic conversations, 748 labelled mentions. Leak rate counts direct identifiers only (names, e-mails, phones, IBAN, RIB, cards, national IDs, IPs) found in what reaches the model; lower is better in every column.
 
-| System | Leak rate [95% CI][^interval] | Held-out names [95% CI] | Over-masking | Utility loss [95% CI] | Restoration failures | Overhead p50 / p95 |
+| System | Leak rate [95% CI][^interval] | Held-out names [95% CI][^interval] | Over-masking | Utility loss [95% CI] | Restoration failures | Overhead p50 / p95 |
 |---|---|---|---|---|---|---|
-| No protection (raw) | 100.0% (487/487) [99.2, 100.0] | 100.0% (228/228) [98.3, 100.0] | 0.0% (0/4610) | baseline | n/a[^restore] | n/a[^overhead] |
+| No protection (raw) | 100.0% (487/487) | 100.0% (228/228) | 0.0% (0/4610) | baseline | n/a[^restore] | n/a[^overhead] |
 | **Nona** (with NER, as shipped) | 8.4% (41/487) [6.3, 11.2] | 16.7% (38/228) [12.4, 22.0] | 2.5% (117/4610) | 1.1 [0.0, 3.3] | 0.0% (0/476) | 111.6 / 134.2 ms |
 | Nona without NER | 40.9% (199/487) [36.6, 45.3] | 86.0% (196/228) [80.9, 89.9] | 0.0% (2/4610) | not measured[^utility] | 0.0% (0/131)[^subset] | 3.2 / 4.8 ms |
 | Presidio (English, as shipped) | 30.4% (148/487) [26.5, 34.6] | 43.0% (98/228) [36.7, 49.5] | 20.4% (939/4610) | not measured[^utility] | n/a[^restore] | n/a[^overhead] |
@@ -79,7 +79,7 @@ Measured once on the frozen `test` split: 353 synthetic conversations, 748 label
 
 Full results, by language and entity type: [results/README.md](results/README.md).
 
-[^interval]: A 95% Wilson score interval, computed from the counts. It is over mentions, and the mentions of one conversation aren't independent, so the real uncertainty is somewhat larger.
+[^interval]: A 95% Wilson score interval, computed from the counts. It is over mentions, and the mentions of one conversation aren't independent, so the real uncertainty is somewhat larger. The raw row has none: it sends every mention by construction.
 [^restore]: Only a proxy puts the values back in the answer, so only Nona has a restoration rate. Presidio's default anonymizer can't be reversed; LLM Guard's `Deanonymize` is scored in the utility column.
 [^overhead]: Overhead is measured on the proxy with k6, 1 client, against a mock upstream (the full load table is on the results page). The baselines are libraries called in-process, not proxies.
 [^utility]: Utility (extracting who, when and phone, scored exactly) was recorded for raw, Nona with NER, Presidio French and LLM Guard only.

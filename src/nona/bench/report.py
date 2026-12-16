@@ -190,7 +190,7 @@ _PROXIES = ("nona-ner", "nona")
 _HEADER = (
     "System",
     "Leak rate [95% CI][^interval]",
-    "Held-out names [95% CI]",
+    "Held-out names [95% CI][^interval]",
     "Over-masking",
     "Utility loss [95% CI]",
     "Restoration failures",
@@ -198,7 +198,8 @@ _HEADER = (
 )
 NOTES = {
     "interval": "A 95% Wilson score interval, computed from the counts. It is over mentions, and the "
-    "mentions of one conversation aren't independent, so the real uncertainty is somewhat larger.",
+    "mentions of one conversation aren't independent, so the real uncertainty is somewhat larger. The raw "
+    "row has none: it sends every mention by construction.",
     "restore": "Only a proxy puts the values back in the answer, so only Nona has a restoration rate. "
     "Presidio's default anonymizer can't be reversed; LLM Guard's `Deanonymize` is scored in the utility "
     "column.",
@@ -243,14 +244,19 @@ def wilson(hits: int, total: int) -> tuple[float, float]:
 
 def interval_cell(rate: Mapping[str, Any] | None) -> str:
     """`rate_cell` with the rate's 95% interval after it, in points: `8.4% (41/487) [6.3, 11.2]`. Counts
-    that make no rate are shown as they are, without one."""
+    that make no rate, or not the rate the file gives, are shown as they are, without one."""
     cell = rate_cell(rate)
     if not rate:
         return cell
-    hits, total = rate.get("hits"), rate.get("total")
+    hits, total, value = rate.get("hits"), rate.get("total"), rate.get("rate")
     if type(hits) is not int or type(total) is not int or total <= 0 or not 0 <= hits <= total:
         return cell
-    low, high = wilson(hits, total)
+    try:
+        if not isinstance(value, float | int) or abs(value - hits / total) > 1e-6:
+            return cell  # the interval would be of another rate than the one shown
+        low, high = wilson(hits, total)
+    except OverflowError:  # counts too large for a float
+        return cell
     return f"{cell} [{100 * low:.1f}, {100 * high:.1f}]"
 
 
@@ -320,8 +326,11 @@ def _headline_rows(run: Run) -> tuple[list[tuple[str, ...]], dict[str, str]]:
         rows.append(
             (
                 LABELS[system],
-                interval_cell(b.get("leak_rate")),
-                interval_cell(b.get("held_out_person_leak_rate")),
+                # raw sends every mention as written: 100% by construction, not a sample
+                *(
+                    (rate_cell if system == "identity" else interval_cell)(b.get(key))
+                    for key in ("leak_rate", "held_out_person_leak_rate")
+                ),
                 rate_cell(obj(b.get("over_masking")).get("tokens")),
                 utility,
                 restoration,

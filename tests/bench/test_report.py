@@ -383,20 +383,26 @@ def test_interval_cell_adds_the_interval_to_the_counts() -> None:
     assert interval_cell({"rate": 1.0, "hits": 487, "total": 487}) == "100.0% (487/487) [99.2, 100.0]"
     assert interval_cell({"rate": None, "hits": 0, "total": 0}) == "n/a (0/0)"
     assert interval_cell(None) == "n/a"
-    # counts that aren't whole numbers, or make no rate: shown as they are, never a crash (a bad number is
-    # a result)
+    # counts that aren't whole numbers, make no rate, or not the rate shown: as they are, with no interval
     assert interval_cell({"rate": 0.5, "hits": "1", "total": 2}) == "50.0% (1/2)"
     assert interval_cell({"rate": 1.5, "hits": 3, "total": 2}) == "150.0% (3/2)"
     assert interval_cell({"rate": 0.5, "hits": True, "total": 2}) == "50.0% (True/2)"
+    assert interval_cell({"rate": 0.5, "hits": 1, "total": 100}) == "50.0% (1/100)"
+    assert interval_cell({"rate": None, "hits": 5, "total": 10}) == "n/a (5/10)"
+    assert interval_cell({"hits": 5, "total": 10}) == "n/a (5/10)"
+    assert interval_cell({"rate": 0.0, "hits": 0, "total": 10**400}) == f"0.0% (0/{10**400})"
 
 
 def test_headline_leak_columns_carry_an_interval(tmp_path: Path) -> None:
     headline = _headline(tmp_path)
     header = [c.strip() for c in headline.split("\n\n")[1].splitlines()[0].split("|")[1:-1]]
     assert header[1] == "Leak rate [95% CI][^interval]"
-    assert header[2] == "Held-out names [95% CI]"
+    assert header[2] == "Held-out names [95% CI][^interval]"
     assert "\n[^interval]: " in headline
-    for row in _table_rows(headline):
+    raw, *others = _table_rows(headline)
+    for cell in raw[1:3]:  # 100% by construction, not a sample
+        assert re.fullmatch(r"\d+\.\d% \(\d+/\d+\)", cell), cell
+    for row in others:
         for cell in row[1:3]:
             assert re.fullmatch(r"\d+\.\d% \(\d+/\d+\) \[\d+\.\d, \d+\.\d\]", cell), cell
 
