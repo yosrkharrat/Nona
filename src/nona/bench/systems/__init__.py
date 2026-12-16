@@ -90,7 +90,8 @@ class BenchError(RuntimeError):
 
 class Builds:
     """The configs built for one `nona bench` run, one per `detection.ner` mode, so the NER model is loaded
-    once however many systems use it, and released with the run."""
+    once however many of Nona's systems use it, and released with the run. The bare-model baselines share a
+    second copy (`model`)."""
 
     def __init__(self) -> None:
         self._loaded: dict[str, Loaded] = {}

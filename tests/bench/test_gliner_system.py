@@ -119,6 +119,10 @@ def test_a_prediction_outside_its_window_is_ignored_and_a_score_is_capped() -> N
                 NerPrediction(2, 2, "person", 0.9),
                 NerPrediction(0, 4, "animal", 0.9),
                 NerPrediction(0, 4, "person", 1.0000001),
+                NerPrediction(
+                    5, 11, "person", 0.3
+                ),  # under the threshold, from a model that doesn't apply it
+                NerPrediction(5, 11, "person", float("nan")),
             ]
 
     out = BareModelSystem(Odd({}), name="gliner").payloads(_conversation("Sami arrive"))
@@ -173,3 +177,12 @@ def test_both_systems_are_registered(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "ner_model" in alone.versions()
     assert "phonenumbers" not in alone.versions()
     assert "phonenumbers" in structured.versions()
+
+
+@pytest.mark.model
+def test_both_systems_with_the_real_model() -> None:
+    builds = Builds()
+    text = "Rappelle Sami Trabelsi au 22 123 456"
+    assert SYSTEMS["gliner"](builds).payloads(_conversation(text)) == ["Rappelle <PERSON> au 22 123 456"]
+    structured = SYSTEMS["gliner-structured"](builds).payloads(_conversation(text))
+    assert structured == ["Rappelle <PERSON> au <PHONE>"]

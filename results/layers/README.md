@@ -33,7 +33,9 @@ The intervals are Wilson score intervals over mentions, as on the [results page]
   Nona itself leaks 8.4%. `test` was not run for this page.
 - The two model rows write `<PERSON>`, `<PHONE>`…, one tag per type: they link nothing and restore nothing, so
   only leaks and over-masking are compared here.
-- An organization is written as it is in every row, as under Nona's default policy.
+- An organization is written as it is in every row, as under Nona's default policy. The model decodes one
+  label per span, so an organization it scores higher can hide a name in the two model rows; how often was
+  not measured.
 
 ## How it was made
 

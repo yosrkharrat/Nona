@@ -9,10 +9,12 @@ Neither has the gazetteer, the span cleaning and retyping of `core/recognizers/n
 view, cue-backed low scores, linking or look-ahead: that is the difference to `nona-ner-lib`.
 
 Each turn is read on its own, and each span becomes `<TYPE>`, as Presidio's default anonymizer writes it.
-Spans that overlap are masked together, under the type of the longest (the earliest at equal length): what
-any of them found is never written. An ORGANIZATION is no span at all, as Nona's default policy writes it as
+Spans that overlap are masked together, under the type of the longest (at equal length, the first found:
+the model's, then the recognizers' in their order, so only the tag can differ from Nona's): what any of them
+found is never written. An ORGANIZATION is no span at all, as Nona's default policy writes it as
 it is: masking it would count as over-masking that Nona doesn't have, and it must not hide a value found
-under it. A recognizer's span counts from Nona's default `min_score`, so an order number the phone
+under it. The model decodes flat, though, so an organization it scores higher can still hide a name inside
+the model itself; how often was not measured. A recognizer's span counts from Nona's default `min_score`, so an order number the phone
 recognizer scores low (`commande n° 24176705`) stays, as in Nona. A long text is read in windows, as Nona
 reads it: the model ignores what comes after `max_words`.
 
@@ -76,6 +78,8 @@ class BareModelSystem:
             for p in self._model.predict(text[start:end], labels, self._threshold):
                 etype = LABELS.get(p.label)
                 if etype in (None, EntityType.ORGANIZATION) or not 0 <= p.start < p.end <= end - start:
+                    continue
+                if not p.score >= self._threshold:  # a model that doesn't apply it; NaN too
                     continue
                 found.append(Span(start + p.start, start + p.end, etype, min(p.score, 1.0), "gliner"))
         if self._recognizers:
