@@ -7,20 +7,35 @@ JSON nor offsets can write gold data. The writer's guide is `bench/data/outside/
 One conversation per block, blocks separated by a line of three dashes:
 
     lang: aeb-Latn, fr
-    me: 3andi rendez-vous m3a [Sami Trabelsi](PERSON) ghodwa, a3tih [22 123 456](PHONE)
-    bot: Behi, sajjaltou.
+    me: 3andi rendez-vous m3a [Sami Trabelsi](PERSON 1) ghodwa, a3tih [22 123 456](PHONE)
+    bot: Behi, sajjalt rendez-vous m3a [Sami](PERSON 1).
     ---
 
 - `lang:` lists the conversation's languages (`dataset.LANGUAGES`). Lines starting with `#` before it are
   notes, dropped.
-- `me:` (or `user:`) and `bot:` (or `assistant:`) start a message; it goes on until the next one.
+- `me:` and `bot:` start a message; it goes on until the next one, and loses the blank lines around it.
 - `[text](TYPE)` marks personal data. The same text with the same type is the same entity; a number links
   two spellings of one (`[Sami Trabelsi](PERSON 1)` … `[Sami](PERSON 1)`) or tells two apart.
 - `[text](NOT)` marks what looks like personal data and isn't (a distractor).
+- A line that starts with a backslash is text, without the backslash: for a pasted line that starts with
+  `me:` or is `---`.
 
 The marks are taken out of the text and become mentions with their offsets. A conversation with no entity
-is a `no-pii` control. An e-mail must be on a reserved example domain (RFC 2606), so it can't be a real one:
-the one check a program can make that nothing real was typed. The rest is the maintainer's review.
+is a `no-pii` control.
+
+**Strict on purpose.** A writer's typo must not become gold data that says "nothing to find here", so
+whatever could be a mark, a label or a separator gone wrong is refused, never guessed:
+- a square bracket left once the marks are out (`[Sami](PERSON1)`, `[Sami] (PERSON)`): brackets are for marks;
+- a second `lang:` line in a block (a missing `---`), or a line of dashes that isn't `---`;
+- text marked both with a number and without one in a conversation: one person would become two entities.
+
+**Nothing real.** Two things a program can check:
+- any e-mail address, marked or not, must be on a reserved example domain (RFC 2606);
+- a card, an IBAN and a RIB must have a valid checksum, as 05 §5 asks: a real one always has, so one that
+  hasn't is not what a detector should find. The guide lists values to copy.
+A phone that is no valid Tunisian, French or international number is only noted for the maintainer: it may
+be random digits, or another country's way of writing one, which is worth keeping.
+The rest is the maintainer's review.
 
 A mistake is reported as `block N, line M: …`, by the file's line number, and never quotes the text.
 """
@@ -34,6 +49,8 @@ from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 
+import phonenumbers
+
 from nona.bench.dataset import (
     LANGUAGES,
     Conversation,
@@ -45,95 +62,189 @@ from nona.bench.dataset import (
     dumps_jsonl,
     parse_conversation,
 )
+from nona.core.checksums import iban_valid, luhn_valid, tn_rib_valid
 from nona.core.types import EntityType
 
 NOT = "NOT"
 TYPES = tuple(t.value for t in EntityType if t is not EntityType.CUSTOM)
-_ROLES = {"me": "user", "user": "user", "bot": "assistant", "assistant": "assistant"}
-_ROLE = re.compile(r"(me|user|bot|assistant)[ \t]*:[ \t]?(.*)", re.IGNORECASE)
-_LANG = re.compile(r"lang[ \t]*:(.*)", re.IGNORECASE)
+PHONE_REGIONS = ("TN", "FR")
+_ROLES = {"me": "user", "bot": "assistant"}
+_COLON = "[ \t\u00a0\u202f]*:"  # French typing puts a no-break space before the colon
+_ROLE = re.compile(rf"(me|bot){_COLON}[ \t]?(.*)", re.IGNORECASE)
+_LANG = re.compile(rf"lang{_COLON}(.*)", re.IGNORECASE)
 _MARK = re.compile(r"\[([^\[\]\n]+)\]\(([A-Za-z_]+)(?: +(\d+))?\)")
 _WRITER = re.compile(r"[a-z0-9]{1,12}")
+_ADDRESS = re.compile(r"[^\s@<>()\[\]{},;:\"']+@[^\s@<>()\[\]{},;:\"']+")
 _EXAMPLE_MAIL = re.compile(r"[^@\s]+@(?:[a-z0-9-]+\.)*example\.(?:com|org|net)", re.IGNORECASE)
-_SEPARATOR = "---"
+_SEPARATOR = re.compile(r"-{3,}")
+# two or more, or one long dash alone: what an editor makes of `---`
+_DASHES = re.compile(r"[-\u2010-\u2015_=*~]{2,}|[\u2012-\u2015]")
+_ESCAPE = "\\"
+_CHECKSUMS = {
+    EntityType.CARD.value: (luhn_valid, "card number"),
+    EntityType.IBAN.value: (iban_valid, "IBAN"),
+    EntityType.RIB.value: (tn_rib_valid, "RIB"),
+}
+# (type, number, text): a numbered mark has no text in its key, an unnumbered one no number
+Key = tuple[str, int | None, str]
 
 
 class OutsideError(DatasetError):
     """A writer's file can't be read as conversations. The message names the block and the line."""
 
 
-def _unmark(
-    raw: str, first_line: int, where: str, entities: dict[tuple[str, str], list[str]]
-) -> tuple[str, list[tuple[int, int, tuple[str, str]]], list[Distractor]]:
-    """One message without its marks, its mentions as (start, end, entity key) and its distractors.
-    `entities` gathers each key's spellings, in the order they come."""
-    parts: list[str] = []
-    mentions: list[tuple[int, int, tuple[str, str]]] = []
-    distractors: list[Distractor] = []
-    at = length = 0
-    for m in _MARK.finditer(raw):
-        line = first_line + raw.count("\n", 0, m.start())
-        text, kind, number = m[1], m[2].upper(), m[3]
+def _folded(text: str) -> str:
+    return " ".join(text.casefold().split())
+
+
+def _a_phone(text: str) -> bool:
+    """Whether libphonenumber reads `text` as a valid number, Tunisian, French or international."""
+    for region in PHONE_REGIONS:
+        try:
+            if phonenumbers.is_valid_number(phonenumbers.parse(text, region)):
+                return True
+        except phonenumbers.NumberParseException:
+            continue
+    return False
+
+
+class _Block:
+    """One conversation being read: where it is, its entities so far and the notes for the maintainer."""
+
+    def __init__(self, where: str, notes: list[str]) -> None:
+        self.where = where
+        self.notes = notes
+        self.entities: dict[Key, list[str]] = {}  # each key's spellings, in the order they come
+        self.first_line: dict[Key, int] = {}
+
+    def error(self, line: int, message: str) -> OutsideError:
+        return OutsideError(f"{self.where}, line {line}: {message}")
+
+    def _check(self, kind: str, text: str, number: str | None, raw_kind: str, line: int) -> None:
         if kind != NOT and kind not in TYPES:
-            raise OutsideError(
-                f"{where}, line {line}: unknown type {m[2]!r} (use {', '.join(TYPES)} or {NOT})"
-            )
+            raise self.error(line, f"unknown type {raw_kind!r} (use {', '.join(TYPES)} or {NOT})")
         if text != text.strip():
-            raise OutsideError(f"{where}, line {line}: spaces go outside the brackets, not inside")
+            raise self.error(line, "spaces go outside the brackets, not inside")
         if kind == NOT and number:
-            raise OutsideError(f"{where}, line {line}: {NOT} takes no number")
-        if kind == EntityType.EMAIL.value and not _EXAMPLE_MAIL.fullmatch(text):
-            raise OutsideError(
-                f"{where}, line {line}: an e-mail must end in @example.com, @example.org or @example.net, "
-                "so that it can't be a real one"
+            raise self.error(line, f"{NOT} takes no number")
+        if kind in _CHECKSUMS and not _CHECKSUMS[kind][0](text):
+            name = _CHECKSUMS[kind][1]
+            raise self.error(line, f"not a valid {name}: copy one from the guide's list and keep its digits")
+        if kind == EntityType.PHONE.value and not _a_phone(text):
+            self.notes.append(
+                f"{self.where}, line {line}: a PHONE that is no valid Tunisian, French or international "
+                "number (random digits, or another country's way of writing one?)"
             )
-        parts.append(raw[at : m.start()])
-        length += m.start() - at
-        start, end = length, length + len(text)
-        if kind == NOT:
-            distractors.append(Distractor(start, end, text, "marked by the writer"))
-        else:
-            key = (kind, f"#{number}" if number else " ".join(text.casefold().split()))
-            entities.setdefault(key, []).append(text)
-            mentions.append((start, end, key))
-        parts.append(text)
-        length = end
-        at = m.end()
-    parts.append(raw[at:])
-    return "".join(parts), mentions, distractors
+
+    def unmark(self, raw: str, first_line: int) -> tuple[str, list[tuple[int, int, Key]], list[Distractor]]:
+        """One message without its marks, its mentions as (start, end, entity key) and its distractors."""
+
+        def line_of(index: int) -> int:
+            return first_line + raw.count("\n", 0, index)
+
+        def no_bracket(start: int, end: int) -> None:
+            found = re.search(r"[\[\]]", raw[start:end])
+            if found is not None:
+                raise self.error(
+                    line_of(start + found.start()),
+                    "a square bracket that is no mark: a mark is `[text](TYPE)` on one line, with nothing "
+                    "between `]` and `(`; write other brackets as ( )",
+                )
+
+        parts: list[str] = []
+        mentions: list[tuple[int, int, Key]] = []
+        distractors: list[Distractor] = []
+        at = length = 0
+        for m in _MARK.finditer(raw):
+            no_bracket(at, m.start())
+            line = line_of(m.start())
+            text, kind, number = m[1], m[2].upper(), m[3]
+            self._check(kind, text, number, m[2], line)
+            parts.append(raw[at : m.start()])
+            length += m.start() - at
+            start, end = length, length + len(text)
+            if kind == NOT:
+                distractors.append(Distractor(start, end, text, "marked by the writer"))
+            else:
+                key: Key = (kind, int(number), "") if number else (kind, None, _folded(text))
+                self.entities.setdefault(key, []).append(text)
+                self.first_line.setdefault(key, line)
+                mentions.append((start, end, key))
+            parts.append(text)
+            length = end
+            at = m.end()
+        no_bracket(at, len(raw))
+        parts.append(raw[at:])
+        unmarked = "".join(parts)
+        for address in _ADDRESS.finditer(unmarked):
+            if not _EXAMPLE_MAIL.fullmatch(address[0].rstrip(".!?")):
+                line = first_line + unmarked.count("\n", 0, address.start())
+                raise self.error(
+                    line,
+                    "an e-mail must end in @example.com, @example.org or @example.net, so that it can't be "
+                    "a real one",
+                )
+        return unmarked, mentions, distractors
+
+    def one_number_or_none(self) -> None:
+        """Refuses text marked without a number that is also a spelling of a numbered entity of its type:
+        the writer meant one entity, and two would be made."""
+        numbered = {
+            (kind, _folded(spelling))
+            for (kind, number, _), spellings in self.entities.items()
+            if number is not None
+            for spelling in spellings
+        }
+        for key in self.entities:
+            if key[1] is None and (key[0], key[2]) in numbered:
+                raise self.error(
+                    self.first_line[key],
+                    "this text is marked with a number elsewhere in the conversation: give it that number "
+                    "here too (or another one, if it is someone else)",
+                )
 
 
-def _conversation(lines: Sequence[tuple[int, str]], block: int, conv_id: str) -> Conversation:
-    where = f"block {block}"
+def _conversation(
+    lines: Sequence[tuple[int, str]], block: int, conv_id: str, notes: list[str]
+) -> Conversation:
+    reading = _Block(f"block {block}", notes)
     head, text = lines[0]
     lang = _LANG.fullmatch(text.strip())
     if lang is None:
-        raise OutsideError(f"{where}, line {head}: a conversation starts with its languages, as `lang: fr`")
+        raise reading.error(head, "a conversation starts with its languages, as `lang: fr`")
     languages = tuple(part.strip() for part in lang[1].split(","))
     for language in languages:
         if language not in LANGUAGES:
-            raise OutsideError(
-                f"{where}, line {head}: unknown language {language!r} (use {', '.join(sorted(LANGUAGES))})"
-            )
+            raise reading.error(head, f"unknown language {language!r} (use {', '.join(sorted(LANGUAGES))})")
     messages: list[tuple[str, int, list[str]]] = []  # role, first line, its lines
     for number, line in lines[1:]:
-        role = _ROLE.fullmatch(line)
+        stripped = line.strip()
+        if stripped.startswith(_ESCAPE):  # text, whatever it looks like
+            line, role = line.replace(_ESCAPE, "", 1), None
+        elif _LANG.fullmatch(stripped):
+            raise reading.error(number, "a new conversation needs a line `---` before it")
+        elif _DASHES.fullmatch(stripped):
+            raise reading.error(number, "a line of dashes that isn't `---`")
+        else:
+            role = _ROLE.fullmatch(stripped)
         if role is not None:
             messages.append((_ROLES[role[1].lower()], number, [role[2]]))
         elif messages:
             messages[-1][2].append(line)
-        elif line.strip():
-            raise OutsideError(f"{where}, line {number}: write who speaks first, as `me:` or `bot:`")
+        elif stripped:
+            raise reading.error(number, "write who speaks first, as `me:` or `bot:`")
     if not messages:
-        raise OutsideError(f"{where}, line {head}: no message")
-    entities: dict[tuple[str, str], list[str]] = {}
-    unmarked: list[tuple[str, str, list[tuple[int, int, tuple[str, str]]], list[Distractor]]] = []
+        raise reading.error(head, "no message")
+    unmarked: list[tuple[str, str, list[tuple[int, int, Key]], list[Distractor]]] = []
     for role, number, body in messages:
-        raw = "\n".join(body).rstrip()
-        if not raw.strip():
-            raise OutsideError(f"{where}, line {number}: an empty message")
-        unmarked.append((role, *_unmark(raw, number, where, entities)))
-    ids = {key: f"e{i}" for i, key in enumerate(entities, 1)}
+        joined = "\n".join(body)
+        raw = joined.strip()
+        if not raw:
+            raise reading.error(number, "an empty message")
+        first_line = number + joined[: len(joined) - len(joined.lstrip())].count("\n")
+        unmarked.append((role, *reading.unmark(raw, first_line)))
+    reading.one_number_or_none()
+    ids = {key: f"e{i}" for i, key in enumerate(reading.entities, 1)}
     turns = tuple(
         Turn(
             role,
@@ -145,27 +256,30 @@ def _conversation(lines: Sequence[tuple[int, str]], block: int, conv_id: str) ->
     )
     gold = tuple(
         GoldEntity(ids[key], EntityType(key[0]), max(spellings, key=len))
-        for key, spellings in entities.items()
+        for key, spellings in reading.entities.items()
     )
     conversation = Conversation(conv_id, languages, "handwritten", () if gold else ("no-pii",), gold, turns)
     try:  # the dataset's own rules (distinct languages, offsets…), with the place and without the text
-        return parse_conversation(conversation.to_json(), where)
+        return parse_conversation(conversation.to_json(), reading.where)
     except DatasetError as exc:
-        raise OutsideError(f"{where}, line {head}: {str(exc).split(': ', 1)[-1]}") from None
+        raise reading.error(head, str(exc).split(": ", 1)[-1]) from None
 
 
-def parse(text: str, writer: str) -> list[Conversation]:
-    """The conversations of one writer's file, with ids `outside-<writer>-0001`…"""
+def parse(text: str, writer: str, notes: list[str] | None = None) -> list[Conversation]:
+    """The conversations of one writer's file, with ids `outside-<writer>-0001`… `notes` receives what the
+    maintainer should look at and that isn't an error."""
     if not _WRITER.fullmatch(writer):
         raise OutsideError("the writer code is 1 to 12 lowercase letters or digits, such as `w1`")
+    notes = [] if notes is None else notes
     blocks: list[list[tuple[int, str]]] = [[]]
-    for number, line in enumerate(text.splitlines(), 1):
-        if line.strip() == _SEPARATOR:
+    for number, line in enumerate(text.removeprefix("\ufeff").splitlines(), 1):
+        stripped = line.strip()
+        if _SEPARATOR.fullmatch(stripped):
             blocks.append([])
-        elif blocks[-1] or (line.strip() and not line.lstrip().startswith("#")):
+        elif blocks[-1] or (stripped and not stripped.startswith("#")):
             blocks[-1].append((number, line))  # notes and blank lines before `lang:` are dropped
     conversations = [
-        _conversation(lines, block, f"outside-{writer}-{block:04d}")
+        _conversation(lines, block, f"outside-{writer}-{block:04d}", notes)
         for block, lines in enumerate((b for b in blocks if b), 1)
     ]
     if not conversations:
@@ -201,8 +315,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if name == "convert":
             command.add_argument("--out", type=Path, required=True, help="the JSONL file to write")
     args = parser.parse_args(argv)
+    notes: list[str] = []
     try:
-        conversations = parse(args.file.read_text(encoding="utf-8"), args.writer)
+        conversations = parse(args.file.read_text(encoding="utf-8-sig"), args.writer, notes)
         if args.command == "convert":
             with args.out.open("x", encoding="utf-8") as out:  # never over a file already there
                 out.write(dumps_jsonl(conversations))
@@ -213,6 +328,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     print(_summary(conversations))
+    for note in notes:
+        print(f"note: {note}")
     if args.command == "convert":
         print(f"wrote {args.out}")
     return 0

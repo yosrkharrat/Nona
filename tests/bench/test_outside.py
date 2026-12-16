@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -45,6 +46,10 @@ def test_blocks_are_split_by_three_dashes_and_numbered() -> None:
     assert second.languages == ("en",)
 
 
+def test_more_than_three_dashes_split_too() -> None:
+    assert len(parse("lang: fr\nme: a\n-----\nlang: en\nme: b\n  ---  \n", writer="w1")) == 2
+
+
 def test_a_number_links_two_spellings_of_one_entity() -> None:
     text = "lang: fr\nme: [Sami Trabelsi](PERSON 1) arrive. Dis à [Sami](PERSON 1) et à [Sami](PERSON 2)."
     (conv,) = parse(text, writer="w1")
@@ -84,9 +89,143 @@ def test_a_message_goes_on_over_several_lines() -> None:
     assert conv.turns[1].text == "ok"
 
 
-def test_roles_have_two_spellings_in_any_case() -> None:
-    (conv,) = parse("lang: en\nUser: hi\nAssistant: hello\nME: again\nBot : yes", writer="w1")
-    assert [t.role for t in conv.turns] == ["user", "assistant", "user", "assistant"]
+def test_role_labels_in_any_case_with_spaces_around() -> None:
+    nbsp = chr(0xA0)
+    (conv,) = parse(f"lang: en\nME: hi\n  bot{nbsp}: hello\nme : again\nBot:yes", writer="w1")
+    assert [(t.role, t.text) for t in conv.turns] == [
+        ("user", "hi"),
+        ("assistant", "hello"),
+        ("user", "again"),
+        ("assistant", "yes"),
+    ]
+
+
+def test_a_backslash_keeps_a_line_as_text() -> None:
+    bs = chr(92)
+    pasted = f"{bs}me: are you there?\n{bs}bot: yes\n{bs}---\n{bs}lang: fr\nuser: admin"
+    text = f"lang: en\nme: here is the chat\n{pasted}"
+    (conv,) = parse(text, writer="w1")
+    assert [t.text for t in conv.turns] == [
+        "here is the chat\nme: are you there?\nbot: yes\n---\nlang: fr\nuser: admin"
+    ]
+
+
+def test_a_message_loses_the_blank_lines_around_it() -> None:
+    (conv,) = parse("lang: fr\nme:\n\n  Bonjour [Ines](PERSON)\n\n", writer="w1")
+    (turn,) = conv.turns
+    assert turn.text == "Bonjour Ines"
+    assert turn.text[turn.mentions[0].start : turn.mentions[0].end] == "Ines"
+
+
+def test_a_file_with_a_byte_order_mark(tmp_path: Path) -> None:
+    assert len(parse(chr(0xFEFF) + "# note\nlang: fr\nme: x", writer="w1")) == 1
+    source = tmp_path / "w1.txt"
+    source.write_bytes(b"\xef\xbb\xbflang: fr\nme: x")
+    assert main(["check", str(source), "--writer", "w1"]) == 0
+
+
+def test_numbers_are_numbers() -> None:
+    one = chr(0x661)  # Arabic-Indic digit one
+    text = f"lang: ar\nme: [Sami](PERSON 1) [Sami T](PERSON {one}) [S](PERSON 01) [#1](PERSON)"
+    (conv,) = parse(text, writer="w1")
+    assert [(e.id, e.value) for e in conv.entities] == [("e1", "Sami T"), ("e2", "#1")]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[Sami](PERSON1)",
+        "[Ines] (PERSON)",
+        "[Tom](PERSON 1 )",
+        "[a](IP ADDRESS)",
+        "[b](PERSON-1)",
+        "[[Sami]](PERSON)",
+        "[Ines\nBen Amor](PERSON)",
+        "voir [1] et [Sami](PERSON)",
+        "[Sami](PERSON) ]",
+        "[سامي]" + chr(0x200F) + "(PERSON)",
+    ],
+)
+def test_a_bracket_that_is_no_mark_is_refused(text: str) -> None:
+    with pytest.raises(OutsideError, match="a square bracket that is no mark"):
+        parse(f"lang: fr\nme: {text}", writer="w1")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[Sami Trabelsi](PERSON 1) puis [Sami](PERSON 1) puis [Sami Trabelsi](PERSON)",
+        "[sami](PERSON) puis [Sami](PERSON 2)",
+    ],
+)
+def test_text_marked_with_and_without_a_number_is_refused(text: str) -> None:
+    with pytest.raises(OutsideError, match="block 1, line 2: this text is marked with a number elsewhere"):
+        parse(f"lang: fr\nme: {text}", writer="w1")
+
+
+def test_the_same_text_under_two_numbers_or_two_types_is_fine() -> None:
+    (conv,) = parse("lang: fr\nme: [Sami](PERSON 1), [Sami](PERSON 2), [Sami](LOCATION)", writer="w1")
+    assert len(conv.entities) == 3
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "write to sami@gmail.com",
+        "[a@gmail.com](NOT)",
+        "[b@gmail.com](PERSON)",
+        "contact: sami.t@societe.tn.",
+        "(ines@example.com.evil.io)",
+    ],
+)
+def test_an_address_anywhere_must_be_on_an_example_domain(text: str) -> None:
+    with pytest.raises(OutsideError, match="block 1, line 2: an e-mail must end in @example"):
+        parse(f"lang: fr\nme: {text}", writer="w1")
+
+
+def test_an_example_address_or_an_at_sign_alone_is_fine() -> None:
+    text = "lang: fr\nme: écris à ines@example.com. Rendez-vous @ 15h, cc @sami, [x@example.org](NOT)!"
+    assert len(parse(text, writer="w1")) == 1
+
+
+@pytest.mark.parametrize(
+    ("mark", "name"),
+    [
+        ("[4539 1234 5678 9012](CARD)", "card number"),
+        ("[TN59 1000 6035 1835 9847 8830](IBAN)", "IBAN"),
+        ("[17388772940907849674](RIB)", "RIB"),
+    ],
+)
+def test_a_bank_number_needs_a_valid_checksum(mark: str, name: str) -> None:
+    with pytest.raises(OutsideError, match=f"block 1, line 2: not a valid {name}: copy one from the guide"):
+        parse(f"lang: fr\nme: {mark}", writer="w1")
+
+
+def test_the_guides_values_are_valid() -> None:
+    guide = (REPO_ROOT / "bench" / "data" / "outside" / "README.md").read_text(encoding="utf-8")
+    values = re.findall(r"^\| (CARD|IBAN|RIB) \| (.+) \|$", guide, flags=re.MULTILINE)
+    assert {kind for kind, _ in values} == {"CARD", "IBAN", "RIB"}
+    for kind, cells in values:
+        for value in re.findall(r"`([^`]+)`", cells):
+            parse(f"lang: fr\nme: [{value}]({kind})", writer="w1")
+
+
+def test_an_odd_phone_is_a_note_not_an_error() -> None:
+    notes: list[str] = []
+    fine = "[22 123 456](PHONE) [06 12 34 56 78](PHONE) [+44 20 7946 0958](PHONE)"
+    text = f"lang: fr\nme: {fine}\n[12 345 678](PHONE)"
+    assert len(parse(text, writer="w1", notes=notes)) == 1
+    assert notes == [
+        "block 1, line 3: a PHONE that is no valid Tunisian, French or international number (random digits, "
+        "or another country's way of writing one?)"
+    ]
+
+
+def test_check_prints_the_notes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    source = tmp_path / "w1.txt"
+    source.write_text("lang: fr\nme: [12 345 678](PHONE)", encoding="utf-8")
+    assert main(["check", str(source), "--writer", "w1"]) == 0
+    assert "note: block 1, line 2: a PHONE that is no valid" in capsys.readouterr().out
 
 
 def test_arabic_text_keeps_its_offsets() -> None:
@@ -119,6 +258,14 @@ def test_a_conversation_with_nothing_marked_is_a_control() -> None:
         ("lang: fr\nme: [x](NOT 1)", "block 1, line 2: NOT takes no number"),
         ("lang: fr\nme: [a@gmail.com](EMAIL)", "block 1, line 2: an e-mail must end in @example.com"),
         ("lang: fr\nme: ok\n---\nlang: fr\nme: a\nb [Sami](PERSN)", "block 2, line 6: unknown type 'PERSN'"),
+        (
+            "lang: fr\nme: a\n\n# note\nlang: en\nme: b",
+            "block 1, line 5: a new conversation needs a line `---`",
+        ),
+        ("lang: fr\nme: a\n—\nlang: en\nme: b", "block 1, line 3: a line of dashes that isn't `---`"),
+        ("lang: fr\nme: a\n--\nJean", "block 1, line 3: a line of dashes that isn't `---`"),
+        ("lang: fr\nme: a\n———\nlang: en\nme: b", "block 1, line 3: a line of dashes that isn't `---`"),
+        ("lang: fr\nuser: bonjour", "block 1, line 2: write who speaks first"),
         ("", "no conversation"),
         ("# only a note\n\n---\n", "no conversation"),
     ],
