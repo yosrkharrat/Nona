@@ -66,8 +66,9 @@ workflow checks before it builds anything.
 - A card or a Tunisian RIB glued to an order word (`ref4242424242424242`, `commande4242 4242 4242 4242`,
   `facture10006035…`) was sent in clear, whole. It is masked now, with the result a space would give; an order
   number glued to its word (`commande22123456`) is still left as it is
-  ([#219](https://github.com/yosrkharrat/Nona/issues/219)). As after a space, an order number and the number
-  next to it that pass the card check together (1 in 10) are read as a card. Dev counts are unchanged.
+  ([#219](https://github.com/yosrkharrat/Nona/issues/219)). As after a space, digits that pass the card check
+  by chance (1 in 10) are read as a card: an order number and the number next to it, or a long invoice number
+  (`facture20251201000127`). Dev counts are unchanged.
 
 ## [0.1.2] - 2026-12-14
 
