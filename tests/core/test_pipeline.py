@@ -577,7 +577,9 @@ def test_arabic_look_ahead_spreads_listed_names_only() -> None:
         ("ref2022 4242 4242 4242 4242kg", "ref[CARD]kg"),
         ("commande37307607 5244 0404 8761 9323abc", "commande[CARD]abc"),
         ("ref 36939331-23-498-055PERSON_1", "ref [CARD]PERSON_1"),  # 13 of its 16 digits pass Luhn too
-        ("carte 12 553 5495387297950 08PERSON_1", "carte RIB_1PERSON_1"),  # a card read inside a RIB
+        # ... and a RIB over a card is redacted with it: a card must never be restorable
+        ("carte 6724 5780 5673 4889 6396kg", "carte [CARD]kg"),
+        ("carte 12 553 5495387297950 08PERSON_1", "carte [CARD]PERSON_1"),
         ("facture20251201000127", "facture[CARD]"),  # passes Luhn: over-masks, as after a space
         ("3ref4242424242424242", "3ref4242424242424242"),  # letters and digits mixed: a key
         # #208: a CIN joined to another number by a dash: what a space gives
@@ -735,6 +737,14 @@ def test_a_rib_read_by_chance_never_replaces_the_phones_it_holds() -> None:
     """Review of #210: 20 digits that pass mod 97, with `RIB: keep`, sent two phones in clear."""
     n = Nona(policies={**DEFAULT_POLICIES, EntityType.RIB: Policy.KEEP})
     assert n.anonymize("no22368877 59135172 7517-").text == "noPHONE_1 PHONE_2 7517-"
+
+
+def test_a_rib_read_by_chance_over_a_card_never_frees_it() -> None:
+    """Review of #220: the RIB (1 in 97) put the card in the mapping, or in clear with `RIB: keep`."""
+    text = "carte 6724 5780 5673 4889 6396kg"
+    assert Nona().anonymize(text).entities == ()
+    kept = Nona(policies={**DEFAULT_POLICIES, EntityType.RIB: Policy.KEEP}).anonymize(text)
+    assert kept.text == "carte [CARD]kg"
 
 
 def test_a_denylist_term_glued_to_a_typed_placeholder_is_found() -> None:

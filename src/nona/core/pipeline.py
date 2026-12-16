@@ -244,25 +244,29 @@ def _partly_in_clear(text: str, accounts: Sequence[Span], found: Sequence[Span])
       `ref2022 4242 4242 4242 4242kg`, #219): the resolver joins the two;
     - a phone or a CIN, held whole (#217). A RIB needs a card or a RIB there too: one read by chance must not
       replace the phones it holds (#210).
-    A phone after an order cue covers nothing: it is written as it is (`CUE_SCORE`). Linear in the text's
-    length and the spans'."""
-    covered, other, inside, account = (bytearray(len(text) + 1) for _ in range(4))
+    A RIB over a card comes out as a card: either may be the one read by chance, and a redacted card must
+    never reach the mapping. A phone after an order cue covers nothing: it is written as it is (`CUE_SCORE`).
+    Linear in the text's length and the spans'."""
+    covered, other, inside, card, rib = (bytearray(len(text) + 1) for _ in range(5))
     for s in found:
         if s.score > CUE_SCORE:
             covered[s.start : s.end] = b"\x01" * len(s)
         if s.type in (EntityType.PHONE, EntityType.NATIONAL_ID):
             inside[s.start + 1 : s.end] = b"\x01" * (len(s) - 1)
-        elif s.type in _ACCOUNTS:
-            account[s.start : s.end] = b"\x01" * len(s)
         else:
-            other[s.start : s.end] = b"\x01" * len(s)
-    return [
-        c
-        for c in accounts
-        if not (inside[c.start] or inside[c.end] or any(other[c.start : c.end]))
-        and (c.type is EntityType.CARD or any(account[c.start : c.end]))
-        and any(text[i].isdecimal() and not covered[i] for i in range(c.start, c.end))
-    ]
+            marks = {EntityType.CARD: card, EntityType.RIB: rib}.get(s.type, other)
+            marks[s.start : s.end] = b"\x01" * len(s)
+    out: list[Span] = []
+    for a in accounts:
+        if inside[a.start] or inside[a.end] or any(other[a.start : a.end]):
+            continue
+        if not any(text[i].isdecimal() and not covered[i] for i in range(a.start, a.end)):
+            continue
+        if a.type is EntityType.CARD or any(card[a.start : a.end]):
+            out.append(dataclasses.replace(a, type=EntityType.CARD))
+        elif any(rib[a.start : a.end]):
+            out.append(a)
+    return out
 
 
 def _cut_in_two(phone: Span, others: Sequence[Span]) -> bool:

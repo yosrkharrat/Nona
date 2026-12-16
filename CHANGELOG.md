@@ -70,7 +70,8 @@ workflow checks before it builds anything.
   by chance (1 in 10) are read as a card: an order number and the number next to it, or a long invoice number
   (`facture20251201000127`). With something glued to its end, a card or a RIB was also sent in part when a
   shorter run of its digits passed a checksum by chance (`ref 36939331-23-498-055PERSON_1` gave `ref
-  [CARD]-055PERSON_1`); it is masked whole. Dev counts are unchanged.
+  [CARD]-055PERSON_1`); both runs are masked as one now, and a RIB over a card is redacted like the card. Dev
+  counts are unchanged.
 
 ## [0.1.2] - 2026-12-14
 
