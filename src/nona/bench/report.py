@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -188,14 +189,17 @@ _EXTRACTION_NAME = {
 _PROXIES = ("nona-ner", "nona")
 _HEADER = (
     "System",
-    "Leak rate",
-    "Held-out names",
+    "Leak rate [95% CI][^interval]",
+    "Held-out names [95% CI][^interval]",
     "Over-masking",
     "Utility loss [95% CI]",
     "Restoration failures",
     "Overhead p50 / p95",
 )
 NOTES = {
+    "interval": "A 95% Wilson score interval, computed from the counts. It is over mentions, and the "
+    "mentions of one conversation aren't independent, so the real uncertainty is somewhat larger. The raw "
+    "row has none: it sends every mention by construction.",
     "restore": "Only a proxy puts the values back in the answer, so only Nona has a restoration rate. "
     "Presidio's default anonymizer can't be reversed; LLM Guard's `Deanonymize` is scored in the utility "
     "column.",
@@ -216,6 +220,44 @@ def rate_cell(rate: Mapping[str, Any] | None) -> str:
     value = rate.get("rate")
     shown = "n/a" if value is None else f"{100 * value:.1f}%"
     return f"{shown} ({rate.get('hits')}/{rate.get('total')})"
+
+
+_Z95 = 1.959964  # the normal quantile of a two-sided 95% interval
+
+
+def wilson(hits: int, total: int) -> tuple[float, float]:
+    """The 95% Wilson score interval of the rate `hits / total`, as two fractions. Unlike the usual
+    `p ± 1.96 se`, it stays inside [0, 1] and doesn't collapse to a point at 0 or `total` hits: no leak
+    seen in 50 mentions still leaves up to 7%."""
+    if total <= 0 or not 0 <= hits <= total:
+        raise ValueError("hits and total must make a rate: 0 <= hits <= total, with total > 0")
+    p = hits / total
+    z2 = _Z95**2
+    centre = p + z2 / (2 * total)
+    spread = _Z95 * math.sqrt(p * (1 - p) / total + z2 / (4 * total**2))
+    scale = 1 + z2 / total
+    # exact at the ends, where the two terms cancel only up to rounding
+    low = 0.0 if hits == 0 else (centre - spread) / scale
+    high = 1.0 if hits == total else (centre + spread) / scale
+    return low, high
+
+
+def interval_cell(rate: Mapping[str, Any] | None) -> str:
+    """`rate_cell` with the rate's 95% interval after it, in points: `8.4% (41/487) [6.3, 11.2]`. Counts
+    that make no rate, or not the rate the file gives, are shown as they are, without one."""
+    cell = rate_cell(rate)
+    if not rate:
+        return cell
+    hits, total, value = rate.get("hits"), rate.get("total"), rate.get("rate")
+    if type(hits) is not int or type(total) is not int or total <= 0 or not 0 <= hits <= total:
+        return cell
+    try:
+        if not isinstance(value, float | int) or abs(value - hits / total) > 1e-6:
+            return cell  # the interval would be of another rate than the one shown
+        low, high = wilson(hits, total)
+    except OverflowError:  # counts too large for a float
+        return cell
+    return f"{cell} [{100 * low:.1f}, {100 * high:.1f}]"
 
 
 def loss_cell(loss: Mapping[str, Any] | None) -> str:
@@ -253,6 +295,7 @@ def _overhead(run: Run, target: str) -> str:
 
 def _headline_rows(run: Run) -> tuple[list[tuple[str, ...]], dict[str, str]]:
     notes = {
+        "interval": NOTES["interval"],
         "restore": NOTES["restore"],
         "overhead": NOTES["overhead"],
         "utility": NOTES["utility"],
@@ -283,8 +326,11 @@ def _headline_rows(run: Run) -> tuple[list[tuple[str, ...]], dict[str, str]]:
         rows.append(
             (
                 LABELS[system],
-                rate_cell(b.get("leak_rate")),
-                rate_cell(b.get("held_out_person_leak_rate")),
+                # raw sends every mention as written: 100% by construction, not a sample
+                *(
+                    (rate_cell if system == "identity" else interval_cell)(b.get(key))
+                    for key in ("leak_rate", "held_out_person_leak_rate")
+                ),
                 rate_cell(obj(b.get("over_masking")).get("tokens")),
                 utility,
                 restoration,

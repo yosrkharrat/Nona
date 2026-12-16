@@ -6,6 +6,11 @@ workflow checks before it builds anything.
 
 ## [Unreleased]
 
+### Changed
+- The results table gives a 95% interval next to the leak rate and the held-out names rate:
+  `8.4% (41/487) [6.3, 11.2]`. It is a Wilson score interval computed from the published counts; nothing was
+  measured again ([#221](https://github.com/yosrkharrat/Nona/issues/221)).
+
 ### Fixed
 - A value followed by a combining mark and a digit (`fe80::\u03011`, `10.0.0.1\u03012`, an IBAN) was masked
   without that digit, so its placeholder was followed by it and read back as another number:
