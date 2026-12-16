@@ -100,7 +100,7 @@ jobs:
           enable-cache: true
           cache-suffix: ner-bench  # its own uv cache, with torch and the spaCy models (~970 MB)
           prune-cache: false  # pruning drops downloaded wheels, so the models would be fetched on every run
-      # With the `ner` extra too: the environment the README builds to run Nona and the baselines side by side.
+      # With the `ner` extra too: the environment docs/DEVELOPMENT.md builds to run Nona and the baselines side by side.
       - run: uv sync --locked --extra ner --group bench
       - run: uv run python -c "import gliner, presidio_analyzer, spacy"
       - run: uv run pytest tests/baselines

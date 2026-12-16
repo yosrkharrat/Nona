@@ -26,7 +26,7 @@ You get back:    "...Sami Trabelsi..."   (restored locally)
 
 | What | How |
 |---|---|
-| Names of people, places and organizations | a multilingual model (GLiNER) with Tunisian name lists and context rules on top; one person keeps one placeholder through a conversation |
+| Names of people and places | a multilingual model (GLiNER) with Tunisian name lists and context rules on top; one person keeps one placeholder through a conversation. Organizations are recognized but written as they are by default, and not measured: the benchmark holds none |
 | Phone numbers | Tunisia and France by default; add countries with `detection.phone_regions` |
 | E-mail and IP addresses | by their shape |
 | IBAN, Tunisian RIB, payment cards | by their checksum; a card is removed for good (`[CARD]`), never put back |
@@ -126,8 +126,9 @@ ready ([bench/data/outside](bench/data/outside/README.md)); there is no number f
 - Names: a lowercase part next to a found name can go through
   ([#83](https://github.com/yosrkharrat/Nona/issues/83)), and two people in one model span get one
   placeholder ([#82](https://github.com/yosrkharrat/Nona/issues/82)).
-- Values glued to other text: a number joined to another number, to a word or to its label by `-`, `.`, `/`
-  or nothing at all (`CIN 07311842-2020`, `CIN Sami-07311842`, `a@x.com22123456`, `98 100 004 22 123 457`).
+- Values glued to other text: a number, an IBAN or an IP address joined to another number, to a word or to
+  its label by `-`, `.`, `/` or nothing at all (`CIN 07311842-2020`, `CIN Sami-07311842`,
+  `a@x.com22123456`, `bicNL91ABNA…`, `98 100 004 22 123 457`).
   Many such shapes are handled, the rest are listed in
   [#107](https://github.com/yosrkharrat/Nona/issues/107),
   [#208](https://github.com/yosrkharrat/Nona/issues/208) and
@@ -138,12 +139,13 @@ ready ([bench/data/outside](bench/data/outside/README.md)); there is no number f
 [#105](https://github.com/yosrkharrat/Nona/issues/105)).
 
 **It is slow under load.** With the NER model, Nona adds about 110 ms to a request on a laptop and serves
-about 9 requests per second: the model reads one message at a time. From 8 concurrent clients, requests
-wait past the deadline and are refused (504) instead of being sent unmasked
-([#166](https://github.com/yosrkharrat/Nona/issues/166)).
+about 9 requests per second: the model reads one message at a time. With 8 concurrent clients each request
+waits about a second; with 32, most wait past the deadline and are refused (504) instead of being sent
+unmasked ([load table](results/README.md#load), [#166](https://github.com/yosrkharrat/Nona/issues/166)).
 
-**It speaks one API.** `POST /v1/chat/completions` (streaming included) and `GET /v1/models`; any other
-route answers 404, so nothing goes out unscanned.
+**It speaks one API.** Two routes go to the upstream: `POST /v1/chat/completions` (streaming included) and
+`GET /v1/models`. No other OpenAI route is forwarded (404), so nothing goes out unscanned. Nona answers a
+few routes itself: `/healthz`, `/metrics`, and for local callers the inspection API and `/demo`.
 
 - Images, audio and file parts are refused (422). `on_image: passthrough` in `nona.yaml` sends image parts on
   as written, unscanned: their URL, and any text inside the image.
