@@ -244,9 +244,9 @@ def _partly_in_clear(text: str, accounts: Sequence[Span], found: Sequence[Span])
       `ref2022 4242 4242 4242 4242kg`, #219): the resolver joins the two;
     - a phone or a CIN, held whole (#217). A RIB needs a card or a RIB there too: one read by chance must not
       replace the phones it holds (#210).
-    A RIB over a card comes out as a card: either may be the one read by chance, and a redacted card must
-    never reach the mapping. A phone after an order cue covers nothing: it is written as it is (`CUE_SCORE`).
-    Linear in the text's length and the spans'."""
+    A RIB over a card comes out of here as a card: either may be the one read by chance, and a card redacted
+    so far must not reach the mapping. A phone after an order cue covers nothing: it is written as it is
+    (`CUE_SCORE`). Linear in the text's length and the spans'."""
     covered, other, inside, card, rib = (bytearray(len(text) + 1) for _ in range(5))
     for s in found:
         if s.score > CUE_SCORE:
