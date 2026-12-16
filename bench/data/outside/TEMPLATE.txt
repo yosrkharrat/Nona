@@ -1,0 +1,20 @@
+# Lines that start with # here, before "lang:", are notes for you. They are not read.
+# Everything below is invented. Replace it with your own conversations, also invented.
+lang: fr
+me: Rédige un mail pour [Camille Martin](PERSON 1), son numéro est le [06 12 34 56 78](PHONE) et son adresse [camille.martin@example.com](EMAIL).
+bot: Bonjour [Camille](PERSON 1), ...
+---
+# The number in (PERSON 1) says: this is the same person as the other (PERSON 1) in this conversation.
+lang: aeb-Latn, fr
+me: 3andi rendez-vous m3a [Sami Trabelsi](PERSON 1) ghodwa, 9oli l [sami](PERSON 1) yjib el CIN mte3ou [07311842](NATIONAL_ID)
+---
+# (NOT) marks what looks like personal data and is not: an order number, a date, a name used as a word.
+lang: fr
+me: Ma commande [24176705](NOT) n'est pas arrivée, pouvez-vous relancer Mme [Ben Amor](PERSON) ?
+---
+# A conversation with nothing personal in it is useful too.
+lang: en
+me: What is the difference between a list and a tuple in Python?
+---
+lang: aeb-Arab
+me: قول ل[سامي](PERSON) يكلمني على [22 123 456](PHONE)
