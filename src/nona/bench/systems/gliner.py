@@ -11,12 +11,12 @@ view, cue-backed low scores, linking or look-ahead: that is the difference to `n
 Each turn is read on its own, and each span becomes `<TYPE>`, as Presidio's default anonymizer writes it.
 Spans that overlap are masked together, under the type of the longest (at equal length, the first found:
 the model's, then the recognizers' in their order, so only the tag can differ from Nona's): what any of them
-found is never written. An ORGANIZATION is no span at all, as Nona's default policy writes it as
-it is: masking it would count as over-masking that Nona doesn't have, and it must not hide a value found
-under it. The model decodes flat, though, so an organization it scores higher can still hide a name inside
-the model itself; how often was not measured. A recognizer's span counts from Nona's default `min_score`, so an order number the phone
-recognizer scores low (`commande n° 24176705`) stays, as in Nona. A long text is read in windows, as Nona
-reads it: the model ignores what comes after `max_words`.
+found is never written. An ORGANIZATION is no span at all, as Nona's default policy writes it as it is:
+masking it would count as over-masking that Nona doesn't have, and it must not hide a value found under it.
+The model decodes flat, though, so an organization it scores higher can still hide a name inside the model
+itself; how often was not measured. A recognizer's span counts from Nona's default `min_score`, so an order
+number the phone recognizer scores low (`commande n° 24176705`) stays, as in Nona. A long text is read in
+windows, as Nona reads it: the model ignores what comes after `max_words`.
 
 Systems off the wire: no restoration.
 """

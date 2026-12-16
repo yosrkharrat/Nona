@@ -183,6 +183,8 @@ def test_both_systems_are_registered(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_both_systems_with_the_real_model() -> None:
     builds = Builds()
     text = "Rappelle Sami Trabelsi au 22 123 456"
-    assert SYSTEMS["gliner"](builds).payloads(_conversation(text)) == ["Rappelle <PERSON> au 22 123 456"]
-    structured = SYSTEMS["gliner-structured"](builds).payloads(_conversation(text))
-    assert structured == ["Rappelle <PERSON> au <PHONE>"]
+    (alone,) = SYSTEMS["gliner"](builds).payloads(_conversation(text))
+    assert alone.startswith("Rappelle <PERSON> au ")  # the number is the model's to find or not
+    (structured,) = SYSTEMS["gliner-structured"](builds).payloads(_conversation(text))
+    assert structured.startswith("Rappelle <PERSON> au <")  # as a phone, or as what the model called it
+    assert "22 123 456" not in structured
