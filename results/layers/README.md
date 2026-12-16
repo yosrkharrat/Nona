@@ -40,7 +40,7 @@ The intervals are Wilson score intervals over mentions, as on the [results page]
 ## How it was made
 
 On 2026-12-16 on an Apple M4 (macOS, Python 3.12, the pinned model), every system called as a library (none
-through the proxy), at commit `dcc73b7`. That commit is one of
+through the proxy), at commit `795113b`. That commit is one of
 [PR #224](https://github.com/yosrkharrat/Nona/pull/224): the squash merge leaves it out of `main`.
 
 ```
