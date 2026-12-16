@@ -193,7 +193,8 @@ uv run nona --version
 The NER model is heavy (torch): install the `ner` extra, then pull the pinned weights once. Loading never touches
 the network ([ADR-0008](docs/adr/0008-ner-model.md)). `nona serve`, `nona scan` and `Nona.from_config`
 refuse to start without it unless `nona.yaml` sets `detection.ner: disabled` (ADR-0003). Without it, the benchmark runs every
-system but `nona-ner` and `nona-ner-lib`, and code can still build `Nona(...)` from the recognizers it chooses.
+system but those that load the model (`nona-ner`, `nona-ner-lib`, `gliner`, `gliner-structured`), and code can
+still build `Nona(...)` from the recognizers it chooses.
 
 ```bash
 uv sync --extra ner
@@ -214,7 +215,7 @@ model that makes mistakes. **Each rate describes the answers it replays**, not e
 ```bash
 uv run nona bench --systems identity --split dev     # table on stdout, JSON in results/
 uv run nona bench --systems nona,nona-lib --split dev   # through the proxy vs. the same Nona called directly
-uv run nona bench --systems gliner,gliner-structured --split dev   # the NER model alone, and with Nona's patterns
+uv run nona bench --systems gliner,gliner-structured --split dev   # the NER model alone, and with Nona's patterns (`ner` extra)
 uv sync --extra ner --group bench   # + the Presidio baselines and their spaCy models (~970 MB); keep your extras
 uv run nona bench --systems presidio,presidio-fr --split dev   # Presidio as shipped, and set up for this data
 uv run nona bench --systems llmguard --split dev   # LLM Guard, in its own environment: bench/llmguard/README.md

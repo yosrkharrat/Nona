@@ -9,7 +9,7 @@
     "mentions": 763
   },
   "nona_version": "0.1.2",
-  "commit": "03fcd0f440b9e3f1aecddea7ca2a68644f73624c",
+  "commit": "dcc73b744f7f804e972cbd6b87bd6654327ab402",
   "python": "3.12",
   "versions": {
     "gliner": "0.2.30",
@@ -24,8 +24,8 @@
     "transformers": "5.22.2"
   },
   "leak_rate": {
-    "rate": 0.085271,
-    "hits": 44,
+    "rate": 0.083333,
+    "hits": 43,
     "total": 516
   },
   "obfuscated_rate": {
@@ -60,42 +60,42 @@
   },
   "over_masking": {
     "tokens": {
-      "rate": 0.059651,
-      "hits": 284,
+      "rate": 0.060702,
+      "hits": 289,
       "total": 4761
     },
     "distractors": {
-      "rate": 0.090323,
-      "hits": 14,
+      "rate": 0.064516,
+      "hits": 10,
       "total": 155
     }
   },
   "linking": {
     "all": {
       "mentions_with_placeholder": {
-        "rate": 0.909814,
-        "hits": 686,
+        "rate": 0.911141,
+        "hits": 687,
         "total": 754
       },
       "partly_leaking": {
-        "rate": 0.004373,
-        "hits": 3,
-        "total": 686
+        "rate": 0.0,
+        "hits": 0,
+        "total": 687
       },
       "wrong_merge": {
-        "rate": 0.125296,
+        "rate": 0.124706,
         "hits": 53,
-        "total": 423
+        "total": 425
       },
       "wrong_split": {
-        "rate": 0.300654,
-        "hits": 46,
-        "total": 153
+        "rate": 0.316129,
+        "hits": 49,
+        "total": 155
       },
       "ambiguity": {
-        "rate": 0.257692,
-        "hits": 67,
-        "total": 260
+        "rate": 0.267176,
+        "hits": 70,
+        "total": 262
       }
     },
     "PERSON": {
@@ -292,8 +292,8 @@
         "total": 3
       },
       "NATIONAL_ID": {
-        "rate": 0.333333,
-        "hits": 1,
+        "rate": 0.0,
+        "hits": 0,
         "total": 3
       }
     },

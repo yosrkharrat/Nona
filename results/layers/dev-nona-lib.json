@@ -9,7 +9,7 @@
     "mentions": 763
   },
   "nona_version": "0.1.2",
-  "commit": "03fcd0f440b9e3f1aecddea7ca2a68644f73624c",
+  "commit": "dcc73b744f7f804e972cbd6b87bd6654327ab402",
   "python": "3.12",
   "versions": {
     "phonenumbers": "9.0.43"
