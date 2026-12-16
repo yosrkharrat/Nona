@@ -60,6 +60,7 @@ from nona.core.types import EntityType, Span
 # says what it is.
 PRIORITY: dict[EntityType, int] = {
     EntityType.CUSTOM: 100,
+    EntityType.SECRET: 95,  # the digits and dots inside a key are never a phone, a card or an address
     EntityType.IBAN: 90,
     EntityType.RIB: 85,
     EntityType.CARD: 80,
@@ -73,7 +74,7 @@ PRIORITY: dict[EntityType, int] = {
 }
 
 # The types `DEFAULT_POLICIES` redacts (`core/pseudonymize.py`); `Nona` passes its own policies.
-REDACTED_BY_DEFAULT: frozenset[EntityType] = frozenset({EntityType.CARD})
+REDACTED_BY_DEFAULT: frozenset[EntityType] = frozenset({EntityType.CARD, EntityType.SECRET})
 
 
 PROPAGATION = "propagation"

@@ -18,6 +18,7 @@ from nona.core.recognizers.gazetteer import GazetteerRecognizer
 from nona.core.recognizers.ip import IpRecognizer
 from nona.core.recognizers.ner import NerModel, NerPrediction, NerRecognizer
 from nona.core.recognizers.phone import DEFAULT_REGIONS, PhoneRecognizer
+from nona.core.recognizers.secret import SecretRecognizer
 from nona.core.recognizers.span import to_span
 from nona.core.types import EntityType, Span
 
@@ -43,6 +44,7 @@ def default_recognizers(phone_regions: Sequence[str] = DEFAULT_REGIONS) -> list[
         RibRecognizer(),
         CardRecognizer(),
         CinRecognizer(),
+        SecretRecognizer(),
         GazetteerRecognizer(),
     ]
 
@@ -60,6 +62,7 @@ __all__ = [
     "PhoneRecognizer",
     "Recognizer",
     "RibRecognizer",
+    "SecretRecognizer",
     "default_recognizers",
     "to_span",
 ]

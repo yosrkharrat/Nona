@@ -52,6 +52,7 @@ class Policy(StrEnum):
 # 02 §5. Types not listed here are pseudonymized.
 DEFAULT_POLICIES: AbcMapping[EntityType, Policy] = {
     EntityType.CARD: Policy.REDACT,
+    EntityType.SECRET: Policy.REDACT,
     EntityType.ORGANIZATION: Policy.KEEP,
 }
 
