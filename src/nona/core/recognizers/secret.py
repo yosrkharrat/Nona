@@ -3,6 +3,11 @@
 Not personal data, but what people paste next to it (a log line, a config file), and worth more to whoever
 reads it. Redacted by default (`DEFAULT_POLICIES`): `[SECRET]`, in no mapping, never restored.
 
+**A token ends where its characters do**, which can be too far: in `<key>-4242 4242 4242 4242` the key
+takes `-4242`, and in `<key>.Dr Hazem Drira` the title the name needed. `Nona` therefore also reads the
+message as written and keeps masked whatever that reading masks (`pipeline._and_as_written`): a secret adds
+to what is hidden, it never takes from it.
+
 **Found first, then hidden from everything else.** `Nona` calls `secret_spans` on a message before any
 recognizer runs, and gives the recognizers the message with each secret turned into line breaks, same
 length (`core/pipeline.py`). So no other span can hold a key, cut one in two or carry it under its own
@@ -18,17 +23,19 @@ What is found:
   20 or 40 characters (masks more, never less, ADR-0003). The part after the prefix must hold a digit or a
   capital letter: a hyphenated word that starts with `sk-` is no key.
 - **A JWT**: three base64url parts joined by dots, the first two starting with `eyJ` (a JSON object).
-- **What follows `Bearer`**, when it is 20 characters or more, percent escapes included: the word stays.
+- **What follows `Bearer`**, when it is 20 characters or more, percent escapes included: the word stays, and
+  so does a full stop after the value. The same value elsewhere in the message is taken too.
 - **A private key block** (PEM, also PGP's `PRIVATE KEY BLOCK`), from its `BEGIN` line to its `END` line
   when one follows within `MAX_BLOCK` characters and before another `BEGIN` line. Otherwise the lines after
-  `BEGIN` that can be key material: base64 without a space, a `Header: value` line, a blank one; lines may
-  be separated by a written `\\n`, as in a JSON credentials file. So a question that quotes the `BEGIN` line
-  keeps its text.
+  `BEGIN` that can be key material: `Header: value` lines first, then base64 without a space (not a lone
+  word such as `Merci`), blank lines between; lines may be separated by a written `\\n`, as in a JSON
+  credentials file. So a question that quotes the `BEGIN` line keeps its text.
 
 Where a token may start. A long prefix that no word holds (`ghp_`, `github_pat_`, `glpat-`…) is read
 anywhere, also glued to a letter, a digit or a typed placeholder (`PERSON_1ghp_…`). A short one that words
-do hold (`sk-` in `task-`, `AKIA`, a JWT's `eyJ`) needs no letter or digit before it, except the letter that
-ends an escape: a written `\\n` or `\\t`, `\\u003d`, `%3D`, the `m` of a terminal colour code.
+do hold (`sk-` in `task-`, `sk_test_` in `task_test_`, `AKIA`, a JWT's `eyJ`) needs no letter or digit
+before it, except the letter that ends an escape: a written `\\n` or `\\t`, `\\u003d`, `%3D`, the `m` of a
+terminal colour code.
 
 What is not found: a password in a sentence, a `password=…` assignment, a key with no prefix (an AWS secret
 key, a random hex string, a UUID), a connection string's password. No rule tells those from an identifier
@@ -61,14 +68,14 @@ _WORD_START = rf"(?:(?<![A-Za-z0-9])|{_AFTER_ESCAPE})"
 # only runs on a text that holds its literal, so an ordinary message costs a few substring searches.
 _PREFIXED: tuple[tuple[str, str, str, int, str, bool], ...] = (
     ("sk-", r"sk-", _URLSAFE, 20, "", False),  # OpenAI, Anthropic (`sk-proj-`, `sk-ant-`: in the body)
-    ("gh", r"gh[pousr]_", "A-Za-z0-9", 36, "", True),  # GitHub
+    ("gh", r"gh[pousr]_", "A-Za-z0-9_", 36, "", True),  # GitHub; `_` so a second token glued on is taken too
     ("github_pat_", r"github_pat_", "A-Za-z0-9_", 22, "", True),
     ("glpat-", r"glpat-", _URLSAFE, 20, _DOTTED, True),  # GitLab; newer ones end in dotted groups
     ("IA", r"A[KS]IA", "A-Z0-9", 16, "", False),  # AWS access key id, long-lived or temporary
     ("AIza", r"AIza", _URLSAFE, 35, "", False),  # Google API key
-    ("xox", r"xox[abeoprs]-", "A-Za-z0-9-", 10, "", True),  # Slack
-    ("k_", r"[sr]k_(?:live|test)_", "A-Za-z0-9", 16, "", True),  # Stripe secret and restricted keys
-    ("whsec_", r"whsec_", "A-Za-z0-9+/=", 24, "", True),  # Stripe webhook secret (base64)
+    ("xox", r"xox[abeprs]-", "A-Za-z0-9-", 10, "", False),  # Slack
+    ("k_", r"[sr]k_(?:live|test)_", "A-Za-z0-9_", 16, "", False),  # Stripe (`task_test_…` is a name)
+    ("whsec_", r"whsec_", "A-Za-z0-9+/=_", 24, "", True),  # Stripe webhook secret (base64)
     ("hf_", r"hf_", "A-Za-z0-9", 30, "", False),  # Hugging Face
     ("npm_", r"npm_", "A-Za-z0-9", 36, "", False),
     ("pypi-", r"pypi-", _URLSAFE, 50, "", True),
@@ -80,10 +87,11 @@ _PROVIDERS = tuple(
     for literal, prefix, body, least, tail, anywhere in _PREFIXED
 )
 _JWT = re.compile(
-    rf"(?:(?<![{_URLSAFE}])|{_AFTER_ESCAPE})eyJ[{_URLSAFE}]{{8,}}\.eyJ[{_URLSAFE}]{{8,}}\.[{_URLSAFE}]{{8,}}"
+    rf"(?:(?<![{_URLSAFE}])|{_AFTER_ESCAPE})eyJ[{_URLSAFE}]{{8,}}\.eyJ[{_URLSAFE}]{{8,}}\.[{_URLSAFE}]*"
 )
 _BEARER = re.compile(_WORD_START + r"[Bb][Ee][Aa][Rr][Ee][Rr](?:[ \t]|%20)+([A-Za-z0-9._~+/%|-]{20,}=*)")
 _BEGIN = re.compile(r"-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?)-----")
+MAX_REPEATED = 32  # Bearer values looked for again in their message
 MAX_BLOCK = 32_768  # characters from a BEGIN line to its END line: past that, only key material is taken
 _LINE_END = re.compile(r"\r?\n|\\r\\n|\\n")  # a line break, or one written as an escape
 _BASE64 = re.compile(r"[A-Za-z0-9+/=]+")
@@ -91,15 +99,12 @@ _HEADER = re.compile(r"[A-Za-z][A-Za-z-]*: ")
 _RANDOM = re.compile(r"[A-Z0-9]")  # what a generated value holds and a hyphenated word doesn't
 
 
-def _key_material(line: str) -> bool:
-    """Whether a line can be part of a key block: base64 without a space, `Header: value`, or nothing.
-    Tested on the stripped line, one pattern at a time: nothing here can back off."""
-    line = line.strip(" \t")
-    return (
-        not line
-        or _BASE64.fullmatch(line) is not None
-        or (_HEADER.match(line) is not None and "\\" not in line)
-    )
+def _base64_line(line: str) -> bool:
+    """A line of key material: base64 without a space, and not just a word (`Merci`): 16 characters or
+    more, or a digit or one of `+/=` in it."""
+    if _BASE64.fullmatch(line) is None:
+        return False
+    return len(line) >= 16 or any(c.isdigit() or c in "+/=" for c in line)
 
 
 def _key_blocks(text: str) -> list[tuple[int, int]]:
@@ -116,17 +121,20 @@ def _key_blocks(text: str) -> list[tuple[int, int]]:
             end = found + len(closing)
         else:  # no END line in reach: the lines that can be key material, however many
             end = pos = begin.end()
+            headers = True  # `Proc-Type: …`, `Version: …`: only before the first line of base64
             while pos <= until:
                 line_end = _LINE_END.search(text, pos, until)
                 stop = until if line_end is None else line_end.start()
-                line = text[pos:stop]
-                if line.strip(" \t").startswith(closing):  # the END line, past `MAX_BLOCK`
-                    end = pos + line.index(closing) + len(closing)
+                line = text[pos:stop].strip(" \t")
+                if line.startswith(closing):  # the END line, past `MAX_BLOCK`
+                    end = text.index(closing, pos) + len(closing)
                     break
-                if not _key_material(line):
+                if _base64_line(line):
+                    headers = False
+                elif line and not (headers and _HEADER.match(line) is not None and "\\" not in line):
                     break
-                if line.strip():
-                    end = pos + len(line.rstrip())
+                if line:
+                    end = text.rindex(line[-1], pos, stop) + 1
                 if line_end is None:
                     break
                 pos = line_end.end()
@@ -145,7 +153,21 @@ def secret_spans(text: str) -> list[tuple[int, int]]:
     if "eyJ" in text:
         found.extend(m.span() for m in _JWT.finditer(text))
     if "earer" in text or "EARER" in text or "bearer" in text.lower():
-        found.extend(m.span(1) for m in _BEARER.finditer(text) if _RANDOM.search(m[1]))
+        values: dict[str, None] = {}
+        for m in _BEARER.finditer(text):
+            start, end = m.span(1)
+            while end > start and text[end - 1] in "./-~|":  # a full stop after it is the sentence's
+                end -= 1
+            if _RANDOM.search(text, start, end):
+                found.append((start, end))
+                values[text[start:end]] = None
+        # A value named by its cue once is the same value where it comes back without it. Only the first
+        # few: a log of thousands of tokens names each one by its cue.
+        for value in list(values)[:MAX_REPEATED]:
+            at = text.find(value)
+            while at != -1:
+                found.append((at, at + len(value)))
+                at = text.find(value, at + len(value))
     if "-----BEGIN " in text:
         found.extend(_key_blocks(text))
     merged: list[tuple[int, int]] = []
