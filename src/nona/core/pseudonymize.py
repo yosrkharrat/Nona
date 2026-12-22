@@ -28,7 +28,7 @@ from types import MappingProxyType
 
 from nona.core.boundaries import (
     ANY_PLACEHOLDER,
-    GLUED_PLACEHOLDER,
+    GLUED_NUMBERED,
     NAME_TYPES,
     PLACEHOLDER_LEFT,
     PROCLITICS,
@@ -52,6 +52,7 @@ class Policy(StrEnum):
 # 02 §5. Types not listed here are pseudonymized.
 DEFAULT_POLICIES: AbcMapping[EntityType, Policy] = {
     EntityType.CARD: Policy.REDACT,
+    EntityType.SECRET: Policy.KEEP,  # off unless a profile asks: `redact` turns it on (#230)
     EntityType.ORGANIZATION: Policy.KEEP,
 }
 
@@ -127,7 +128,7 @@ def reserved_numbers(text: str) -> list[tuple[EntityType, int]]:
     """Placeholders the user literally wrote (`PERSON_1`, `person 2`): their numbers are never issued. Also
     one glued on its left in its issued shape: `a@x.comEMAIL_1` must not go upstream as `EMAIL_1EMAIL_1`
     once the address is found (#85)."""
-    found = itertools.chain(ANY_PLACEHOLDER.finditer(text), GLUED_PLACEHOLDER.finditer(text))
+    found = itertools.chain(ANY_PLACEHOLDER.finditer(text), GLUED_NUMBERED.finditer(text))
     return list(dict.fromkeys((canonical_type(m.group(1)), int(m.group(2))) for m in found))
 
 
@@ -150,7 +151,10 @@ class Pseudonymizer:
         self._unwidened: dict[tuple[EntityType, str], None] = {}  # widened values as found, for propagation
 
     def policy(self, etype: EntityType) -> Policy:
-        return self._policies.get(etype, Policy.PSEUDONYMIZE)
+        """A type the policies don't list is pseudonymized, but for a secret: one is never put in a mapping
+        by omission (#230)."""
+        unlisted = Policy.REDACT if etype is EntityType.SECRET else Policy.PSEUDONYMIZE
+        return self._policies.get(etype, unlisted)
 
     def known_surfaces(self) -> list[tuple[EntityType, str]]:
         """Every surface form of every pseudonymized entity so far, and every redacted value, for forward

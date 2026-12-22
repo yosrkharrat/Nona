@@ -31,10 +31,11 @@ You get back:    "...Sami Trabelsi..."   (restored locally)
 | E-mail and IP addresses | by their shape |
 | IBAN, Tunisian RIB, payment cards | by their checksum; a card is removed for good (`[CARD]`), never put back |
 | Tunisian ID card numbers (CIN) | when a word next to the number says it is one |
+| API keys, tokens, private key blocks | off by default: `SECRET: redact` in a policy profile turns it on. By their known prefix or shape; removed for good (`[SECRET]`), never put back |
 
 Not found: other countries' ID numbers (a US SSN, a French social security number, a passport), dates of
-birth, street numbers and postcodes, passwords and API keys
-([#230](https://github.com/yosrkharrat/Nona/issues/230)), and anything inside an image or a file.
+birth, street numbers and postcodes, passwords, API keys and tokens unless you turn `SECRET` on (its limits
+are on [#230](https://github.com/yosrkharrat/Nona/issues/230)), and anything inside an image or a file.
 
 ## Try it
 

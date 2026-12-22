@@ -78,6 +78,8 @@ COMPACT_TYPES = frozenset(
 
 def value_key(etype: EntityType, surface: str) -> str:
     """What makes two non-PERSON mentions the same entity."""
+    if etype is EntityType.SECRET:
+        return surface  # as written: case is part of a token
     folded = " ".join(normalize(surface).text.split())
     if etype in COMPACT_TYPES:
         return "".join(c for c in folded if c.isalnum())

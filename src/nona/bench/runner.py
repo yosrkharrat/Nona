@@ -40,7 +40,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 _ABBREVIATIONS = {
     "PERSON": "PER", "LOCATION": "LOC", "ORGANIZATION": "ORG", "EMAIL": "EMAIL", "PHONE": "PHONE",
     "IBAN": "IBAN", "RIB": "RIB", "CARD": "CARD", "IP_ADDRESS": "IP", "NATIONAL_ID": "CIN",
-    "CUSTOM": "CUSTOM",
+    "CUSTOM": "CUSTOM", "SECRET": "SECRET",
 }  # fmt: skip
 
 

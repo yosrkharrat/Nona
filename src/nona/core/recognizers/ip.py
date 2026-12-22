@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import re
 
+from nona.core.boundaries import TYPED_TYPE
 from nona.core.normalize import NormalizedDoc
 from nona.core.recognizers.span import to_span
 from nona.core.types import EntityType, Span
@@ -14,9 +15,7 @@ from nona.core.types import EntityType, Span
 # upper-case shape, in front: in `PERSON_10.0.0.1` the `1` may be the placeholder's (`email_10.0.0.1` is
 # found).
 _IPV4 = re.compile(r"(?<![^\W_])(?<!\d\.)(?:\d{1,3}\.){3}\d{1,3}(?![^\W_]|\.\d)")
-_PLACEHOLDER_TYPE = re.compile(
-    "(?:" + "|".join(sorted((t.value for t in EntityType), key=len, reverse=True)) + r")_\Z"
-)
+_PLACEHOLDER_TYPE = re.compile(TYPED_TYPE + r"_\Z")
 # Candidates only; `ipaddress` decides. Times like `10:30:00` are candidates and get rejected.
 _IPV6 = re.compile(r"(?<![\w:])(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![^\W_]|:)")
 

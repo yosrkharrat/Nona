@@ -12,7 +12,7 @@ import respx
 from fastapi.testclient import TestClient
 
 from nona.core.pipeline import DetectorError, Nona
-from nona.core.pseudonymize import AnonymizedConversation, Policy
+from nona.core.pseudonymize import DEFAULT_POLICIES, AnonymizedConversation, Policy
 from nona.core.types import EntityType
 from nona.proxy.app import ProxySettings, create_app
 
@@ -561,3 +561,18 @@ def test_unknown_policy_rejected(upstream: respx.MockRouter) -> None:
 def test_profiles_need_a_default() -> None:
     with pytest.raises(ValueError, match="default"):
         create_app(ProxySettings(), {"strict": Nona()}, ner=False)
+
+
+def test_a_secret_never_reaches_the_upstream_nor_the_headers(upstream: respx.MockRouter) -> None:
+    """#230, with a profile that turns secrets on: redacted on the wire, counted by type, and the answer's
+    `[SECRET]` stays as it is."""
+    token = "".join(["s", "k-", "proj-", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4"])  # built here: no literal key
+    route = upstream.post("/chat/completions").respond(200, json=completion("Clé reçue : [SECRET]"))
+    with client(Nona(policies={**DEFAULT_POLICIES, EntityType.SECRET: Policy.REDACT})) as c:
+        response = c.post("/v1/chat/completions", json=ask(c, f"Pourquoi {token} est refusée ?"))
+    sent = route.calls.last.request.content.decode()
+    assert token not in sent
+    assert "Pourquoi [SECRET] est refusée ?" in sent
+    assert response.headers["x-nona-entities"] == "SECRET=1"
+    assert token not in str(response.headers)
+    assert response.json()["choices"][0]["message"]["content"] == "Clé reçue : [SECRET]"

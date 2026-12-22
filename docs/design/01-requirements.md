@@ -44,6 +44,7 @@ Priority: **M** = must (v0.1), **S** = should (v0.2), **C** = could (later).
 | ID | Requirement | Pri | Acceptance criterion |
 |---|---|---|---|
 | FR-1 | Detect structured identifiers: email, phone (TN, FR, international), IBAN (mod-97 validated), payment card (Luhn), IPv4/IPv6, Tunisian CIN (with context), Tunisian RIB | M | Each recognizer has ≥10 positive and ≥10 negative unit tests |
+| FR-1b | Detect secrets with a known shape: provider API keys and tokens by their published prefix, JWTs, a value after `Bearer`, PEM private key blocks. Off by default; `SECRET: redact` in a policy profile turns it on. Not passwords in prose or keys without a prefix ([#230](https://github.com/yosrkharrat/Nona/issues/230)) | S | Each shape has a positive test and the look-alikes a negative one; `dev` counts unchanged |
 | FR-2 | Detect PERSON, LOCATION and ORGANIZATION in French, English, Arabic script, Darija and Arabizi, including code-switched sentences | M | Measured on the held-out test set, reported per language (see FR-20) |
 | FR-3 | Detection runs fully offline on CPU | M | Test suite passes with networking disabled |
 | FR-4 | Users can add custom recognizers (regex + context words, or a gazetteer file) through configuration | S | A recognizer added in YAML is picked up with no code change |
