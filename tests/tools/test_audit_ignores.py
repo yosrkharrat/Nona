@@ -21,7 +21,7 @@ IGNORED = {"CVE-2026-145808": ("transformers", (5, 25, 0), {"gliner": (0, 2, 30)
 
 
 def _ignored(script: str) -> list[str]:
-    """The ids after `--ignore-vuln` in a step's commands, as the shell gets them: lines folded, any spacing."""
+    """The ids after `--ignore-vuln` in a step's commands, however the lines and spaces are laid out."""
     words = script.split()
     after = [words[i + 1] for i, w in enumerate(words[:-1]) if w == "--ignore-vuln"]
     joined = [w.split("=", 1)[1] for w in words if w.startswith("--ignore-vuln=")]
