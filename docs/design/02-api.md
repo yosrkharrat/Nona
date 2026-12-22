@@ -280,7 +280,7 @@ config's own keys, and shows any other key as `?` (a list written without its da
 it never quotes a value. In v0.1 some keys accept only what Nona does today, and anything else is a config error:
 `languages` (all four), `ner_model` (the pinned model), `custom_recognizers` (empty), `on_detector_error`
 (`reject`) and `log_bodies` (`false`). `sessions` is checked but has no effect until stateful mode (v0.2).
-A policy profile is merged over the defaults, so a profile that lists only `PERSON` still redacts `CARD` and `SECRET`;
+A policy profile is merged over the defaults, so a profile that lists only `PERSON` still redacts `CARD`;
 `X-Nona-Policy` and the `policy` field of `/v1/nona/anonymize` pick one by name.
 
 ```yaml
@@ -324,10 +324,12 @@ policies:
     EMAIL: pseudonymize
     PHONE: pseudonymize
     CARD: redact                          # irreversible
-    SECRET: redact                        # an API key, a token, a private key block, by its known shape (#230).
-                                          # `keep` for an app that hands the model a token on purpose: secrets
-                                          # are then not looked for, and the text is read as without this type
-                                          # (a run of digits inside a token can still be taken for a card)
+    SECRET: keep                          # off: secrets are not looked for, and the text is read as without
+                                          # this type (a run of digits inside a token can still be taken for a
+                                          # card). `redact` turns it on: an API key, a token, a private key
+                                          # block, by its known shape, becomes `[SECRET]`. Off by default
+                                          # because a name or a card written right against a key can then be
+                                          # masked less than without the key (#230)
     LOCATION: pseudonymize
     ORGANIZATION: keep
 on_detector_error: reject                 # fail closed (ADR-0003)
