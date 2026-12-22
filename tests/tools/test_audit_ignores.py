@@ -7,19 +7,35 @@ Nothing here notices a new release of that pin by itself: #236 stays open for th
 
 from __future__ import annotations
 
-import re
 import tomllib
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[2]
-CI = ROOT / ".github" / "workflows" / "ci.yml"
+WORKFLOWS = ROOT / ".github" / "workflows"
+CI = WORKFLOWS / "ci.yml"
 
 # advisory → (package, first release with the fix, the locked pins its reason rests on)
 IGNORED = {"CVE-2026-145808": ("transformers", (5, 25, 0), {"gliner": (0, 2, 30)})}
 
 
-def _ignored_in_ci() -> list[str]:
-    return re.findall(r"--ignore-vuln[ =](\S+)", CI.read_text(encoding="utf-8"))
+def _ignored(script: str) -> list[str]:
+    """The ids after `--ignore-vuln` in a step's commands, as the shell gets them: lines folded, any spacing."""
+    words = script.split()
+    after = [words[i + 1] for i, w in enumerate(words[:-1]) if w == "--ignore-vuln"]
+    joined = [w.split("=", 1)[1] for w in words if w.startswith("--ignore-vuln=")]
+    return [w.strip("\"'") for w in after + joined]
+
+
+def _ignored_in_workflows() -> list[str]:
+    found: list[str] = []
+    for path in sorted(WORKFLOWS.glob("*.y*ml")):
+        jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+        for job in jobs.values():
+            for step in job.get("steps", []):
+                found += _ignored(str(step.get("run", "")))
+    return found
 
 
 def _locked(package: str) -> tuple[int, ...]:
@@ -28,8 +44,14 @@ def _locked(package: str) -> tuple[int, ...]:
     return tuple(int(part) for part in version.split("+")[0].split("."))
 
 
-def test_the_audit_ignores_exactly_the_advisories_listed_here() -> None:
-    assert sorted(_ignored_in_ci()) == sorted(IGNORED)
+def test_the_workflows_ignore_exactly_the_advisories_listed_here() -> None:
+    assert sorted(_ignored_in_workflows()) == sorted(IGNORED)
+
+
+def test_an_ignore_is_read_however_the_command_is_laid_out() -> None:
+    assert _ignored("pip-audit -r x.txt\n  --ignore-vuln\n  GHSA-aaaa-bbbb-cccc") == ["GHSA-aaaa-bbbb-cccc"]
+    assert _ignored("pip-audit --ignore-vuln  CVE-1 --ignore-vuln='CVE-2'") == ["CVE-1", "CVE-2"]
+    assert _ignored("pip-audit --strict -r x.txt") == []
 
 
 def test_each_ignore_has_its_reason_in_a_comment() -> None:
