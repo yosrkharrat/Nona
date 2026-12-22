@@ -28,7 +28,8 @@ recognizer runs, and gives the recognizers the message with each secret turned i
 length (`core/pipeline.py`). So no other span can hold a key, cut one in two or carry it under its own
 policy: the e-mail an address pattern reads in `https://<token>@github.com`, a model's span over
 `OpenAI <key>`, the digits of a phone inside a token. This is not a `Recognizer` among the others, and it
-is not in `default_recognizers()`; `SecretRecognizer` is for a caller who wants the spans alone.
+is not in `default_recognizers()`; `SecretRecognizer` is for a caller who wants the spans alone, and `Nona`
+refuses a recognizer that reports SECRET while the type is off.
 
 Read on the text **as written**: case is part of a token (`AKIA…` is upper case).
 

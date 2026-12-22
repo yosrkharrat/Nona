@@ -585,15 +585,19 @@ def test_an_ip_address_right_after_the_word_secret_is_masked() -> None:
     assert Nona().anonymize("REDIS_SECRET_10.0.0.5 ok").text == "REDIS_SECRET_IP_ADDRESS_1 ok"
 
 
-def test_the_recognizer_added_to_nona_changes_nothing_while_secrets_are_off() -> None:
-    """Kept means not looked for, also when a caller lists `SecretRecognizer`: its spans would otherwise be
-    kept as written over the names and numbers they hold or touch."""
-    token = TOKENS["github"]
-    begin, end = join("-----BEGIN ", "PRIVATE KEY-----"), join("-----END ", "PRIVATE KEY-----")
-    with_it = Nona([*default_recognizers(), SecretRecognizer()])
-    for text in (f"Sami Trabelsi{token}", f"{begin}\nowner: Sami Trabelsi, 22 123 456\n{end}"):
-        assert with_it.anonymize(text).text == Nona().anonymize(text).text, text
-    assert "Trabelsi" not in with_it.anonymize(f"Sami Trabelsi{token}").text
+def test_a_recognizer_that_reports_secrets_is_refused_while_secrets_are_off() -> None:
+    """Its spans would be kept as written over the names and numbers they hold or touch: masked less than
+    without it. Refused aloud, whatever else the recognizer reports."""
+    mixed = _Covering("x", EntityType.SECRET)
+    mixed.supported_types = frozenset({EntityType.SECRET, EntityType.CUSTOM})
+    for recognizer in (SecretRecognizer(), mixed):
+        with pytest.raises(ValueError, match="SECRET"):
+            Nona([*default_recognizers(), recognizer])
+        with pytest.raises(ValueError, match="SECRET"):
+            Nona([recognizer], policies={EntityType.CARD: Policy.REDACT})
+    token = TOKENS["github"]  # turned on, it is accepted and adds nothing: `Nona` finds secrets first
+    listed = on([*default_recognizers(), SecretRecognizer()])
+    assert listed.anonymize(f"Sami Trabelsi{token}").text == on().anonymize(f"Sami Trabelsi{token}").text
 
 
 def test_a_typed_secret_placeholder_glued_to_a_value_keeps_its_number() -> None:

@@ -507,11 +507,13 @@ class Nona:
         # `policies` replaces the defaults, but secrets stay off unless it lists them, as in the defaults
         # (#230): a caller that lists other types only sends what it sent before this type existed.
         self._policies.setdefault(EntityType.SECRET, Policy.KEEP)
-        if self._policies[EntityType.SECRET] is Policy.KEEP:
-            # Kept means not looked for, also by a `SecretRecognizer` the caller lists: its spans would be
-            # kept as written over the names and numbers they hold or touch.
-            only_secrets = frozenset({EntityType.SECRET})
-            self._recognizers = [r for r in self._recognizers if r.supported_types != only_secrets]
+        if self._policies[EntityType.SECRET] is Policy.KEEP and any(
+            EntityType.SECRET in r.supported_types for r in self._recognizers
+        ):
+            # Its spans would be kept as written over the names and numbers they hold or touch.
+            raise ValueError(
+                "a recognizer reports SECRET while the policies keep it: set SECRET to redact, or remove it"
+            )
         self._resolving = ResolveOptions(
             min_score=min_score,
             allowlist=tuple(allowlist),
