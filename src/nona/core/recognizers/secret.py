@@ -2,7 +2,9 @@
 
 Not personal data, but what people paste next to it (a log line, a config file), and worth more to whoever
 reads it. **Off by default** (`DEFAULT_POLICIES` keeps the type): `SECRET: redact` in a policy profile turns
-it on, and a secret is then `[SECRET]`, in no mapping, never restored.
+it on, and a secret is then `[SECRET]`, in no mapping, never restored. From Python:
+`Nona(policies={**DEFAULT_POLICIES, EntityType.SECRET: Policy.REDACT})`, since `policies` replaces the
+defaults: listing SECRET alone would stop redacting cards.
 
 **A token ends where its characters do**, which can be too far: in `<key>-4242 4242 4242 4242` the key
 takes `-4242`, and in `<key>.Dr Hazem Drira` the title the name needed. `Nona` therefore also reads the

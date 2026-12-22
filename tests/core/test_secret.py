@@ -583,3 +583,24 @@ def test_the_word_secret_before_a_number_is_a_word_not_a_placeholder(text: str, 
 
 def test_an_ip_address_right_after_the_word_secret_is_masked() -> None:
     assert Nona().anonymize("REDIS_SECRET_10.0.0.5 ok").text == "REDIS_SECRET_IP_ADDRESS_1 ok"
+
+
+def test_the_recognizer_added_to_nona_changes_nothing_while_secrets_are_off() -> None:
+    """Kept means not looked for, also when a caller lists `SecretRecognizer`: its spans would otherwise be
+    kept as written over the names and numbers they hold or touch."""
+    token = TOKENS["github"]
+    begin, end = join("-----BEGIN ", "PRIVATE KEY-----"), join("-----END ", "PRIVATE KEY-----")
+    with_it = Nona([*default_recognizers(), SecretRecognizer()])
+    for text in (f"Sami Trabelsi{token}", f"{begin}\nowner: Sami Trabelsi, 22 123 456\n{end}"):
+        assert with_it.anonymize(text).text == Nona().anonymize(text).text, text
+    assert "Trabelsi" not in with_it.anonymize(f"Sami Trabelsi{token}").text
+
+
+def test_a_typed_secret_placeholder_glued_to_a_value_keeps_its_number() -> None:
+    """Under `pseudonymize`, the one policy that issues `SECRET_n`: a `SECRET_1` the user typed is not the
+    key found later, so restoring must not write the key over it."""
+    token = TOKENS["github"]
+    nona = Nona(policies={**DEFAULT_POLICIES, EntityType.SECRET: Policy.PSEUDONYMIZE})
+    out = nona.anonymize(f"ref 4242424242424242SECRET_1 et la cle {token}")
+    assert out.text == "ref [CARD]SECRET_1 et la cle SECRET_2"
+    assert Nona.restore(out.text, out.mapping) == f"ref [CARD]SECRET_1 et la cle {token}"

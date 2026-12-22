@@ -28,7 +28,7 @@ from types import MappingProxyType
 
 from nona.core.boundaries import (
     ANY_PLACEHOLDER,
-    GLUED_PLACEHOLDER,
+    GLUED_NUMBERED,
     NAME_TYPES,
     PLACEHOLDER_LEFT,
     PROCLITICS,
@@ -128,7 +128,7 @@ def reserved_numbers(text: str) -> list[tuple[EntityType, int]]:
     """Placeholders the user literally wrote (`PERSON_1`, `person 2`): their numbers are never issued. Also
     one glued on its left in its issued shape: `a@x.comEMAIL_1` must not go upstream as `EMAIL_1EMAIL_1`
     once the address is found (#85)."""
-    found = itertools.chain(ANY_PLACEHOLDER.finditer(text), GLUED_PLACEHOLDER.finditer(text))
+    found = itertools.chain(ANY_PLACEHOLDER.finditer(text), GLUED_NUMBERED.finditer(text))
     return list(dict.fromkeys((canonical_type(m.group(1)), int(m.group(2))) for m in found))
 
 

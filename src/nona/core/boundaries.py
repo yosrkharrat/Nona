@@ -136,7 +136,7 @@ ANY_PLACEHOLDER = placeholder_regex(EntityType)
 # The type names detection steps around when a text holds a placeholder typed back in its issued shape. Not
 # SECRET (#230): `SECRET_1` is the name of a setting far more often (`REDIS_SECRET_10.0.0.5`), so it is read
 # as the word it was before this type existed. Under `SECRET: pseudonymize`, the only policy that issues
-# `SECRET_n`, one typed back gets none of the care below.
+# `SECRET_n`, one typed back keeps its number (`GLUED_NUMBERED`) and gets none of the other care below.
 TYPED_TYPE = (
     "(?:"
     + "|".join(sorted((t.value for t in EntityType if t is not EntityType.SECRET), key=len, reverse=True))
@@ -147,9 +147,13 @@ TYPED_PLACEHOLDER = re.compile(r"(?<![A-Za-z0-9])" + TYPED_TYPE + r"_\d{1,6}(?!\
 # The same, glued to whatever is on its left (`22 123 456PERSON_1`, `a@x.comEMAIL_1`), and ended by an
 # ASCII digit only, as issued: `PERSON_1` stops before a phone written in Arabic-Indic digits. Group 1
 # is the type, group 2 the number. To blank placeholders out before the structured recognizers' second pass
-# (`core/pipeline.py`, #85), which only adds, and to reserve their numbers (`reserved_numbers`). With no left
-# boundary it also matches inside upper-case words (`IPHONE_12` reserves PHONE 12): a number skipped, no leak.
+# (`core/pipeline.py`, #85), which only adds. With no left boundary it also matches inside upper-case words.
 GLUED_PLACEHOLDER = re.compile("(" + TYPED_TYPE + r")_([0-9]{1,6})(?![0-9])")
+# The same for every type, SECRET too, to reserve their numbers (`reserved_numbers`), which changes nothing
+# that is detected: `IPHONE_12` reserves PHONE 12, a number skipped, no leak.
+GLUED_NUMBERED = re.compile(
+    "(" + "|".join(sorted((t.value for t in EntityType), key=len, reverse=True)) + r")_([0-9]{1,6})(?![0-9])"
+)
 
 
 def strict_at(text: str, start: int, end: int) -> bool:
