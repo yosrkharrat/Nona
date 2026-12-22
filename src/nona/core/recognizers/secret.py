@@ -1,12 +1,25 @@
 """Secrets: keys and tokens a fixed prefix or shape identifies, private key blocks, JWTs (#230).
 
 Not personal data, but what people paste next to it (a log line, a config file), and worth more to whoever
-reads it. Redacted by default (`DEFAULT_POLICIES`): `[SECRET]`, in no mapping, never restored.
+reads it. **Off by default** (`DEFAULT_POLICIES` keeps the type): `SECRET: redact` in a policy profile turns
+it on, and a secret is then `[SECRET]`, in no mapping, never restored.
 
 **A token ends where its characters do**, which can be too far: in `<key>-4242 4242 4242 4242` the key
 takes `-4242`, and in `<key>.Dr Hazem Drira` the title the name needed. `Nona` therefore also reads the
-message as written and keeps masked whatever that reading masks (`pipeline._and_as_written`): a secret adds
-to what is hidden, it never takes from it.
+message as written and keeps masked whatever that reading masks (`pipeline._and_as_written`).
+
+**Why it is off by default** (the fourth review of #230; none of this is fixed):
+- `_and_as_written` does not hold in every case. A span the policy keeps as written (an ORGANIZATION) is a
+  hole like any other, so a name the as-written reading finds under it is cut away: in
+  `<key>-Mme Zorgati (Clinique El Amen)` the surname goes out. And a first-pass span wins on the same
+  characters whatever the policies: `<key>-42424242 42424242` gives a restorable `PHONE_1` where the
+  as-written reading gives `[CARD]`.
+- A `Bearer` value is trimmed of its trailing punctuation with no minimum left: `Bearer 1....` redacts
+  every `1` of the conversation.
+- A message that holds a secret is detected twice, so it takes up to twice as long.
+- Not found: a token wrapped over several lines (a line break, a backslash or a zero-width space ends it), the
+  lines of an unfinished key block that are quoted (`> `) or cut (`...`), and, past `MAX_REPEATED` different
+  `Bearer` values in one message, a value repeated without the word.
 
 **Found first, then hidden from everything else.** `Nona` calls `secret_spans` on a message before any
 recognizer runs, and gives the recognizers the message with each secret turned into line breaks, same

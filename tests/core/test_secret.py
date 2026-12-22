@@ -1,4 +1,4 @@
-"""SECRET: keys and tokens with a known shape, redacted (#230).
+"""SECRET: keys and tokens with a known shape, redacted once a profile turns the type on (#230).
 
 Every value here is assembled at run time from pieces: no line of this file holds something a secret scanner
 would report, and none is a real credential.
@@ -6,13 +6,14 @@ would report, and none is a real credential.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from itertools import pairwise
 
 import pytest
 
 from nona.core import EntityType, Nona, normalize
 from nona.core.pseudonymize import DEFAULT_POLICIES, Policy, pseudonymize
-from nona.core.recognizers import default_recognizers
+from nona.core.recognizers import Recognizer, default_recognizers
 from nona.core.recognizers.secret import MAX_BLOCK, SecretRecognizer, secret_spans
 from nona.core.types import Span
 
@@ -49,6 +50,14 @@ TOKENS = {
 PEM = join(
     "-----BEGIN ", "RSA PRIVATE KEY-----\n", BODY, "\n", BODY, "\n", "-----END ", "RSA PRIVATE KEY-----"
 )
+
+
+ON = {**DEFAULT_POLICIES, EntityType.SECRET: Policy.REDACT}
+
+
+def on(recognizers: Sequence[Recognizer] | None = None, *, allowlist: Sequence[str] = ()) -> Nona:
+    """A `Nona` with secrets turned on: they are off by default."""
+    return Nona(recognizers, policies=ON, allowlist=allowlist)
 
 
 def found(text: str) -> list[str]:
@@ -123,7 +132,7 @@ def test_quoting_the_begin_line_keeps_the_rest_of_the_message() -> None:
     begin = join("-----BEGIN ", "RSA PRIVATE KEY-----")
     text = f"Que veut dire {begin} ? Appelle Sami Trabelsi au 22 123 456"
     assert found(text) == [begin]
-    out = Nona().anonymize(text).text
+    out = on().anonymize(text).text
     assert out == "Que veut dire [SECRET] ? Appelle PERSON_1 au PHONE_1"
 
 
@@ -206,7 +215,7 @@ def test_secrets_are_found_by_nona_itself_not_by_a_default_recognizer() -> None:
     recognizer = SecretRecognizer()
     assert (recognizer.name, recognizer.fingerprint) == ("regex:secret", "default")
     assert recognizer.supported_types == frozenset({EntityType.SECRET})
-    assert Nona([]).anonymize(f"key {TOKENS['github']}").text == "key [SECRET]"  # with no recognizer at all
+    assert on([]).anonymize(f"key {TOKENS['github']}").text == "key [SECRET]"  # with no recognizer at all
 
 
 def test_spans_are_sorted_and_apart() -> None:
@@ -222,7 +231,7 @@ def test_a_long_prefix_is_read_glued_to_anything(name: str) -> None:
     token = TOKENS[name]
     for before in ("PERSON_1", "tel22123456", "x", "9"):
         assert found(f"{before}{token}") == [token], (before, name)
-    assert Nona().anonymize(f"tel22123456{token}").text == "telPHONE_1[SECRET]"
+    assert on().anonymize(f"tel22123456{token}").text == "telPHONE_1[SECRET]"
 
 
 @pytest.mark.parametrize(
@@ -265,7 +274,7 @@ def test_quoting_a_begin_line_before_a_real_block_keeps_the_text_between() -> No
     begin = join("-----BEGIN ", "RSA PRIVATE KEY-----")
     text = f"Que veut dire {begin} ? Appelle Sami Trabelsi au 22 123 456. Voici ma clé :\n{PEM}\nmerci"
     assert found(text) == [begin, PEM]
-    out = Nona().anonymize(text).text
+    out = on().anonymize(text).text
     assert out == "Que veut dire [SECRET] ? Appelle PERSON_1 au PHONE_1. Voici ma clé :\n[SECRET]\nmerci"
 
 
@@ -303,7 +312,7 @@ def test_an_unsigned_jwt_is_found() -> None:
 def test_a_bearer_value_ends_before_the_sentences_full_stop() -> None:
     value = BODY[:30]
     assert found(f"Authorization: Bearer {value}. Rien ne marche") == [value]
-    conversation = Nona().anonymize_messages(
+    conversation = on().anonymize_messages(
         [f"Authorization: Bearer {value}. Rien ne marche", f"Le serveur répond que {value} est invalide"]
     )
     assert list(conversation.texts) == [
@@ -317,7 +326,7 @@ def test_a_bearer_value_is_found_again_in_its_message_without_the_word() -> None
     curl = f'curl -H "Authorization: Bearer {value}" https://api.example.com'
     text = f"{curl}\nLe serveur dit que {value} est invalide"
     assert found(text) == [value, value]
-    assert value not in Nona().anonymize(text).text
+    assert value not in on().anonymize(text).text
 
 
 def test_an_unfinished_block_keeps_the_writers_own_lines() -> None:
@@ -335,19 +344,19 @@ def test_an_unfinished_block_keeps_the_writers_own_lines() -> None:
 
 def test_two_tokens_glued_together_are_both_taken() -> None:
     first, second = TOKENS["github"], join("gh", "p_", BODY[4:40])
-    assert Nona().anonymize(f"{first}{second} fin").text == "[SECRET] fin"
-    out = Nona().anonymize(f"Ahmed{first}Ben{second}Salem").text
+    assert on().anonymize(f"{first}{second} fin").text == "[SECRET] fin"
+    out = on().anonymize(f"Ahmed{first}Ben{second}Salem").text
     assert BODY[4:40] not in out
     stripe = join("s", "k_", "live_", BODY[:24])
-    assert Nona().anonymize(f"cle {stripe}{stripe} fin").text == "cle [SECRET] fin"
+    assert on().anonymize(f"cle {stripe}{stripe} fin").text == "cle [SECRET] fin"
 
 
 def test_the_allowlist_keeps_a_documentation_example() -> None:
     example = join("AK", "IA", "IOSFODNN7EXAMPLE")
-    assert Nona(allowlist=[example]).anonymize(f"exemple de la doc : {example}").text == (
+    assert on(allowlist=[example]).anonymize(f"exemple de la doc : {example}").text == (
         f"exemple de la doc : {example}"
     )
-    assert Nona().anonymize(f"exemple de la doc : {example}").text == "exemple de la doc : [SECRET]"
+    assert on().anonymize(f"exemple de la doc : {example}").text == "exemple de la doc : [SECRET]"
 
 
 @pytest.mark.parametrize(
@@ -364,7 +373,7 @@ def test_a_value_glued_to_a_key_stays_masked_as_without_the_key(glued: str, must
     """A token is taken as far as its characters go, cue and first group included: what the text read as
     written masks stays masked (`pipeline._and_as_written`)."""
     token = TOKENS["openai-project"]
-    out = Nona().anonymize(f"voici {token}{glued} merci").text
+    out = on().anonymize(f"voici {token}{glued} merci").text
     assert token not in out
     assert must_not_show not in out
     keep = Nona(policies={**DEFAULT_POLICIES, EntityType.SECRET: Policy.KEEP})
@@ -373,16 +382,16 @@ def test_a_value_glued_to_a_key_stays_masked_as_without_the_key(glued: str, must
 
 def test_a_value_after_a_dotted_token_or_a_bearer_value_stays_masked() -> None:
     gitlab = TOKENS["gitlab"]
-    assert "Zorgati" not in Nona().anonymize(f"ma cle {gitlab}.Mme Kenza Zorgati est la").text
-    assert "12 34 56" not in Nona().anonymize(f"cle {gitlab}.06 12 34 56 78 ok").text
-    out = Nona().anonymize(f"Authorization: Bearer {BODY[:30]}.Dr Hazem Drira a dit").text
+    assert "Zorgati" not in on().anonymize(f"ma cle {gitlab}.Mme Kenza Zorgati est la").text
+    assert "12 34 56" not in on().anonymize(f"cle {gitlab}.06 12 34 56 78 ok").text
+    out = on().anonymize(f"Authorization: Bearer {BODY[:30]}.Dr Hazem Drira a dit").text
     assert "Drira" not in out
     assert BODY[:30] not in out
 
 
 def test_an_address_around_a_token_keeps_no_part_in_clear() -> None:
     token = TOKENS["openai-project"]
-    out = Nona().anonymize(f"écris à k.zorgati-{token}@mail.example.com").text
+    out = on().anonymize(f"écris à k.zorgati-{token}@mail.example.com").text
     assert "zorgati" not in out
     assert "mail.example.com" not in out
     assert token not in out
@@ -391,10 +400,9 @@ def test_an_address_around_a_token_keeps_no_part_in_clear() -> None:
 # --------------------------------------------------------------------------- through the pipeline
 
 
-def test_a_secret_is_redacted_by_default_and_in_no_mapping() -> None:
-    assert DEFAULT_POLICIES[EntityType.SECRET] is Policy.REDACT
+def test_a_secret_is_redacted_and_in_no_mapping() -> None:
     token = TOKENS["openai-project"]
-    out = Nona().anonymize(f"Appelle Sami Trabelsi, la clé est {token} et le numéro 22 123 456")
+    out = on().anonymize(f"Appelle Sami Trabelsi, la clé est {token} et le numéro 22 123 456")
     assert out.text == "Appelle PERSON_1, la clé est [SECRET] et le numéro PHONE_1"
     assert token not in repr(out.mapping)
     assert Nona.restore("la clé [SECRET] de PERSON_1", out.mapping) == "la clé [SECRET] de Sami Trabelsi"
@@ -404,24 +412,24 @@ def test_a_secret_is_redacted_by_default_and_in_no_mapping() -> None:
 @pytest.mark.parametrize("name", sorted(TOKENS))
 def test_no_part_of_a_token_goes_out_whatever_the_other_recognizers_see_in_it(name: str) -> None:
     token = TOKENS[name]
-    out = Nona().anonymize(f"user=sami@example.com key={token} ip=10.0.0.1").text
+    out = on().anonymize(f"user=sami@example.com key={token} ip=10.0.0.1").text
     assert out == "user=EMAIL_1 key=[SECRET] ip=IP_ADDRESS_1"
 
 
 def test_digits_inside_or_right_after_a_key_are_never_a_phone() -> None:
     token = join("s", "k-", "A1b2", "22123456", "C3d4", "98765432", "E5f6")
-    assert Nona().anonymize(f"key {token}").text == "key [SECRET]"
+    assert on().anonymize(f"key {token}").text == "key [SECRET]"
     glued = TOKENS["aws-key-id"] + "22123456"
-    assert Nona().anonymize(f"key {glued} ok").text == "key [SECRET] ok"
+    assert on().anonymize(f"key {glued} ok").text == "key [SECRET] ok"
 
 
 def test_a_token_in_a_credential_url_is_redacted_not_read_as_an_e_mail() -> None:
     token = TOKENS["github"]
-    out = Nona().anonymize(f"git clone https://{token}@github.com/acme/repo.git")
+    out = on().anonymize(f"git clone https://{token}@github.com/acme/repo.git")
     # the host was part of what an address pattern read: it stays masked, as an address, without the token
     assert out.text == "git clone https://[SECRET]EMAIL_1/acme/repo.git"
     assert Nona.restore(out.text, out.mapping) == "git clone https://[SECRET]@github.com/acme/repo.git"
-    kept_mail = Nona(policies={**DEFAULT_POLICIES, EntityType.EMAIL: Policy.KEEP})
+    kept_mail = Nona(policies={**ON, EntityType.EMAIL: Policy.KEEP})
     assert kept_mail.anonymize(f"postgres://admin:{TOKENS['openai']}@db.example.com").text == (
         "postgres://admin:[SECRET]@db.example.com"
     )
@@ -447,17 +455,17 @@ class _Covering:
 def test_a_span_that_reaches_across_a_key_is_cut_to_the_words_around_it() -> None:
     token = TOKENS["openai"]
     text = f"OpenAI {token} Tunis"
-    person = Nona([_Covering(text, EntityType.PERSON)]).anonymize(f"{text} ok")
+    person = on([_Covering(text, EntityType.PERSON)]).anonymize(f"{text} ok")
     assert person.text == "PERSON_1 [SECRET] PERSON_2 ok"
     assert token not in Nona.restore(person.text, person.mapping)
     assert Nona.restore("PERSON_1/PERSON_2", person.mapping) == "OpenAI/Tunis"  # trimmed: no space, no key
-    organization = Nona([_Covering(text, EntityType.ORGANIZATION)]).anonymize(f"{text} ok")
+    organization = on([_Covering(text, EntityType.ORGANIZATION)]).anonymize(f"{text} ok")
     assert organization.text == "OpenAI [SECRET] Tunis ok"
 
 
 def test_a_span_that_only_holds_a_key_and_spaces_leaves_no_piece() -> None:
     token = TOKENS["github"]
-    out = Nona([_Covering(f" {token} ", EntityType.PERSON)]).anonymize(f" {token} fin")
+    out = on([_Covering(f" {token} ", EntityType.PERSON)]).anonymize(f" {token} fin")
     assert out.text == " [SECRET] fin"
     assert out.entities == ()
 
@@ -467,7 +475,7 @@ def test_a_card_inside_a_bearer_value_goes_with_the_secret() -> None:
     nona = Nona(policies={**DEFAULT_POLICIES, EntityType.SECRET: Policy.PSEUDONYMIZE})
     out = nona.anonymize(f"Authorization: Bearer {value}")
     assert out.text == "Authorization: Bearer SECRET_1"
-    assert Nona().anonymize(f"Authorization: Bearer {value}").text == "Authorization: Bearer [SECRET]"
+    assert on().anonymize(f"Authorization: Bearer {value}").text == "Authorization: Bearer [SECRET]"
 
 
 def test_keeping_secrets_hides_nothing_inside_a_block() -> None:
@@ -475,7 +483,7 @@ def test_keeping_secrets_hides_nothing_inside_a_block() -> None:
     text = f"{begin}\nAppelle Sami Trabelsi au 22 123 456, sami@example.com\n{end}"
     keep = Nona(policies={**DEFAULT_POLICIES, EntityType.SECRET: Policy.KEEP})
     assert keep.anonymize(text).text == f"{begin}\nAppelle PERSON_1 au PHONE_1, EMAIL_1\n{end}"
-    assert Nona().anonymize(text).text == "[SECRET]"  # redacted whole by default
+    assert on().anonymize(text).text == "[SECRET]"  # redacted whole once turned on
     glued = f"{begin}\ntel22123456\n{end}"  # the second pass reads inside a kept block too
     assert keep.anonymize(glued).text == f"{begin}\ntelPHONE_1\n{end}"
 
@@ -487,16 +495,13 @@ def test_keeping_secrets_is_reading_the_text_as_before() -> None:
     assert keep.anonymize(f"https://{token}@github.com/x").text == "https://EMAIL_1/x"
 
 
-def test_policies_that_do_not_list_secrets_still_redact_them() -> None:
+def test_a_secret_span_handed_over_is_in_no_mapping_unless_a_policy_says_so() -> None:
+    """The exported function, given a SECRET span and policies that don't list the type."""
     token = TOKENS["github"]
-    nona = Nona(policies={EntityType.CARD: Policy.REDACT})
-    out = nona.anonymize(f"key {token}")
-    assert out.text == "key [SECRET]"
-    assert token not in Nona.restore("use SECRET_1 [SECRET]", out.mapping)
-    # the exported function too: a secret is in no mapping unless a policy says so
     span = Span(4, 4 + len(token), EntityType.SECRET, 1.0, "regex:secret")
     direct = pseudonymize(f"key {token}", [span], {EntityType.CARD: Policy.REDACT})
     assert direct.text == "key [SECRET]"
+    assert token not in Nona.restore("use SECRET_1 [SECRET]", direct.mapping)
 
 
 def test_pseudonymized_tokens_that_differ_in_case_are_two() -> None:
@@ -509,13 +514,13 @@ def test_pseudonymized_tokens_that_differ_in_case_are_two() -> None:
 
 
 def test_a_private_key_block_is_redacted_whole() -> None:
-    out = Nona().anonymize(f"Corrige ce fichier :\n{PEM}\nMerci, Sami Trabelsi").text
+    out = on().anonymize(f"Corrige ce fichier :\n{PEM}\nMerci, Sami Trabelsi").text
     assert out == "Corrige ce fichier :\n[SECRET]\nMerci, PERSON_1"
 
 
 def test_a_secret_seen_once_is_redacted_again_in_a_later_message() -> None:
     token = TOKENS["github"]
-    conversation = Nona().anonymize_messages([f"token {token}", f"encore {token} ici", "rien"])
+    conversation = on().anonymize_messages([f"token {token}", f"encore {token} ici", "rien"])
     assert list(conversation.texts) == ["token [SECRET]", "encore [SECRET] ici", "rien"]
 
 
@@ -534,6 +539,47 @@ def test_pseudonymized_on_request_it_is_restored() -> None:
 
 
 def test_a_typed_secret_placeholder_is_left_alone() -> None:
-    assert Nona().anonymize("remplace [SECRET] et SECRET_1 par la vraie clé").text == (
+    assert on().anonymize("remplace [SECRET] et SECRET_1 par la vraie clé").text == (
         "remplace [SECRET] et SECRET_1 par la vraie clé"
     )
+
+
+# --------------------------------------------------------------------------- off unless a profile asks
+
+
+def test_secrets_are_off_by_default_and_the_text_is_read_as_without_this_type() -> None:
+    assert DEFAULT_POLICIES[EntityType.SECRET] is Policy.KEEP
+    token = TOKENS["github"]
+    assert Nona().anonymize(f"token {token} pour Sami Trabelsi").text == f"token {token} pour PERSON_1"
+    assert Nona().anonymize(f"https://{token}@github.com/x").text == "https://EMAIL_1/x"  # as before #230
+
+
+def test_policies_that_do_not_list_secrets_leave_them() -> None:
+    token = TOKENS["github"]
+    assert Nona(policies={EntityType.CARD: Policy.REDACT}).anonymize(f"key {token}").text == f"key {token}"
+
+
+@pytest.mark.parametrize("policy", list(Policy))
+@pytest.mark.parametrize(
+    "text",
+    [
+        "REDIS_SECRET_10.0.0.5 ok",
+        "hôte SECRET_192.168.1.10 ok",
+        "x sami@example.tnSECRET_1 y",
+        "x 2001:db8::1SECRET_12 y",
+        "x SECRET_1CIN 07311842 y",
+        "x API_SECRET_3Sami Trabelsi y",
+        "x MY_SECRET_7 22 123 456 y",
+        "x SECRET_1TN5910006035183598478831 y",
+    ],
+)
+def test_the_word_secret_before_a_number_is_a_word_not_a_placeholder(text: str, policy: Policy) -> None:
+    """`SECRET_1` in a text is the name of somebody's setting far more often than a placeholder typed back:
+    whatever the policy, it is read as any other word of that shape, as before this type existed."""
+    nona = Nona(policies={**DEFAULT_POLICIES, EntityType.SECRET: policy})
+    other_word = text.replace("SECRET", "SECRXT")
+    assert nona.anonymize(text).text == nona.anonymize(other_word).text.replace("SECRXT", "SECRET")
+
+
+def test_an_ip_address_right_after_the_word_secret_is_masked() -> None:
+    assert Nona().anonymize("REDIS_SECRET_10.0.0.5 ok").text == "REDIS_SECRET_IP_ADDRESS_1 ok"

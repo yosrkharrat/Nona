@@ -433,8 +433,8 @@ def _and_as_written(text: str, spans: list[Span], written: Sequence[Span]) -> li
     its secrets in place, as before #230. A token is taken as far as its characters go, so it can take the
     first group of a value glued to it by one of them, or the cue the value needs: after
     `<key>-4242 4242 4242 4242` or `<key>.Dr Hazem Drira`, the rest would go out, where reading the text as
-    written masks it. So whatever that reading masks stays masked, under its own type: a secret can only
-    add to what is hidden."""
+    written masks it. So whatever that reading masks stays masked, under its own type. Not in every case:
+    see "Why it is off by default" in `recognizers/secret.py`."""
     holes = [(s.start, s.end) for s in spans]
     starts = [start for start, _ in holes]
     out = list(spans)
@@ -504,9 +504,9 @@ class Nona:
             raise ValueError(f"terms both allowed and denied: {clash}")
         self._recognizers = list(default_recognizers() if recognizers is None else recognizers)
         self._policies = dict(DEFAULT_POLICIES if policies is None else policies)
-        # `policies` replaces the defaults, but a secret is never pseudonymized by omission: a caller that
-        # lists other types only would get keys put back into the model's answer (#230).
-        self._policies.setdefault(EntityType.SECRET, Policy.REDACT)
+        # `policies` replaces the defaults, but secrets stay off unless it lists them, as in the defaults
+        # (#230): a caller that lists other types only sends what it sent before this type existed.
+        self._policies.setdefault(EntityType.SECRET, Policy.KEEP)
         self._resolving = ResolveOptions(
             min_score=min_score,
             allowlist=tuple(allowlist),

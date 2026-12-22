@@ -74,7 +74,7 @@ PRIORITY: dict[EntityType, int] = {
 }
 
 # The types `DEFAULT_POLICIES` redacts (`core/pseudonymize.py`); `Nona` passes its own policies.
-REDACTED_BY_DEFAULT: frozenset[EntityType] = frozenset({EntityType.CARD, EntityType.SECRET})
+REDACTED_BY_DEFAULT: frozenset[EntityType] = frozenset({EntityType.CARD})
 
 
 PROPAGATION = "propagation"
