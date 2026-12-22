@@ -142,7 +142,7 @@ jobs:
             | sed -E 's/^([A-Za-z0-9_.-]+==[^ ;+]+)\+[A-Za-z0-9.]+/\1/' > requirements-audit.txt
           grep -q '^torch==' requirements-audit.txt
       # Ignored, each with its reason; `tests/tools/test_audit_ignores.py` lists them and fails once uv.lock
-      # pins the fixed release, so none outlives its reason.
+      # pins the fixed release or the pin the reason rests on moves.
       # CVE-2026-145808 (GHSA-p9cj-vqc4-6qf6), transformers before 5.25.0: the `transformers serve` command
       # lets a client load any model through its HTTP handlers. Nona never starts that server: it loads one
       # pinned model in process (ADR-0008). Not fixable by a bump yet: gliner 0.2.30, the latest release,
