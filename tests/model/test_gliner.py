@@ -97,6 +97,22 @@ def test_in_the_pipeline(recognizer: NerRecognizer) -> None:
     assert conv.texts == ("Rappelle PERSON_1 demain.", "PERSON_1 a confirmé.")
 
 
+def test_a_batch_gives_the_spans_of_each_text_alone(recognizer: NerRecognizer) -> None:
+    """#166. Padding may move the last digits of a score, never what is found."""
+    texts = [
+        "Rendez-vous demain avec Chiheb Drira au bureau.",
+        "3andi rendez-vous m3a Mootez Jaouadi ghodwa",
+        "موعد مع إسلام الشتيوي غدا",
+        "J'ai appelé Mme Islem Ghariani ce matin. " * 6,
+        "ok",
+    ]
+    ready = recognizer.ahead(texts)
+    for text in texts:
+        alone, together = recognizer.detect(normalize(text)), ready.detect(normalize(text))
+        assert [(s.start, s.end, s.type) for s in alone] == [(s.start, s.end, s.type) for s in together]
+        assert [s.score for s in alone] == pytest.approx([s.score for s in together], abs=1e-4)
+
+
 def test_an_instruction_and_a_darija_hour_stay_in_clear(recognizer: NerRecognizer) -> None:
     """#158: the real model tagged `user`, `who` and `person` in a system prompt, and a Darija clock hour."""
     instruction = (

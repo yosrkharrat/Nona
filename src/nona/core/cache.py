@@ -97,6 +97,12 @@ class DetectionCache:
         for key in [k for k, (expires, _) in self._entries.items() if now >= expires]:
             del self._entries[key]
 
+    def __contains__(self, key: object) -> bool:
+        """Whether `get` would find `key` now. Counts no hit or miss and leaves the LRU order alone."""
+        with self._lock:
+            entry = self._entries.get(key) if isinstance(key, str) else None
+            return entry is not None and self._clock() < entry[0]
+
     def get(self, key: str) -> tuple[Span, ...] | None:
         if not self._maxsize:
             return None

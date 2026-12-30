@@ -49,6 +49,7 @@ from nona.proxy.telemetry import (
     stop_part,
 )
 from tests.core.test_ner import FakeModel
+from tests.core.test_ner_batches import BatchModel
 from tests.proxy.asgi_driver import client_gone_mid_stream
 from tests.proxy.test_chat import TEXT, UPSTREAM, ask, completion
 
@@ -124,6 +125,26 @@ def test_ner_inference_has_its_span(upstream: respx.MockRouter) -> None:
     recognizers = [s.attributes.get("nona.recognizer") for s in o.finished() if s.attributes]
     assert "ner" in recognizers
     assert "nona.ner.inference" in {s.name for s in o.finished()}
+
+
+def test_a_batch_has_one_inference_span_under_a_detect_stage(upstream: respx.MockRouter) -> None:
+    chat_ok(upstream)
+    model = BatchModel({"Ahmed Ben Salem": ("person", 0.9)})
+    o = Observed(Nona([*default_recognizers(), NerRecognizer(model)]))
+    body = ask(o.client, TEXT)
+    body["messages"] = [{"role": "user", "content": TEXT}, {"role": "user", "content": "Merci, à demain."}]
+    assert o.client.post("/v1/chat/completions", json=body).status_code == 200
+    spans = {s.context.span_id: s for s in o.finished() if s.context}
+    (inference,) = [s for s in spans.values() if s.name == "nona.ner.inference"]
+    assert inference.parent
+    recognize = spans[inference.parent.span_id]
+    assert recognize.attributes == {"nona.recognizer": "ner"}
+    assert recognize.parent
+    assert spans[recognize.parent.span_id].name == "nona.detect"
+    assert sum(s.name == "nona.detect" for s in spans.values()) == 3  # the batch, then each message
+    scrape = o.scrape()
+    assert 'nona_detection_cache_requests_total{result="miss"} 2.0' in scrape
+    assert 'nona_stage_duration_seconds_count{stage="detect"} 1.0' in scrape
 
 
 def test_span_attributes_come_from_the_allowlist(upstream: respx.MockRouter) -> None:

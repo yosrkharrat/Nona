@@ -182,6 +182,12 @@ class _FakeGliner:
     def predict_entities(self, text: str, labels: list[str], **kwargs: object) -> list[dict[str, object]]:
         return [{"start": 0, "end": 4, "label": labels[0], "score": 0.9}]
 
+    def inference(
+        self, texts: list[str], labels: list[str], **kwargs: object
+    ) -> list[list[dict[str, object]]]:
+        assert kwargs == {"threshold": 0.5, "flat_ner": True, "batch_size": len(texts)}, "one pass"
+        return [self.predict_entities(t, labels) for t in texts]
+
 
 @pytest.fixture
 def fake_gliner(monkeypatch: pytest.MonkeyPatch, isolated_offline: None) -> type[_FakeGliner]:
@@ -530,3 +536,14 @@ def test_weights_read_into_memory_are_not_watched(tmp_path: Path, fake_gliner: t
     model = load_ner_model(tmp_path, models=FAKE)
     _weights(tmp_path).write_bytes(b"changed")
     assert model.predict("Sami", ["person"], 0.5)
+
+
+def test_a_batch_gives_what_each_text_gives_and_checks_the_mapped_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_gliner: type[_FakeGliner]
+) -> None:
+    model = _mapped_model(tmp_path, monkeypatch)
+    alone = model.predict("Sami", ["person"], 0.5)
+    assert model.predict_batch(["Sami", "Ines"], ["person"], 0.5) == [alone, alone]
+    _later(_weights(tmp_path))
+    with pytest.raises(ModelError, match="restart"):
+        model.predict_batch(["Sami"], ["person"], 0.5)

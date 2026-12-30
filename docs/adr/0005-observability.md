@@ -30,7 +30,8 @@ NFR-3 says Nona sends nothing anywhere except to the configured upstream.
 ## Decision
 
 1. **Traces: OpenTelemetry SDK, instrumented by hand.** There is one span per pipeline stage: `nona.normalize`,
-   `nona.detect` (with child spans `nona.recognize` per recognizer and `nona.ner.inference`), `nona.link`,
+   `nona.detect` (with child spans `nona.recognize` per recognizer and `nona.ner.inference`, one per model call; each
+   group of new messages the model reads together adds one `nona.detect`, #166), `nona.link`,
    `nona.rewrite`, `nona.upstream` and `nona.restore`, under one `nona.request` span. The core reports its stages
    through a dependency-free hook (`nona.core.observe`) that takes only enums, a recognizer name and a bool; the
    proxy turns it into spans (#113). We do **not** use the FastAPI or httpx auto-instrumentation packages, because they record URLs

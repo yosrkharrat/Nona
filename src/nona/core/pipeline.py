@@ -64,10 +64,11 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import itertools
 import os
 import re
 from bisect import bisect_left, bisect_right
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from collections.abc import Mapping as AbcMapping
 from typing import TypedDict
 
@@ -90,7 +91,7 @@ from nona.core.pseudonymize import (
 from nona.core.recognizers import Recognizer, default_recognizers
 from nona.core.recognizers.financial import card_number
 from nona.core.recognizers.gazetteer import NAMES, common_as_written
-from nona.core.recognizers.ner import NER, place_or_org
+from nona.core.recognizers.ner import BATCH_SIZE, BATCH_TEXTS, NER, NerRecognizer, place_or_org, size
 from nona.core.recognizers.phone import CUE_SCORE, order_cue
 from nona.core.recognizers.secret import NAME as SECRET_DETECTOR
 from nona.core.recognizers.secret import secret_spans
@@ -552,11 +553,7 @@ class Nona:
             # Secrets first (#230): the recognizers read the text without them, so nothing else can hold,
             # cut or carry one. With `SECRET: keep` they are not looked for at all: the text is read as if
             # this type didn't exist.
-            secrets = [] if self._policies.get(EntityType.SECRET) is Policy.KEEP else secret_spans(text)
-            # the allowlist is "never mask" (FR-5): a documentation example listed there stays
-            secrets = [
-                (a, b) for a, b in secrets if " ".join(text[a:b].casefold().split()) not in self._allowed
-            ]
+            secrets = self._secrets(text)
             read = _hidden(text, secrets) if secrets else text
             doc = normalize(read)
         with watch.stage(Stage.DETECT):
@@ -576,6 +573,60 @@ class Nona:
                 {widened.get(s, s): t for s, t in span_seeds.items() if s not in dropped},
                 {w: s for s, w in widened.items()},
             )
+
+    def _secrets(self, text: str) -> list[tuple[int, int]]:
+        if self._policies.get(EntityType.SECRET) is Policy.KEEP:
+            return []
+        # the allowlist is "never mask" (FR-5): a documentation example listed there stays
+        return [
+            (a, b)
+            for a, b in secret_spans(text)
+            if " ".join(text[a:b].casefold().split()) not in self._allowed
+        ]
+
+    def _ahead(self, messages: Sequence[str]) -> Iterator[Nona]:
+        """For each message, the `Nona` to detect it with: this one, or a copy whose NER model has already
+        read it with the next short messages that aren't in the cache (#166). Only the model's predictions are
+        made ahead: each message then goes through the same steps as alone, cache lookup included, and a text
+        missed here is read when its turn comes.
+
+        Lazy, and at most `BATCH_TEXTS` texts at a time: the messages read are detected and cached before the
+        next ones are read, so a request that times out or fails leaves most of its work to the retry. A text
+        too big to share a model call is left to its turn."""
+        if not any(isinstance(r, NerRecognizer) and r.batches for r in self._recognizers):
+            yield from itertools.repeat(self, len(messages))
+            return
+        done = 0
+        while done < len(messages):
+            texts: dict[str, None] = {}  # what `_detect` gives the recognizers
+            end = done
+            while end < len(messages) and len(texts) < BATCH_TEXTS:
+                text = messages[end]
+                read = [_hidden(text, secrets), text] if (secrets := self._secrets(text)) else [text]
+                for t in read:
+                    if 2 * size(t) <= BATCH_SIZE and cache_key(self._fingerprint, t) not in self._cache:
+                        texts[t] = None
+                end += 1
+            yield from itertools.repeat(self._having_read(list(texts)), end - done)
+            done = end
+
+    def _having_read(self, texts: Sequence[str]) -> Nona:
+        """This `Nona`, its NER model having read `texts` together; itself when there are not two. Fail
+        closed, as in `_recognize`."""
+        if len(texts) < 2:
+            return self
+        watch = observer()
+        twin = copy.copy(self)
+        twin._recognizers = list(self._recognizers)
+        with watch.stage(Stage.DETECT):
+            for i, recognizer in enumerate(self._recognizers):
+                if isinstance(recognizer, NerRecognizer) and recognizer.batches:
+                    try:
+                        with watch.recognizer(recognizer.name):
+                            twin._recognizers[i] = recognizer.ahead(texts)
+                    except Exception as exc:
+                        raise DetectorError(recognizer.name) from exc
+        return twin
 
     def _detect_in(
         self,
@@ -802,8 +853,8 @@ class Nona:
     def anonymize_messages(self, messages: Sequence[str]) -> AnonymizedConversation:
         """Anonymize a conversation with one shared mapping. Causal: message `i` depends only on `0..i`."""
         pseudonymizer = Pseudonymizer(self._policies)
-        for text in messages:
-            spans, seeds, unwidened = self._detect(
+        for text, ready in zip(messages, self._ahead(messages), strict=True):
+            spans, seeds, unwidened = ready._detect(
                 text, pseudonymizer.known_surfaces(), pseudonymizer.seeds()
             )
             pseudonymizer.add(text, spans, seeds, unwidened)

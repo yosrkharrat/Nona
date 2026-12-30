@@ -106,7 +106,10 @@ whole history on every request and keeps nothing between requests (ADR-0002).
 
 ## 5. Concurrency & performance
 
-- One uvicorn worker, async I/O. NER inference runs in a thread pool (`anyio.to_thread`), batched per request across messages.
+- One uvicorn worker, async I/O. NER inference runs in a thread pool (`anyio.to_thread`), batched per request across messages: short ones
+  that aren't in the detection cache are read together, 8 at a time, at most 1500 characters (padding included, a word counting for at least 6) per
+  model call, and cached before the next 8 are read, so a retry after a timeout picks up from there (#166). Every comparison gave the same
+  spans as one by one; padding moves a score by up to about 1e-5, so a score that close to a threshold could in theory fall on its other side.
 - Model loaded once at startup, before the port opens, and readiness gated by `/healthz`. The model is required by default: if the `ner` extra
   or the pulled weights are missing, or loading fails, `nona serve` exits instead of quietly serving at the
   gazetteer-only leak rate (ADR-0003). The message names the fix: install `'nona-proxy[ner]'` (CPU-only torch first on

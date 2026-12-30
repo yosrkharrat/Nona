@@ -49,16 +49,22 @@ What this layer adds on top of the model:
   passes) and a cue backs it: a person cue before it, or a speech verb right after it (`9alli`, `قالي`,
   `said`, from #50's list). A cued span takes in the capitalized span right after it, spaces only between:
   in `m3a Mootez Jaouadi` the model scores `Mootez` 0.25 and `Jaouadi` 0.42, one name.
+- **Batches** (#166). A model that has `predict_batch` reads the windows it is given together (`batches`),
+  each distinct one once: a long text's own windows, and with `ahead` short messages of one request that
+  aren't in the detection cache. A window is still read alone, whatever is batched with it: padding only
+  moves the last digits of a score. `detect` asks the model for what `ahead` didn't read, so a batch only
+  saves time.
 
 A model error propagates; the pipeline turns it into `DetectorError` (fail closed, ADR-0003).
 """
 
 from __future__ import annotations
 
+import copy
 import functools
 import re
-from collections.abc import Mapping, Sequence
-from typing import NamedTuple, Protocol
+from collections.abc import Iterable, Mapping, Sequence
+from typing import NamedTuple, Protocol, cast
 
 from nona.core.boundaries import PROCLITICS
 from nona.core.canonical import ABD_PREFIXES, PARTICLES, canonical_tokens, is_honorific
@@ -151,6 +157,17 @@ _ORDINAL = re.compile(r"\d+(?:emes?|iemes?|iems?|ndes?)|2nds?|[579]ths?", re.IGN
 RULES_VERSION = 17  # part of the fingerprint: bump it when cleaning or typing changes, so cached spans go
 
 
+# One model call reads at most this many texts and, counting each as long as the longest, this size (#166,
+# `size`). The model's time and memory follow the longest text of the batch, in subtokens and in words: an
+# unbroken string (a token, base64, a hash) is one word but hundreds of subtokens, and a line of emoji or
+# dashes is a word per symbol. So a text's size is its characters, each word counting for at least WORD_CHARS.
+# Counting only words, seven short messages next to a long token took 5 times longer than one by one; counting
+# only characters, twice as long next to a line of emoji.
+BATCH_TEXTS = 8
+BATCH_SIZE = 1500
+WORD_CHARS = 6
+
+
 class NerPrediction(NamedTuple):
     start: int  # character offsets in the text given to `predict`
     end: int
@@ -172,6 +189,16 @@ class NerModel(Protocol):
     def predict(self, text: str, labels: Sequence[str], threshold: float) -> Sequence[NerPrediction]: ...
 
 
+class BatchNerModel(NerModel, Protocol):
+    """A model that also reads several texts in one call. Optional: without it, texts are read one by one."""
+
+    def predict_batch(
+        self, texts: Sequence[str], labels: Sequence[str], threshold: float
+    ) -> Sequence[Sequence[NerPrediction]]:
+        """What `predict` gives for each text, in order."""
+        ...
+
+
 class NerRecognizer:
     """Spans from an NER model, windowed over long texts (module docstring)."""
 
@@ -188,6 +215,7 @@ class NerRecognizer:
         self._threshold = threshold
         self._cued = cued_threshold
         self._overlap = overlap_words
+        self._read: Mapping[str, Sequence[NerPrediction]] = {}  # windows read ahead (`ahead`)
 
     @property
     def name(self) -> str:
@@ -205,21 +233,53 @@ class NerRecognizer:
             f"max_words={self._model.max_words};overlap={self._overlap};rules={RULES_VERSION}"
         )
 
+    @property
+    def batches(self) -> bool:
+        """Whether the model reads texts together. Only if its own class defines `predict_batch`: a subclass
+        or a wrapper that changes `predict` alone must not be bypassed (as for `recognizer_fingerprint`)."""
+        return "predict_batch" in type(self._model).__dict__
+
+    def ahead(self, texts: Iterable[str]) -> NerRecognizer:
+        """This recognizer, with the model's predictions on `texts` already made, in batches."""
+        ready = copy.copy(self)
+        ready._read = self._predict(view for text in texts for _, view in self._windows(text))
+        return ready
+
+    def _windows(self, text: str) -> list[tuple[int, str]]:
+        """Where each window of `text` starts, and what the model reads there."""
+        view = model_view(text)
+        return [(a, view[a:b]) for a, b in windows(text, self._model.max_words, self._overlap)]
+
+    def _predict(self, views: Iterable[str]) -> dict[str, Sequence[NerPrediction]]:
+        """The model's predictions on each distinct window. One `ner_inference` per model call."""
+        found: dict[str, Sequence[NerPrediction]] = {}
+        distinct = list(dict.fromkeys(views))
+        if not self.batches:
+            for view in distinct:
+                with observer().ner_inference():
+                    found[view] = list(self._model.predict(view, list(LABELS), self._cued))
+            return found
+        model = cast(BatchNerModel, self._model)
+        for group in batched(distinct):
+            with observer().ner_inference():
+                answers = [list(a) for a in model.predict_batch(group, list(LABELS), self._cued)]
+            found.update(zip(group, answers, strict=True))  # an answer missing is an error: fail closed
+        return found
+
     def detect(self, doc: NormalizedDoc) -> list[Span]:
         text = doc.original
-        view = model_view(text)
         places: list[tuple[int, int]] | None = None  # listed cities, original offsets: computed when needed
         best: dict[tuple[int, int, EntityType], float] = {}
         cued: set[tuple[int, int, EntityType]] = set()
         pieces: set[tuple[int, int, EntityType]] = set()  # uncued low spans, kept only once joined
         high: set[tuple[int, int, EntityType]] = set()  # spans at the threshold or above: always kept
         remasked: set[tuple[int, int, EntityType]] = set()  # Arabizi words masked again: kept, never joined
-        for w_start, w_end in windows(text, self._model.max_words, self._overlap):
-            with observer().ner_inference():
-                predictions = list(self._model.predict(view[w_start:w_end], list(LABELS), self._cued))
-            for p in predictions:
+        views = self._windows(text)
+        rest = self._predict(view for _, view in views if view not in self._read)
+        for w_start, view in views:
+            for p in rest[view] if view in rest else self._read[view]:
                 etype = LABELS.get(p.label)
-                if etype is None or p.score < self._cued or not 0 <= p.start < p.end <= w_end - w_start:
+                if etype is None or p.score < self._cued or not 0 <= p.start < p.end <= len(view):
                     continue
                 start, end = w_start + p.start, w_start + p.end
                 if etype is not EntityType.PERSON and places is None:
@@ -318,6 +378,23 @@ def windows(text: str, max_words: int, overlap: int) -> list[tuple[int, int]]:
         if last == len(words) - 1:
             return out
         first += step
+
+
+def size(text: str) -> int:
+    """What a text costs the model, in characters (`BATCH_SIZE`)."""
+    return max(len(text), WORD_CHARS * len(_MODEL_WORD.findall(text)))
+
+
+def batched(texts: Iterable[str]) -> list[list[str]]:
+    """`texts` in groups for one model call each (`BATCH_TEXTS`, `BATCH_SIZE`), smallest first, so texts of
+    about the same size go together and little is padding."""
+    groups: list[list[str]] = []
+    for n, text in sorted((size(t), t) for t in texts):
+        if groups and len(groups[-1]) < BATCH_TEXTS and (len(groups[-1]) + 1) * n <= BATCH_SIZE:
+            groups[-1].append(text)
+        else:
+            groups.append([text])
+    return groups
 
 
 def model_view(text: str) -> str:
