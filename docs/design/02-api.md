@@ -324,6 +324,12 @@ policies:
     EMAIL: pseudonymize
     PHONE: pseudonymize
     CARD: redact                          # irreversible
+    SECRET: keep                          # off: secrets are not looked for, and the text is read as without
+                                          # this type (a run of digits inside a token can still be taken for a
+                                          # card). `redact` turns it on: an API key, a token, a private key
+                                          # block, by its known shape, becomes `[SECRET]`. Off by default
+                                          # because a name or a card written right against a key can then be
+                                          # masked less than without the key (#230)
     LOCATION: pseudonymize
     ORGANIZATION: keep
 on_detector_error: reject                 # fail closed (ADR-0003)

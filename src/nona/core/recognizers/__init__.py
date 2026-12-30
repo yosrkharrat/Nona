@@ -18,6 +18,7 @@ from nona.core.recognizers.gazetteer import GazetteerRecognizer
 from nona.core.recognizers.ip import IpRecognizer
 from nona.core.recognizers.ner import NerModel, NerPrediction, NerRecognizer
 from nona.core.recognizers.phone import DEFAULT_REGIONS, PhoneRecognizer
+from nona.core.recognizers.secret import SecretRecognizer
 from nona.core.recognizers.span import to_span
 from nona.core.types import EntityType, Span
 
@@ -34,6 +35,7 @@ class Recognizer(Protocol):
 
 def default_recognizers(phone_regions: Sequence[str] = DEFAULT_REGIONS) -> list[Recognizer]:
     """The structured recognizers of FR-1 and the gazetteer, in a fixed order (determinism, ADR-0002).
+    Not secrets: `Nona` finds those before any recognizer runs (`recognizers/secret.py`).
     `phone_regions` are the countries whose national phone formats are read (`detection.phone_regions`)."""
     return [
         EmailRecognizer(),
@@ -60,6 +62,7 @@ __all__ = [
     "PhoneRecognizer",
     "Recognizer",
     "RibRecognizer",
+    "SecretRecognizer",
     "default_recognizers",
     "to_span",
 ]

@@ -7,6 +7,18 @@ workflow checks before it builds anything.
 ## [Unreleased]
 
 ### Added
+- Secrets can be redacted, **off by default**: with `SECRET: redact` in a policy profile, an API key or a
+  token with a known prefix (OpenAI, Anthropic, GitHub, GitLab, AWS key ids, Google, Slack, Stripe, Hugging
+  Face, npm, PyPI, SendGrid, Supabase), a JWT, what follows `Bearer`, and a private key block become
+  `[SECRET]` and are never restored. They are found before anything else, so no other value can hold one:
+  `https://<token>@github.com` loses the token, not an e-mail address. Left off, nothing changes: every
+  message is read as before. Not found when on: a password in a sentence, a `password=…` assignment, a key
+  with no prefix, a token wrapped over several lines, a private key with no `END` line whose lines are
+  quoted (`> `) or cut (`...`), and, past 32 different `Bearer` values in one message, a value repeated
+  without the word. Why it is off: turned on, a name or a card written right against a key can be masked
+  less than without the key, a `Bearer` value made of punctuation redacts short words for the rest of the
+  conversation, and a message that holds a secret takes up to twice as long. `dev` counts are unchanged
+  ([#230](https://github.com/yosrkharrat/Nona/issues/230)).
 - `detection.phone_regions` in `nona.yaml`: the countries whose national phone formats are read, `[TN, FR]`
   by default. A UK number written `020 7946 0958` is masked once `GB` is listed. A number written `+44 …` was
   already found whatever the regions; one written `0044 …` is read when a listed region dials abroad with 00.

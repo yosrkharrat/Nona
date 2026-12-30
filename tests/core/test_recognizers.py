@@ -232,7 +232,7 @@ def test_default_recognizers_cover_their_types() -> None:
         "gazetteer",
     ]
     covered = frozenset().union(*(r.supported_types for r in recognizers))
-    assert covered == TYPES
+    assert covered == TYPES  # not SECRET: `Nona` finds secrets before any recognizer runs (#230)
 
 
 def test_spans_carry_type_score_and_detector() -> None:

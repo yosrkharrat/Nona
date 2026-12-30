@@ -84,7 +84,8 @@ from nona.core.checksums import compact
 from nona.core.types import EntityType
 
 NOT = "NOT"
-TYPES = tuple(t.value for t in EntityType if t is not EntityType.CUSTOM)
+# Not SECRET: a writer must never type a key, and an invented one has no shape worth measuring yet.
+TYPES = tuple(t.value for t in EntityType if t not in (EntityType.CUSTOM, EntityType.SECRET))
 PHONE_REGIONS = ("TN", "FR")
 _NAMES = frozenset({EntityType.PERSON.value, EntityType.LOCATION.value, EntityType.ORGANIZATION.value})
 _ROLES = {"me": "user", "bot": "assistant"}
