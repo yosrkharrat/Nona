@@ -857,3 +857,19 @@ def test_two_people_with_decomposed_accents_are_cut_apart() -> None:
         == pipeline({"Zoé & Hélène": ("person", 0.9)}).anonymize("Bonjour Zoé & Hélène, merci").text
     )
     assert Nona.restore(result.text, result.mapping) == text
+
+
+def test_a_lone_decomposed_accent_does_not_drop_a_place() -> None:
+    """`à` is one letter outside ASCII, composed or not: the span isn't lowercase Latin text."""
+    text = "نمشي à قربص غدوة"
+    nona = pipeline({"à قربص": ("location", 0.9)})
+    assert "قربص" not in nona.anonymize(text).text
+    assert "قربص" not in nona.anonymize(nfd(text)).text
+
+
+def test_a_letter_that_nfc_writes_with_two_characters_keeps_the_offsets() -> None:
+    text = "avec Ka\u0958\u0301 ici"
+    read, origin = composed(text)
+    assert origin is not None
+    assert len(origin) == len(read) + 1
+    assert text[origin[5] : origin[read.index(" ici")]] == "Ka\u0958\u0301"

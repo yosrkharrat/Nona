@@ -420,7 +420,9 @@ def composed(text: str) -> tuple[str, list[int] | None]:
     origin: list[int] = []
     pos = 0
     for m in _ACCENTED.finditer(text):
-        out += [text[pos : m.start()], _LEFT_OVER.sub("", unicodedata.normalize("NFC", m.group()))]
+        letter = _LEFT_OVER.sub("", unicodedata.normalize("NFC", m.group()))
+        # one character for one letter: NFC spells a few Indic and Hebrew ones with two
+        out += [text[pos : m.start()], letter if len(letter) == 1 else m.group()[0]]
         origin += [*range(pos, m.start()), *([m.start()] * len(out[-1]))]
         pos = m.end()
     if not out:
@@ -633,7 +635,11 @@ def retype(
     cued = _person_cue(text, cue_at) or _person_cue(text, start) or leading
     if etype is EntityType.LOCATION and cued:
         return EntityType.PERSON
-    if etype is EntityType.LOCATION and any(_latin(c) for c in surface) and surface == surface.lower():
+    if (
+        etype is EntityType.LOCATION
+        and any(_latin(c) for c in composed(surface)[0])
+        and surface == surface.lower()
+    ):
         return None
     return etype
 
