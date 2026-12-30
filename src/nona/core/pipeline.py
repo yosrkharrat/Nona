@@ -361,7 +361,10 @@ def _with_family_names(text: str, spans: list[Span], allowed: Collection[str]) -
         family = family_after(text, span.end)
         if family is None or (i + 1 < len(spans) and spans[i + 1].start < family[1]):
             continue
-        if " ".join(text[slice(*family)].casefold().split()) not in allowed:
+        # the allowlist is "never mask" (FR-5): the whole name, or the family name alone
+        if " ".join(text[span.start : family[1]].casefold().split()) in allowed:
+            out.pop()
+        elif " ".join(text[slice(*family)].casefold().split()) not in allowed:
             out.append(Span(*family, EntityType.PERSON, span.score, PIECE_DETECTOR))
     return out
 

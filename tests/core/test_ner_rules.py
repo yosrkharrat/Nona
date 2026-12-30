@@ -22,6 +22,7 @@ from nona.core.recognizers.ner import (
     arabizi_cuts,
     clean,
     composed,
+    family_after,
     first_name_at,
     model_view,
     never_name,
@@ -883,10 +884,21 @@ def test_a_letter_that_nfc_writes_with_two_characters_keeps_the_offsets() -> Non
     [
         # what the real model gives, or close: the whole name unsure, or taken for a place
         ("m3a Mootez ben salah", {"Mootez ben salah": ("person", 0.45)}, "m3a PERSON_1 PERSON_2"),
-        ("vu Mootez ben zghal", {"Mootez ben zghal": ("location", 0.35)}, "vu PERSON_1 PERSON_2"),
+        ("avec Mootez ben zghal", {"Mootez ben zghal": ("location", 0.35)}, "avec PERSON_1 PERSON_2"),
         ("m3a Mootez ben zghal", {"Mootez": ("person", 0.9)}, "m3a PERSON_1 PERSON_2"),
         ("m3a Mootez trabelsi", {"Mootez": ("person", 0.9)}, "m3a PERSON_1 PERSON_2"),
         ("m3a Mootez ben héla", {"Mootez": ("person", 0.9)}, "m3a PERSON_1 PERSON_2"),
+        ("vu Mootez ben zghal", {"Mootez ben zghal": ("location", 0.35)}, "vu PERSON_1 PERSON_2"),
+        ("vu Mootez ben el kahla", {"Mootez": ("person", 0.9)}, "vu PERSON_1 PERSON_2"),
+        ("vu Mootez ben abd allah", {"Mootez": ("person", 0.9)}, "vu PERSON_1 PERSON_2"),
+        ("vu Mootez ben zghal.Merci", {"Mootez": ("person", 0.9)}, "vu PERSON_1 PERSON_2.Merci"),
+        ("Mootez ben zghal's car", {"Mootez": ("person", 0.9)}, "PERSON_1 PERSON_2's car"),
+        # no first name before it
+        ("Rdv avec client ben zghal", {"client ben zghal": ("person", 0.3)}, "Rdv avec client ben zghal"),
+        ("Dossier trabelsi", {"Dossier trabelsi": ("person", 0.4)}, "Dossier trabelsi"),
+        ("Clinique ben zghal", {"Clinique ben zghal": ("person", 0.4)}, "Clinique ben zghal"),
+        ("Garage ben zghal", {"Garage ben zghal": ("organization", 0.9)}, "Garage ben zghal"),
+        ("Mootez ben zghal\u2122", {"Mootez": ("person", 0.9)}, "PERSON_1 ben zghal\u2122"),
         # everyday words after a name
         ("m3a Sami fel bureau", {"Sami": ("person", 0.9)}, "m3a PERSON_1 fel bureau"),
         ("Sami barcha", {"Sami": ("person", 0.9)}, "PERSON_1 barcha"),
@@ -926,7 +938,18 @@ def test_a_family_name_never_merges_two_people() -> None:
     assert [Nona.restore(t, result.mapping) for t in result.texts] == [first, second]
 
 
-def test_an_allowed_family_name_stays() -> None:
-    model = fake({"Mootez": ("person", 0.9)})
-    nona = Nona([*default_recognizers(), NerRecognizer(model)], allowlist=["ben zghal"])
-    assert nona.anonymize("m3a Mootez ben zghal").text == "m3a PERSON_1 ben zghal"
+@pytest.mark.parametrize(
+    ("allowed", "expected"),
+    [("ben zghal", "m3a PERSON_1 ben zghal"), ("Mootez ben zghal", "m3a Mootez ben zghal")],
+)
+@pytest.mark.parametrize("found", [("Mootez", 0.9), ("Mootez ben zghal", 0.4)])
+def test_an_allowed_name_stays(allowed: str, expected: str, found: tuple[str, float]) -> None:
+    model = fake({found[0]: ("person", found[1])})
+    nona = Nona([*default_recognizers(), NerRecognizer(model)], allowlist=[allowed])
+    assert nona.anonymize("m3a Mootez ben zghal").text == expected
+
+
+@pytest.mark.parametrize("run", ["\u0640", "\u064b", "a\u0301", "el "])
+def test_a_long_run_after_a_name_takes_linear_time(run: str) -> None:
+    """The tatweel is a letter and a mark: matched two ways, 24 of them took minutes."""
+    assert family_after("Sami ben " + run * 50_000 + "@", 4) is None

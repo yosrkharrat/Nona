@@ -8,47 +8,16 @@ workflow checks before it builds anything.
 
 ### Fixed
 - A family name in lowercase right after a person's name was often sent, and the first name with it:
-  `m3a Mootez ben salah` went out as `m3a Mootez PERSON_1`. After a name, `ben` and a word, or a surname from
-  Nona's lists, is masked now, and a first name that the model is unsure of is kept when such a family name
-  follows it ([#83](https://github.com/yosrkharrat/Nona/issues/83)). With the real model, on 336 generated
-  sentences with seven first names and eight family names, part of the name was sent in 104; it is 28 now. Most
-  of those left are surnames that aren't listed and have no `ben` (`Sami zghal`). The family name gets a placeholder of its own
-  (`PERSON_1 PERSON_2`), new at each mention, so that it can't merge two people of one family. Known cost: the
-  French filler `ben` after a name (`Sami ben alors` is `PERSON_1 PERSON_2`), restored as written. Dev counts
-  are unchanged.
-
-### Changed
-- The NER model reads the new short messages of a request together, up to 8 per call, instead of one by one
-  ([#166](https://github.com/yosrkharrat/Nona/issues/166), first step). On an Apple M4, detection takes about a
-  third less time for two new short messages, and about 60% less for eight. One new message, or a long one,
-  takes as long as before. The spans found on `dev` are the same. In a trace, each group read together adds one
-  `nona.detect` span. A caller's own `NerModel` is read one message at a time, as before, unless its class
-  defines `predict_batch`.
-
-- Dates and ranges of years right after a date word are no longer masked as phone numbers: `le 2026-12-27`,
-  `du 27.12.2026 au 03.01.2027`, `année 2024-2025`, `on 2026-12-27`, `يوم 27-12-2026`
-  ([#105](https://github.com/yosrkharrat/Nona/issues/105)). Only dates that exist, from 2000 to 2049, in a
-  message that speaks of no phone, call or birth (`tel`, `numéro`, `appelle`, `née le`, `رقم`…). Any other date
-  stays masked, as before: alone in a message, in a value of a tool call, or after a word that isn't in the
-  list; and one that does keeps the other dates of its message masked. **This can send a number that was masked before**: a phone written exactly like a date, right after
-  such a word, in a message that says nothing of a phone (`c'est le 20-12-2026`). Dev counts are unchanged.
-
-### Fixed
-- A name was often sent in part when its accents were written as separate characters (NFD, as in macOS file
-  names and text copied from some PDFs): `Bonjour, je suis Hélène Trabelsi` went out as `Bonjour, je suis Hélène
-  PERSON_1`. The NER model splits words at those characters; it now reads the letters with their accents
-  (and the Arabic hamza) joined, and the text is masked and restored as written. On 84 generated sentences
-  with accented names, part of the name was sent in 44; it is 2 now, as with ordinary accents
-  ([#242](https://github.com/yosrkharrat/Nona/issues/242)). Dev counts are unchanged.
-- Two people that the NER model returns as one name with `&` or `+` between them had one placeholder: after `Hi
-  Ali & Ines`, the message `Ines a répondu` was sent as `PERSON_1 a répondu` and restored as `Ali & Ines a
-  répondu`. They are `PERSON_1 & PERSON_2` now, when each starts with its own first name from Nona's lists
-  ([#82](https://github.com/yosrkharrat/Nona/issues/82)). The separator is sent as written; nothing else that
-  was masked is. Otherwise they still share a placeholder: a first name that isn't listed, or a line break, a
-  comma or a word between them (`Sami chaf Ali`). Known limits, none of which sends a masked value in clear:
-  after `Mohamed Ali`, the text `Mohamed & Ali` has one placeholder twice and is restored as `Mohamed Ali &
-  Mohamed Ali`; after `nour & amal`, both words are masked in later messages, also as ordinary words; after
-  `Sami, & Ali`, a later `Sami` is restored as `Sami,`. Dev counts are unchanged.
+  `m3a Mootez ben salah` went out as `m3a Mootez PERSON_1`. After a name, `ben` and a word (`ben el kahla` too),
+  or a surname from Nona's lists, is masked now; and a first name that the model is unsure of is kept when such
+  a family name follows it ([#83](https://github.com/yosrkharrat/Nona/issues/83)). With the real model, on 336
+  generated sentences, part of the name was sent in 104; it is 41 now. Most of those left are a surname that
+  isn't listed and has no `ben` (`Sami zghal`), the others a name the model doesn't see at all. The family name
+  gets a placeholder of its own (`PERSON_1 PERSON_2`), new at each mention, so that it can't merge two people of
+  one family. Known costs: the French filler `ben` after a name is masked (`Sami ben alors` is `PERSON_1
+  PERSON_2`), and so is a word with a capital before `ben` that the model took for a person (`Maison ben salah`);
+  both are restored as written. When the full name was found whole in another message, a reply that quotes both
+  placeholders repeats the family name. Dev counts are unchanged.
 
 ## [0.2.0] - 2026-12-30
 
