@@ -25,7 +25,16 @@ comes right after an order cue (`commande`, `réf`, `order`, `facture`…), with
 default threshold. A dot counts only glued to an abbreviation (`réf.`, `cmd.`): a full stop ends the
 sentence, and in `…la commande. 22123456 est mon whatsapp` the number is a phone.
 
-Every limit is on purpose, as a leak costs more than over-masking:
+**A date is lowered the same way** (#105): `2026-12-27`, `27.12.2026` and `2024-2025` are valid Tunisian
+numbers. Only a date that exists, with the same separator twice, or two years in order, from 2000 to 2049;
+only **right after a date word** (`le`, `du`, `année`, `rdv`, `on`, `يوم`) or after such a date (`du … au …`),
+for every number of the message that looks like one; and only in a message that speaks of no phone, call or
+birth. A date word missing from the list leaves a date
+masked, as before; a list of phone words alone would have to be complete, or send phones. What is left, and
+accepted (2026-12-30): a phone written exactly like a date, right after a date word, in a message that says
+nothing of a phone, is sent. Lowered, not dropped: a phone right beside a date is still found.
+
+Every limit of the order cue is on purpose, as a leak costs more than over-masking:
 - the cue must be adjacent: `envoie la facture au 22 123 456` is a phone number;
 - grouped digits (`22 123 456`, `22.123.456`) are how people write phones, never lowered;
 - a cue doesn't reach across a line break;
@@ -36,13 +45,15 @@ Every limit is on purpose, as a leak costs more than over-masking:
 
 from __future__ import annotations
 
+import datetime
 import re
 import unicodedata
 from collections.abc import Iterator, Sequence
 
 import phonenumbers
 
-from nona.core.normalize import NormalizedDoc
+from nona.core.boundaries import BLANK
+from nona.core.normalize import NormalizedDoc, normalize
 from nona.core.recognizers.span import to_span
 from nona.core.types import EntityType, Span
 
@@ -77,6 +88,32 @@ _MONTH, _DAY, _YEAR = "(?:0[1-9]|1[0-2])", "(?:0[1-9]|[12][0-9]|3[01])", "(?:19|
 _DATE = rf"(?:{_YEAR}[ .]?{_MONTH}[ .]?{_DAY}|{_DAY}[ .]?{_MONTH}[ .]?{_YEAR})"
 DATE_RANGE = re.compile(rf"(?<![0-9])(?P<left>{_DATE})[-\u2010\u2212]+(?={_DATE}(?![0-9]))")
 
+# A date with the same separator twice, or two years in order (#105, module docstring).
+_DASH = r"\-\u2010-\u2015\u2212"
+_NEAR = "20[0-4][0-9]"
+_CALENDAR = re.compile(
+    rf"[(\[ ]*(?:{_NEAR}(?P<iso>[{_DASH}.]){_MONTH}(?P=iso){_DAY}"
+    rf"|{_DAY}(?P<day>[{_DASH}.]){_MONTH}(?P=day){_NEAR}"
+    rf"|(?P<since>{_NEAR}) ?[{_DASH}/] ?(?P<until>{_NEAR}))"
+)
+# Right before the date, on the same line, on the normalized view. Not `au`, `sur le`, `me on`: a number is
+# called that way (`appelle-moi au …`, `reach me on …`, `كلمني في …`).
+_DATE_WORD = re.compile(
+    r"(?<!\w)(?:(?<!sur )le|du|d[èe]s|depuis|avant|apr[èe]s|dat[ée]e?s?"
+    r"|rdv|rendez-vous|[ée]ch[ée]ances?|deadline"
+    r"|ann[ée]es?|scolaire|universitaire|saisons?|exercice|p[ée]riode|budget|promo(?:tion)?|en|entre"
+    r"|(?:lun|mar|mercre|jeu|vendre|same)di|dimanche|since|until|before|after|years?|seasons?"
+    r"|(?<!me )(?<!us )(?<!him )(?<!her )(?<!them )on|(?:mon|tues|wednes|thurs|fri|satur|sun)day"
+    r"|يوم|بتاريخ|تاريخ|التاريخ|سنة|السنة|الدراسية|عام|موسم|الموسم|منذ|قبل|بعد)[ \t:(\[]*\Z"
+)
+_AND_DATE = re.compile(r"[)\] \t]*(?:au|à|to|until|الى|إلى)[ \t(\[]*")
+# Anywhere in the message: then every date stays masked.
+_NO_DATE = re.compile(
+    r"(?<![^\W\d_])(?:t[ée]l(?:s|[ée]\w*|f\w*)?|tlf\w*|num|num[ée]ros?|numbers?|n[ou]{1,2}mr\w*|mobiles?"
+    r"|portables?|fixe|fax|sms|cell|viber|joignable|joindre|contact\w*|r?appel\w*|compose[rz]?|call\w*|née?s?|nees?"
+    r"|naissance|born|birth\w*)(?![^\W\d_])|phone|gsm|wh?ats?app|n°|رقم|[أا]رقام|هاتف|هواتف|نومر|نمر"
+    r"|تلفون|تليفون|موبايل|جوال|واتساب|اتصل|مولود|ميلاد|ولادة|\+ ?\d|(?<!\d)00216"
+)
 
 DEFAULT_REGIONS = ("TN", "FR")
 
@@ -145,9 +182,60 @@ class PhoneRecognizer:
                 continue
             if phonenumbers.is_valid_number(number) and self._keep(number):
                 found[(m.start(), m.end())] = None
+        # A date starts after its bracket, which libphonenumber takes in: once `(20-12-2026` is masked as a
+        # phone, a later `20-12-2026` must be the same value (#105).
+        found = dict.fromkeys(
+            (e - len(doc.text[s:e].lstrip("([ ")), e) if date_shaped(doc.text[s:e]) else (s, e)
+            for s, e in found
+        )
+        dates = _dates(doc, sorted(found))
         return [
-            to_span(doc, s, e, EntityType.PHONE, _score(doc.text, s, e), self.name) for s, e in sorted(found)
+            to_span(
+                doc,
+                s,
+                e,
+                EntityType.PHONE,
+                CUE_SCORE if (s, e) in dates else _score(doc.text, s, e),
+                self.name,
+            )
+            for s, e in sorted(found)
         ]
+
+
+def date_shaped(value: str) -> bool:
+    """Whether a number is written exactly like a date or a range of years (module docstring)."""
+    text = normalize(value).text
+    return bool(text) and _calendar(text, 0, len(text))
+
+
+def _calendar(text: str, start: int, end: int) -> bool:
+    """A date that exists or a range of years, with no glued word the second pass blanked on either side."""
+    m = _CALENDAR.fullmatch(text, start, end)
+    if m is None or BLANK in (text[start - 1 : start], text[end : end + 1]):
+        return False
+    if m["since"]:
+        return m["since"] < m["until"]
+    a, month, c = map(int, re.findall(r"\d+", m.group()))
+    try:
+        datetime.date(max(a, c), month, min(a, c))
+    except ValueError:
+        return False
+    return True
+
+
+def _dates(doc: NormalizedDoc, found: Sequence[tuple[int, int]]) -> set[tuple[int, int]]:
+    """The numbers of `found`, in order, that are dates (module docstring). All that look like one, or none;
+    `core/pipeline.py` holds the same over its several searches of one message."""
+    dates = [(s, e) for s, e in found if _calendar(doc.text, s, e)]
+    end = None  # of the date before
+    for s, e in dates:
+        if not _DATE_WORD.search(doc.text, max(0, s - 30), s) and (
+            end is None or not _AND_DATE.fullmatch(doc.text, end, s)
+        ):
+            return set()
+        end = e
+    # On the message as written: the second pass blanks the word of `tel22123456`.
+    return set() if dates and _NO_DATE.search(normalize(doc.original).text) else set(dates)
 
 
 def _amount_sign(c: str) -> bool:

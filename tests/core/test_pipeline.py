@@ -16,6 +16,7 @@ from nona.core.pseudonymize import DEFAULT_POLICIES
 from nona.core.recognizers.phone import PhoneRecognizer
 from nona.core.recognizers.span import to_span
 from nona.core.resolver import REDACTED_BY_DEFAULT
+from nona.core.walker import JSON, request_texts
 
 ALL_REVERSIBLE = {t: Policy.PSEUDONYMIZE for t in EntityType}
 
@@ -959,3 +960,91 @@ def test_a_name_glued_to_digits_round_trips() -> None:
     text = "Mme Ìfẹ́12 a appelé"
     result = nona.anonymize(text)
     assert nona.restore(result.text, result.mapping) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("le 2026-12-27 22 123 456", "le 2026-12-27 PHONE_1"),
+        ("98 100 004 le 2026-12-27", "PHONE_1 le 2026-12-27"),
+        ("4242 4242 4242 4242 le 2026-12-27", "[CARD] le 2026-12-27"),
+        ("CIN 07311842 délivrée le 27-12-2020", "CIN NATIONAL_ID_1 délivrée le 27-12-2020"),
+        # eight digits beside a date can pass the card check by chance, and a card can hold two years
+        ("rdv54219435 2012-11-21", "rdvPHONE_1 PHONE_2"),
+        ("payé le 2021-01-07 5223-8402-2016-2019", "payé le [CARD]-PHONE_1"),
+        ("tel20-12-2026", "telPHONE_1"),  # the glued word is blanked
+        ("le tel98100004 le 20-12-2026", "le telPHONE_1 le PHONE_2"),
+        ("20-12-2026abc", "PHONE_1abc"),
+    ],
+)
+def test_a_date_beside_a_value_hides_neither(text: str, expected: str) -> None:
+    """#105: the date is reported with a low score, not dropped, so the phone next to it is still found."""
+    assert Nona().anonymize(text).text == expected
+
+
+def test_a_number_given_as_a_phone_stays_masked_when_it_comes_back_like_a_date() -> None:
+    conv = Nona().anonymize_messages(["Mon tel : 20-12-2026", "ok, 20-12-2026"])
+    assert conv.texts == ("Mon tel : PHONE_1", "ok, PHONE_1")
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {
+                        "name": "save",
+                        "arguments": '{"phone": "20-12-2026 (Sami)", "years": "2024-2025"}',
+                    },
+                }
+            ],
+        },
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "Mon numéro de téléphone :"},
+                {"type": "text", "text": "20-12-2026"},
+            ],
+        },
+        {"role": "user", "content": "20-12-2026"},
+    ],
+)
+def test_a_value_read_without_its_label_is_not_taken_for_a_date(message: dict[str, JSON]) -> None:
+    """Each value of a tool call, and each part of a message, is a text of its own (`core/walker.py`)."""
+    texts = Nona().anonymize_messages(request_texts({"model": "m", "messages": [message]})).texts
+    assert "PHONE_1" in " ".join(texts)
+    assert not any("20-12-2026" in t for t in texts)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("le 20-12-2026 puis 20-12-2026h", "le PHONE_1 puis PHONE_1h"),
+        ("20-12-2026, puis le 20-12-2026-4242 4242 4242 4242", "PHONE_1, puis le PHONE_1-[CARD]"),
+        ("le 20-12-2026, 192.168.1.10-20-12-2026", "le PHONE_1, IP_ADDRESS_1-PHONE_1"),
+        ("le 2026-12-27, PERSON_1-2026-12-27", "le PHONE_1, PERSON_1-PHONE_1"),
+    ],
+)
+def test_a_date_masked_by_one_search_is_masked_in_the_whole_message(text: str, expected: str) -> None:
+    """The search beside a value or a glued letter sees other numbers than the first (#105)."""
+    assert Nona().anonymize(text).text == expected
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        ("Mon tel (20-12-2026).", "c'est le 20-12-2026", ("Mon tel (PHONE_1).", "c'est le PHONE_1")),
+        ("Mon tel [2024-2025].", "en 2024-2025", ("Mon tel [PHONE_1].", "en PHONE_1")),
+    ],
+)
+def test_a_number_masked_in_brackets_stays_masked_without_them(
+    first: str, second: str, expected: tuple[str, str]
+) -> None:
+    conv = Nona().anonymize_messages([first, second])
+    assert conv.texts == expected
+    assert [Nona.restore(t, conv.mapping) for t in conv.texts] == [first, second]

@@ -107,7 +107,7 @@ from nona.core.recognizers.ner import (
     place_or_org,
     size,
 )
-from nona.core.recognizers.phone import CUE_SCORE, order_cue
+from nona.core.recognizers.phone import CUE_SCORE, date_shaped, order_cue
 from nona.core.recognizers.secret import NAME as SECRET_DETECTOR
 from nona.core.recognizers.secret import secret_spans
 from nona.core.resolver import (
@@ -859,6 +859,11 @@ class Nona:
         if split := _partly_in_clear(text, accounts, found):
             found.extend(split)
             found.extend(self._phones_beside(numbers, found))
+        # All the date-like numbers of the message are let through, or none (#105): each search above judged
+        # only those it saw, and a number masked in one place and written in another tells its placeholder.
+        dates = {s for s in found if s.type is EntityType.PHONE and date_shaped(s.text_in(text))}
+        if any(s.score > CUE_SCORE for s in dates):
+            found = [dataclasses.replace(s, score=1.0) if s in dates else s for s in found]
         self._cache.put(key, found)
         return tuple(found)
 
