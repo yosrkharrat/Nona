@@ -6,6 +6,20 @@ workflow checks before it builds anything.
 
 ## [Unreleased]
 
+### Fixed
+- A family name in lowercase right after a person's name was often sent, and the first name with it:
+  `m3a Mootez ben salah` went out as `m3a Mootez PERSON_1`. After a name, `ben` and a word (`ben el kahla` too),
+  or a surname from Nona's lists, is masked now; and a first name that the model is unsure of is kept when such
+  a family name follows it ([#83](https://github.com/yosrkharrat/Nona/issues/83)). With the real model, on 336
+  generated sentences, part of the name was sent in 104; it is 41 now. Most of those left are a surname that
+  isn't listed and has no `ben` (`Sami zghal`), the others a name the model doesn't see at all. The family name
+  gets a placeholder of its own (`PERSON_1 PERSON_2`), new at each mention, so that it can't merge two people of
+  one family; it isn't looked for on its own in later messages. Known costs: the French filler `ben` after a
+  name is masked (`Sami ben alors` is `PERSON_1 PERSON_2`), and so is a word with a capital before `ben` that
+  the model took for a person (`Maison ben salah`), then also in later messages; both are restored as written.
+  A first name found this way links to an earlier person of that first name, as a bare one does: after
+  `Mootez Jaouadi`, `Mootez ben zghal` is restored as `Mootez Jaouadi ben zghal`. Dev counts are unchanged.
+
 ### Changed
 - Dates right after `nhar` (day) and ranges of years right after `sna` (year) are let through too: `nhar
   27-12-2026`, `sna 2024-2025` ([#105](https://github.com/yosrkharrat/Nona/issues/105)).
