@@ -638,18 +638,11 @@ def _listed_first_name(surface: str) -> bool:
     )
 
 
-def first_name_at(text: str, start: int, end: int) -> bool:
-    """A listed first name is the word at `start`. One that is also an ordinary word (`Ali`, `Amal`) counts
-    with a capital only."""
+def first_name_at(text: str, start: int, end: int) -> frozenset[str] | None:
+    """The tokens of the word at `start` when it is a listed first name, in any case."""
     m = _SPAN_WORD.match(text, start, end)
-    if m is None:
-        return False
-    word, tokens = m.group(), canonical_tokens(m.group())
-    return (
-        bool(tokens)
-        and tokens <= FIRST
-        and (word[0].isupper() or not any(common_as_written(t, _cased(word)) for t in tokens))
-    )
+    tokens = canonical_tokens(m.group()) if m else frozenset[str]()
+    return tokens if tokens and tokens <= FIRST else None
 
 
 def _looks_like_a_name(surface: str) -> bool:

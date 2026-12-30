@@ -4,7 +4,7 @@ cue-backed low scores, and the conversation-level corrections in the pipeline. W
 from __future__ import annotations
 
 import re
-from itertools import pairwise
+from itertools import pairwise, permutations
 
 import pytest
 from hypothesis import given
@@ -668,31 +668,28 @@ def test_a_place_after_a_speech_verb_or_kinship_word_stays_a_place(text: str, pl
         ("Sami & Ali", "PERSON_1 & PERSON_2"),
         ("Sami&Ali", "PERSON_1&PERSON_2"),
         ("Sami + Ali", "PERSON_1 + PERSON_2"),
-        ("Sami, Ali", "PERSON_1, PERSON_2"),
-        ("Sami/Ali", "PERSON_1/PERSON_2"),
-        ("Sami - Ali", "PERSON_1 - PERSON_2"),
-        ("Sami\n- Ali", "PERSON_1\n- PERSON_2"),
-        ("Sami Zorgati, Ali Drira", "PERSON_1, PERSON_2"),
-        ("Sami, Ali & Mariem", "PERSON_1, PERSON_2 & PERSON_3"),
-        ("سامي، علي", "PERSON_1، PERSON_2"),
-        ("Sami, K, Ali", "PERSON_1, PERSON_2"),
-        # quotes and markup go with the separator, or `PERSON_1` would be restored as `Sami"`
-        ('Sami", "Ali', 'PERSON_1", "PERSON_2'),
-        ("Sami**, **Ali", "PERSON_1**, **PERSON_2"),
-        # one side doesn't start with a listed first name: a surname, a town, a job, an ordinary word
-        ("Trabelsi, Sami", "PERSON_1"),
-        ("Zorgati | Sami", "PERSON_1"),
-        ("Ben Salah, Ali", "PERSON_1"),
-        ("Sami Zorgati, Tunis", "PERSON_1"),
-        ("Sami Zorgati / Directeur", "PERSON_1"),
-        ("sami, amal", "PERSON_1"),
-        ("Hazem & Bacem", "PERSON_1"),  # neither is listed
-        # nothing that separates two people
-        ("Sami\nAli", "PERSON_1"),
-        ("Mohamed Amine\nTrabelsi", "PERSON_1"),
+        ("sami & amal", "PERSON_1 & PERSON_2"),
+        ("Sami Zorgati & Ali Drira", "PERSON_1 & PERSON_2"),
+        ("Sami & Ali & Mariem", "PERSON_1 & PERSON_2 & PERSON_3"),
+        ("سامي & علي", "PERSON_1 & PERSON_2"),
+        # quotes and markup go with the separator, or `PERSON_1` would be restored as `Sami**`
+        ("Sami** & **Ali", "PERSON_1** & **PERSON_2"),
+        # a side doesn't start with a listed first name
+        ("Sami Zorgati & Fils", "PERSON_1"),
+        ("Sami & Trabelsi", "PERSON_1"),
+        ("Hazem & Bacem", "PERSON_1"),
+        ("Sami & Ali & Fils", "PERSON_1"),
+        ("Sami & 45", "PERSON_1"),
+        ("Sami &", "PERSON_1 &"),
+        # the same first name twice: linking would make them one person, and restore one name for both
+        ("Ahmed Ben Salem & Ahmed", "PERSON_1"),
+        ("Ali Youssef & Youssef", "PERSON_1"),
+        ("Ahmed Trabelsi & Mariem Trabelsi", "PERSON_1 & PERSON_2"),  # one surname, two people
+        # also written inside one name
+        ("Youssef, Sami", "PERSON_1"),
+        ("Sami\nTrabelsi", "PERSON_1"),
         ("Jean-Pierre", "PERSON_1"),
         ("S. Trabelsi", "PERSON_1"),
-        ("Sami, 45", "PERSON_1"),
     ],
 )
 def test_a_model_span_over_two_people_is_cut_between_them(span: str, masked: str) -> None:
@@ -719,8 +716,8 @@ def test_a_low_cued_span_over_two_people_keeps_both_masked() -> None:
 def test_the_words_of_a_cut_span_are_still_looked_for_around_a_typed_placeholder() -> None:
     """The recognizer's span is cut as the resolved one is, placeholders first, or its words lose the
     confident detection that spreads them (look-ahead)."""
-    result = pipeline({"PERSON_1, Sami Zorgati & Ali": ("person", 0.9)}).anonymize(
-        "Zorgati ? PERSON_1, Sami Zorgati & Ali"
+    result = pipeline({"PERSON_1 Sami Zorgati & Ali": ("person", 0.9)}).anonymize(
+        "Zorgati ? PERSON_1 Sami Zorgati & Ali"
     )
     assert "Zorgati" not in result.text
     assert "Ali" not in result.text
@@ -760,8 +757,10 @@ def test_cutting_a_span_only_unmasks_separators(parts: list[str], data: st.DataO
     pieces, _, came_from = _apart(text, [whole], {})
     assert all(a.end <= b.start for a, b in pairwise(pieces))
     outside = "".join(c for i, c in enumerate(text) if not any(p.start <= i < p.end for p in pieces))
-    assert not set(outside) - set(" \r\n,،;/&+-")
+    assert not set(outside) - set(" \r\n&+")
     assert len(pieces) == 1 or all(first_name_at(text, p.start, p.end) for p in pieces)
+    for a, b in permutations(pieces, 2):
+        assert not canonical_tokens(a.text_in(text)) <= canonical_tokens(b.text_in(text))
     assert came_from == ({} if len(pieces) == 1 else dict.fromkeys(pieces, whole))
 
 
@@ -779,23 +778,16 @@ def test_the_words_of_people_cut_apart_still_spread_when_the_pair_comes_back() -
     assert not re.search("Skander|Zghal|Sami|Jemaa", text)
 
 
-def test_a_town_or_a_job_in_a_model_span_is_not_masked_in_later_messages() -> None:
-    first, second = "Contact : Sami Zorgati, Tunis", "Je vais à Tunis demain"
-    nona = per_message({first: [("Sami Zorgati, Tunis", "person", 0.55)], second: []})
-    assert "PERSON" not in nona.anonymize_messages([first, second]).texts[1]
+def test_a_pair_in_lowercase_is_cut_like_the_first_time() -> None:
+    first, second, third = "Avec Ahmed & Ali", "w ahmed & ali ?", "Ali ok"
+    nona = per_message({first: [("Ahmed & Ali", "person", 0.9)], second: [], third: [("Ali", "person", 0.9)]})
+    result = nona.anonymize_messages([first, second, third])
+    assert result.texts == ("Avec PERSON_1 & PERSON_2", "w PERSON_1 & PERSON_2 ?", "PERSON_2 ok")
+    assert Nona.restore(result.texts[2], result.mapping) == third
 
 
 def test_people_cut_apart_restore_exactly() -> None:
-    texts = ["Équipe : Sami & Ali, Mariem", "sami & ali, mariem ?"]
-    nona = per_message({texts[0]: [("Sami & Ali, Mariem", "person", 0.9)], texts[1]: []})
+    texts = ["Équipe : Sami & Ali & Mariem", "sami & ali & mariem ?"]
+    nona = per_message({texts[0]: [("Sami & Ali & Mariem", "person", 0.9)], texts[1]: []})
     result = nona.anonymize_messages(texts)
     assert Nona.restore(result.texts[0], result.mapping) == texts[0]
-
-
-def test_a_span_over_many_people_takes_linear_time() -> None:
-    """Cutting in `_detect_in` instead made each piece a form to look for: 35 s for 20,000 names, 0.8 s
-    now. No time is checked: with the quadratic version, this test alone would outlast the whole suite."""
-    text = "Sami" + ", Ali" * 20_000
-    model = FakeModel({text: ("person", 0.9)}, max_words=50_000)
-    result = Nona([*default_recognizers(), NerRecognizer(model)]).anonymize(text)
-    assert set(re.sub(r"PERSON_\d+", "", result.text)) == {",", " "}

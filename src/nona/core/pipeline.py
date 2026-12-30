@@ -56,10 +56,10 @@ after it (`fe80::\u03011`, a match cut inside a character's cluster), up to the 
 as it is (`_never_before_a_digit`, #150). Names aren't widened: their surface is what linking reads (#204);
 the case left is #205.
 
-A PERSON span over two people (`Skander & Sami`) is cut between them when a listed first name starts both
-sides (`_apart`, #82), as the last step before pseudonymizing: what is found doesn't change, only the
-separators are written as they are. The span as found stays a known form, and still spreads the words it was
-vouched for.
+A PERSON span over several people (`Skander & Sami`) is cut between them when each starts with a listed first
+name that the others don't hold (`_apart`, #82), as the last step before pseudonymizing: what is found doesn't
+change, only the separators are written as they are. The span as found stays a known form, and still spreads
+the words it was vouched for.
 
 Fail closed (ADR-0003): if any recognizer raises, `anonymize` raises `DetectorError` and returns nothing.
 A partly masked text is never produced, so a caller can't forward it by mistake.
@@ -73,6 +73,7 @@ import itertools
 import os
 import re
 from bisect import bisect_left, bisect_right
+from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 from collections.abc import Mapping as AbcMapping
 from typing import TypedDict
@@ -126,12 +127,9 @@ GAZETTEER = "gazetteer"
 STRONG_CUE_SCORE = 0.95  # what the gazetteer gives a run after a strong cue (`M.`, `je m'appelle`)
 # Between two names of one list of people: `Sami w Ahmed`, `Sami et Ahmed`, `سامي و أحمد`.
 _AND = re.compile(r"[ \t]+(?:w|wa|et|and|و)[ \t]+")
-# Between two people in one span (#82): `,` `/` `&` `+` `;` `|`, or a dash with a space on each side, with the
-# spaces, list dashes, quotes and markup around it. Not a line break alone: one name may wrap over two lines.
-_BETWEEN = re.compile(
-    r"""(?<![\s"'`*«»“”()\[\]])[\s"'`*«»“”()\[\]]*(?:[,،;؛/|&+]|(?<=\s)[-\u2013\u2014](?=\s))"""
-    r"""[\s"'`*«»“”()\[\],،;؛/|&+\u2022\u2013\u2014-]*"""
-)
+# Between two people in one span (#82): `&` or `+`, with the spaces, quotes and markup around it. Nothing that
+# is also written inside one name (`Youssef, Sami`, a line break).
+_BETWEEN = re.compile(r"""(?<![\s"'*«»“”])[\s"'*«»“”]*[&+][\s"'*«»“”&+]*""")
 _RETYPED = frozenset({EntityType.LOCATION, EntityType.ORGANIZATION})
 # A number whose checksum says what it is, found again on the second pass (`_partly_in_clear`).
 _ACCOUNTS = frozenset({EntityType.CARD, EntityType.RIB})
@@ -349,31 +347,30 @@ def _as_people(
 def _apart(
     text: str, spans: Sequence[Span], seeds: dict[Span, frozenset[str]]
 ) -> tuple[list[Span], dict[Span, frozenset[str]], dict[Span, Span]]:
-    """Each PERSON span over two people cut between them (`_BETWEEN`, #82), its seeds shared out, and the
-    whole span each piece comes from. Only where a listed first name starts both sides: each piece becomes a
-    person of its own, looked for in every later message, so `Hazem Zorgati, Tunis` must not make one of
-    `Tunis`, nor `Trabelsi, Sami` two people. The last step on resolved spans: what is found doesn't change,
-    only the separators are written as they are. The whole stays a known form (`Pseudonymizer.add`): after
-    `Skander & Sami`, `skander & sami` is still masked."""
+    """Each PERSON span over several people cut between them (`_BETWEEN`, #82), its seeds shared out, and the
+    whole span each piece comes from. Only when every piece starts with a listed first name that no other
+    piece holds: a piece becomes a person of its own, looked for in every later message, so `Sami Zorgati &
+    Fils` must not make one of `Fils`; and linking would read `Ahmed Ben Salem & Ahmed` as one person. The
+    last step on resolved spans: what is found doesn't change, only the separators are written as they are.
+    The whole stays a known form (`Pseudonymizer.add`): after `Skander & Sami`, `skander & sami` is masked
+    too."""
     out: list[Span] = []
     whole: dict[Span, Span] = {}
     for span in spans:
         pieces: list[tuple[int, int]] = []
-        start = span.start
-        if (
-            span.type is EntityType.PERSON
-            and span.detector != PIECE_DETECTOR
-            and first_name_at(text, start, span.end)
-        ):
-            for gap in _BETWEEN.finditer(text, start, span.end):
-                if first_name_at(text, gap.end(), span.end):
-                    pieces.append((start, gap.start()))
-                    start = gap.end()
-        if not pieces:
+        if span.type is EntityType.PERSON and span.detector != PIECE_DETECTOR:
+            start = span.start
+            for gap in _BETWEEN.finditer(text, span.start, span.end):
+                pieces.append((start, gap.start()))
+                start = gap.end()
+            pieces.append((start, span.end))
+        words = Counter(t for a, b in pieces for t in canonical_tokens(text[a:b]))
+        firsts = [first_name_at(text, a, b) for a, b in pieces]
+        if len(pieces) < 2 or not all(first and all(words[t] == 1 for t in first) for first in firsts):
             out.append(span)
             continue
         shared = seeds.pop(span, frozenset[str]())
-        for a, b in (*pieces, (start, span.end)):
+        for a, b in pieces:
             piece = dataclasses.replace(span, start=a, end=b)
             out.append(piece)
             whole[piece] = span
