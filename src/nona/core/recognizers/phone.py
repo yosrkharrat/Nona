@@ -26,11 +26,12 @@ default threshold. A dot counts only glued to an abbreviation (`réf.`, `cmd.`):
 sentence, and in `…la commande. 22123456 est mon whatsapp` the number is a phone.
 
 **A date is lowered the same way** (#105): `2026-12-27`, `27.12.2026` and `2024-2025` are valid Tunisian
-numbers. Only a real calendar date with the same separator twice, or two years in order, from 2000 to 2049
-(`né le 27-05-1987` stays masked), and only when no phone word (`tel`, `numéro`, `phone`, `رقم`, `+216`…) is
-anywhere in the message. Then a number written like that is a date; the owner accepted that a phone written
-exactly like one, in a message without such a word, is sent (2026-12-30). Lowered, not dropped: a phone right
-beside a date is still found.
+numbers. Only a date that exists, with the same separator twice, or two years in order, from 2000 to 2049;
+only **right after a date word** (`le`, `du`, `année`, `rdv`, `on`, `يوم`) or after such a date (`du … au …`);
+and only in a message that speaks of no phone, call or birth. A date word missing from the list leaves a date
+masked, as before; a list of phone words alone would have to be complete, or send phones. What is left, and
+accepted (2026-12-30): a phone written exactly like a date, right after a date word, in a message that says
+nothing of a phone, is sent. Lowered, not dropped: a phone right beside a date is still found.
 
 Every limit of the order cue is on purpose, as a leak costs more than over-masking:
 - the cue must be adjacent: `envoie la facture au 22 123 456` is a phone number;
@@ -43,6 +44,7 @@ Every limit of the order cue is on purpose, as a leak costs more than over-maski
 
 from __future__ import annotations
 
+import datetime
 import re
 import unicodedata
 from collections.abc import Iterator, Sequence
@@ -93,12 +95,23 @@ _CALENDAR = re.compile(
     rf"|{_DAY}(?P<day>[{_DASH}.]){_MONTH}(?P=day){_NEAR}"
     rf"|(?P<since>{_NEAR}) ?[{_DASH}/] ?(?P<until>{_NEAR}))"
 )
-# Matched on the normalized view. Written also inside a key (`num_tel`, `phoneNumber`) and in the plural. A
-# word missing here can only send a phone that is written exactly like a date.
-_PHONE_WORD = re.compile(
-    r"(?<![^\W\d_])(?:t[ée]l(?:s|[ée]\w*)?|tlf|num|num[ée]ros?|numbers?|nomrou|mobiles?|portables?|fixe|fax|sms"
-    r"|cell|viber|joignable)(?![^\W\d_])|phone|gsm|whatsapp|n°|(?<![^\W\d_])no\.? ?(?=\d)|رقم|هاتف|نومرو"
-    r"|\+ ?\d|(?<!\d)00216"
+# Right before the date, on the same line, on the normalized view. Not `au`, `sur le`, `me on`: a number is
+# called that way (`appelle-moi au …`, `reach me on …`).
+_DATE_WORD = re.compile(
+    r"(?<!\w)(?:(?<!sur )le|du|d[èe]s|depuis|avant|apr[èe]s|dat[ée]e?s?"
+    r"|rdv|rendez-vous|[ée]ch[ée]ances?|deadline"
+    r"|ann[ée]es?|scolaire|universitaire|saisons?|exercice|p[ée]riode|budget|promo(?:tion)?|en|entre"
+    r"|(?:lun|mar|mercre|jeu|vendre|same)di|dimanche|since|until|before|after|years?|seasons?"
+    r"|(?<!me )(?<!us )(?<!him )(?<!her )(?<!them )on|(?:mon|tues|wednes|thurs|fri|satur|sun)day"
+    r"|يوم|في|بتاريخ|تاريخ|التاريخ|سنة|السنة|الدراسية|عام|موسم|الموسم|منذ|قبل|بعد)[ \t:(\[]*\Z"
+)
+_AND_DATE = re.compile(r"[)\] \t]*(?:au|à|a|et|ou|to|and|or|الى|إلى|و|[/,&-])[ \t(\[]*")
+# Anywhere in the message: then every date stays masked.
+_NO_DATE = re.compile(
+    r"(?<![^\W\d_])(?:t[ée]l(?:s|[ée]\w*|f\w*)?|tlf\w*|num|num[ée]ros?|numbers?|n[ou]{1,2}mr\w*|mobiles?"
+    r"|portables?|fixe|fax|sms|cell|viber|joignable|joindre|contact\w*|r?appel\w*|compose[rz]?|call\w*|née?s?"
+    r"|naissance|born|birth\w*)(?![^\W\d_])|phone|gsm|wh?ats?app|n°|رقم|[أا]رقام|هاتف|هواتف|نومر|نمر"
+    r"|تلفون|تليفون|موبايل|جوال|واتساب|اتصل|مولود|ميلاد|ولادة|\+ ?\d|(?<!\d)00216"
 )
 
 DEFAULT_REGIONS = ("TN", "FR")
@@ -168,10 +181,7 @@ class PhoneRecognizer:
                 continue
             if phonenumbers.is_valid_number(number) and self._keep(number):
                 found[(m.start(), m.end())] = None
-        dates = {(s, e) for s, e in found if _calendar(doc.text, s, e)}
-        # On the original text: the second pass blanks the word of `tel22123456`.
-        if dates and _PHONE_WORD.search(normalize(doc.original).text):
-            dates.clear()
+        dates = _dates(doc, sorted(found))
         return [
             to_span(
                 doc,
@@ -186,11 +196,33 @@ class PhoneRecognizer:
 
 
 def _calendar(text: str, start: int, end: int) -> bool:
-    """A date or a range of years, with no glued word the second pass blanked on either side."""
+    """A date that exists or a range of years, with no glued word the second pass blanked on either side."""
     m = _CALENDAR.fullmatch(text, start, end)
-    if m is None or (m["since"] or "") > (m["until"] or ""):
+    if m is None or BLANK in (text[start - 1 : start], text[end : end + 1]):
         return False
-    return BLANK not in (text[start - 1 : start], text[end : end + 1])
+    if m["since"]:
+        return m["since"] < m["until"]
+    a, month, c = map(int, re.findall(r"\d+", m.group()))
+    try:
+        datetime.date(max(a, c), month, min(a, c))
+    except ValueError:
+        return False
+    return True
+
+
+def _dates(doc: NormalizedDoc, found: Sequence[tuple[int, int]]) -> set[tuple[int, int]]:
+    """The numbers of `found`, in order, that are dates (module docstring)."""
+    dates: set[tuple[int, int]] = set()
+    end = None  # of the last date
+    for s, e in found:
+        if _calendar(doc.text, s, e) and (
+            _DATE_WORD.search(doc.text, max(0, s - 30), s)
+            or (end is not None and end <= s and _AND_DATE.fullmatch(doc.text, end, s))
+        ):
+            dates.add((s, e))
+            end = e
+    # On the message as written: the second pass blanks the word of `tel22123456`.
+    return set() if dates and _NO_DATE.search(normalize(doc.original).text) else dates
 
 
 def _amount_sign(c: str) -> bool:

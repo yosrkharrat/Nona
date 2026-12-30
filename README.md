@@ -138,9 +138,9 @@ ready ([bench/data/outside](bench/data/outside/README.md)); there is no number f
   shows which ones people really type.
 
 **It masks too much, sometimes.** A date or a range of years (`27-12-2026`, `2024-2025`) can be a valid
-Tunisian phone number. It is left as written, unless the message holds a phone word (`tel`, `numéro`, `رقم`…) or
-the year is outside 2000-2049. So a phone written exactly like a date, in a message with no such word, is
-sent ([#105](https://github.com/yosrkharrat/Nona/issues/105)).
+Tunisian phone number. It is left as written only right after a date word (`le`, `du`, `année`, `on`, `يوم`…), in a
+message that speaks of no phone, call or birth; anywhere else it is masked. A phone written exactly like a
+date in such a place is sent ([#105](https://github.com/yosrkharrat/Nona/issues/105)).
 
 **It is slow under load.** With the NER model, the published run measured about 110 ms added to a request on a
 laptop and 9 requests per second. Since then the model reads a request's new messages together: about 75 ms

@@ -16,6 +16,7 @@ from nona.core.pseudonymize import DEFAULT_POLICIES
 from nona.core.recognizers.phone import PhoneRecognizer
 from nona.core.recognizers.span import to_span
 from nona.core.resolver import REDACTED_BY_DEFAULT
+from nona.core.walker import JSON, request_texts
 
 ALL_REVERSIBLE = {t: Policy.PSEUDONYMIZE for t in EntityType}
 
@@ -964,17 +965,16 @@ def test_a_name_glued_to_digits_round_trips() -> None:
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        ("2026-12-27 22 123 456", "2026-12-27 PHONE_1"),
-        ("2024-2025 22 123 456", "2024-2025 PHONE_1"),
-        ("22 123 456 2024-2025", "PHONE_1 2024-2025"),
-        ("98 100 004 2026-12-27 22 123 456", "PHONE_1 2026-12-27 PHONE_2"),
-        ("98100004-27.12.2026", "PHONE_1-27.12.2026"),
-        ("4242 4242 4242 4242 2026-12-27", "[CARD] 2026-12-27"),
+        ("le 2026-12-27 22 123 456", "le 2026-12-27 PHONE_1"),
+        ("98 100 004 le 2026-12-27", "PHONE_1 le 2026-12-27"),
+        ("4242 4242 4242 4242 le 2026-12-27", "[CARD] le 2026-12-27"),
         ("CIN 07311842 délivrée le 27-12-2020", "CIN NATIONAL_ID_1 délivrée le 27-12-2020"),
-        ("tel20-12-2026", "telPHONE_1"),  # the glued word is blanked, and may be a cue: still masked
-        ("tel98100004 20-12-2026", "telPHONE_1 PHONE_2"),
+        # eight digits beside a date can pass the card check by chance, and a card can hold two years
+        ("rdv54219435 2012-11-21", "rdvPHONE_1 PHONE_2"),
+        ("payé le 2021-01-07 5223-8402-2016-2019", "payé le [CARD]-PHONE_1"),
+        ("tel20-12-2026", "telPHONE_1"),  # the glued word is blanked
+        ("le tel98100004 le 20-12-2026", "le telPHONE_1 le PHONE_2"),
         ("20-12-2026abc", "PHONE_1abc"),
-        ("rapport2026-12-27.pdf", "rapportPHONE_1.pdf"),
     ],
 )
 def test_a_date_beside_a_value_hides_neither(text: str, expected: str) -> None:
@@ -985,3 +985,37 @@ def test_a_date_beside_a_value_hides_neither(text: str, expected: str) -> None:
 def test_a_number_given_as_a_phone_stays_masked_when_it_comes_back_like_a_date() -> None:
     conv = Nona().anonymize_messages(["Mon tel : 20-12-2026", "ok, 20-12-2026"])
     assert conv.texts == ("Mon tel : PHONE_1", "ok, PHONE_1")
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {
+                        "name": "save",
+                        "arguments": '{"phone": "20-12-2026 (Sami)", "years": "2024-2025"}',
+                    },
+                }
+            ],
+        },
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "Mon numéro de téléphone :"},
+                {"type": "text", "text": "20-12-2026"},
+            ],
+        },
+        {"role": "user", "content": "20-12-2026"},
+    ],
+)
+def test_a_value_read_without_its_label_is_not_taken_for_a_date(message: dict[str, JSON]) -> None:
+    """Each value of a tool call, and each part of a message, is a text of its own (`core/walker.py`)."""
+    texts = Nona().anonymize_messages(request_texts({"model": "m", "messages": [message]})).texts
+    assert "PHONE_1" in " ".join(texts)
+    assert not any("20-12-2026" in t for t in texts)
