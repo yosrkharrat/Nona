@@ -19,7 +19,7 @@ workflow checks before it builds anything.
   ([#105](https://github.com/yosrkharrat/Nona/issues/105)). Only dates that exist, from 2000 to 2049, in a
   message that speaks of no phone, call or birth (`tel`, `numéro`, `appelle`, `née le`, `رقم`…). Any other date
   stays masked, as before: alone in a message, in a value of a tool call, or after a word that isn't in the
-  list. **This can send a number that was masked before**: a phone written exactly like a date, right after
+  list; and one that does keeps the other dates of its message masked. **This can send a number that was masked before**: a phone written exactly like a date, right after
   such a word, in a message that says nothing of a phone (`c'est le 20-12-2026`). Dev counts are unchanged.
 
 ### Fixed

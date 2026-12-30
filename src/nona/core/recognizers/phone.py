@@ -27,8 +27,9 @@ sentence, and in `…la commande. 22123456 est mon whatsapp` the number is a pho
 
 **A date is lowered the same way** (#105): `2026-12-27`, `27.12.2026` and `2024-2025` are valid Tunisian
 numbers. Only a date that exists, with the same separator twice, or two years in order, from 2000 to 2049;
-only **right after a date word** (`le`, `du`, `année`, `rdv`, `on`, `يوم`) or after such a date (`du … au …`);
-and only in a message that speaks of no phone, call or birth. A date word missing from the list leaves a date
+only **right after a date word** (`le`, `du`, `année`, `rdv`, `on`, `يوم`) or after such a date (`du … au …`),
+for every number of the message that looks like one; and only in a message that speaks of no phone, call or
+birth. A date word missing from the list leaves a date
 masked, as before; a list of phone words alone would have to be complete, or send phones. What is left, and
 accepted (2026-12-30): a phone written exactly like a date, right after a date word, in a message that says
 nothing of a phone, is sent. Lowered, not dropped: a phone right beside a date is still found.
@@ -96,20 +97,20 @@ _CALENDAR = re.compile(
     rf"|(?P<since>{_NEAR}) ?[{_DASH}/] ?(?P<until>{_NEAR}))"
 )
 # Right before the date, on the same line, on the normalized view. Not `au`, `sur le`, `me on`: a number is
-# called that way (`appelle-moi au …`, `reach me on …`).
+# called that way (`appelle-moi au …`, `reach me on …`, `كلمني في …`).
 _DATE_WORD = re.compile(
     r"(?<!\w)(?:(?<!sur )le|du|d[èe]s|depuis|avant|apr[èe]s|dat[ée]e?s?"
     r"|rdv|rendez-vous|[ée]ch[ée]ances?|deadline"
     r"|ann[ée]es?|scolaire|universitaire|saisons?|exercice|p[ée]riode|budget|promo(?:tion)?|en|entre"
     r"|(?:lun|mar|mercre|jeu|vendre|same)di|dimanche|since|until|before|after|years?|seasons?"
     r"|(?<!me )(?<!us )(?<!him )(?<!her )(?<!them )on|(?:mon|tues|wednes|thurs|fri|satur|sun)day"
-    r"|يوم|في|بتاريخ|تاريخ|التاريخ|سنة|السنة|الدراسية|عام|موسم|الموسم|منذ|قبل|بعد)[ \t:(\[]*\Z"
+    r"|يوم|بتاريخ|تاريخ|التاريخ|سنة|السنة|الدراسية|عام|موسم|الموسم|منذ|قبل|بعد)[ \t:(\[]*\Z"
 )
-_AND_DATE = re.compile(r"[)\] \t]*(?:au|à|a|et|ou|to|and|or|الى|إلى|و|[/,&-])[ \t(\[]*")
+_AND_DATE = re.compile(r"[)\] \t]*(?:au|à|to|until|الى|إلى)[ \t(\[]*")
 # Anywhere in the message: then every date stays masked.
 _NO_DATE = re.compile(
     r"(?<![^\W\d_])(?:t[ée]l(?:s|[ée]\w*|f\w*)?|tlf\w*|num|num[ée]ros?|numbers?|n[ou]{1,2}mr\w*|mobiles?"
-    r"|portables?|fixe|fax|sms|cell|viber|joignable|joindre|contact\w*|r?appel\w*|compose[rz]?|call\w*|née?s?"
+    r"|portables?|fixe|fax|sms|cell|viber|joignable|joindre|contact\w*|r?appel\w*|compose[rz]?|call\w*|née?s?|nees?"
     r"|naissance|born|birth\w*)(?![^\W\d_])|phone|gsm|wh?ats?app|n°|رقم|[أا]رقام|هاتف|هواتف|نومر|نمر"
     r"|تلفون|تليفون|موبايل|جوال|واتساب|اتصل|مولود|ميلاد|ولادة|\+ ?\d|(?<!\d)00216"
 )
@@ -211,18 +212,18 @@ def _calendar(text: str, start: int, end: int) -> bool:
 
 
 def _dates(doc: NormalizedDoc, found: Sequence[tuple[int, int]]) -> set[tuple[int, int]]:
-    """The numbers of `found`, in order, that are dates (module docstring)."""
-    dates: set[tuple[int, int]] = set()
-    end = None  # of the last date
-    for s, e in found:
-        if _calendar(doc.text, s, e) and (
-            _DATE_WORD.search(doc.text, max(0, s - 30), s)
-            or (end is not None and end <= s and _AND_DATE.fullmatch(doc.text, end, s))
+    """The numbers of `found`, in order, that are dates (module docstring). All that look like one, or none:
+    a number masked in one place and written in another would say what its placeholder stands for."""
+    dates = [(s, e) for s, e in found if _calendar(doc.text, s, e)]
+    end = None  # of the date before
+    for s, e in dates:
+        if not _DATE_WORD.search(doc.text, max(0, s - 30), s) and (
+            end is None or not _AND_DATE.fullmatch(doc.text, end, s)
         ):
-            dates.add((s, e))
-            end = e
+            return set()
+        end = e
     # On the message as written: the second pass blanks the word of `tel22123456`.
-    return set() if dates and _NO_DATE.search(normalize(doc.original).text) else dates
+    return set() if dates and _NO_DATE.search(normalize(doc.original).text) else set(dates)
 
 
 def _amount_sign(c: str) -> bool:

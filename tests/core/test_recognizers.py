@@ -413,7 +413,7 @@ def test_phone_regions_are_checked_and_reach_the_default_recognizers() -> None:
         "budget 2024 - 2025",
         "saison (2024-2025)",  # libphonenumber's match starts at the bracket
         "du 2026-12-27 au 2027-01-03",
-        "le 26.12.2026 / 27.12.2026",
+        "le 26.12.2026 et le 27.12.2026",
         "le 2026-12-27T14:30",  # never was a phone
     ],
 )
@@ -429,7 +429,11 @@ def test_a_date_or_a_range_of_years_is_left_as_written(text: str) -> None:
         ("20-12-2026", ["20-12-2026"]),
         ("Sami Trabelsi, 20-12-2026", ["20-12-2026"]),
         ("20-12-2026 / 21-12-2026", ["20-12-2026", "21-12-2026"]),
-        ("le 27-12-2026 20-12-2026", ["20-12-2026"]),
+        ("كلمني في 20-12-2026", ["20-12-2026"]),
+        # one that isn't after a date word keeps them all masked
+        ("le 27-12-2026 20-12-2026", ["27-12-2026", "20-12-2026"]),
+        ("Lundi 27-12-2026, 20.12.2026 (Sami)", ["27-12-2026", "20.12.2026"]),
+        ("Le perso : 20-12-2026. Oui, le 20-12-2026", ["20-12-2026", "20-12-2026"]),
         ("le bureau 20-12-2026", ["20-12-2026"]),
         ("le\n20-12-2026", ["20-12-2026"]),
         ("telNumber: 20-12-2026", ["20-12-2026"]),
@@ -450,6 +454,7 @@ def test_a_date_or_a_range_of_years_is_left_as_written(text: str) -> None:
         ("née le 12-03-2015 à Sfax", []),  # no valid number: `12…`
         ("né le 27-05-2015", ["27-05-2015"]),
         ("né le 27-05-1987", ["27-05-1987"]),
+        ("nee le 27-05-2015", ["27-05-2015"]),
         # as phones are written
         ("le 20261227", ["20261227"]),
         ("le 27 12 2026", ["27 12 2026"]),
