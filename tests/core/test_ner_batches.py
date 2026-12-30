@@ -15,7 +15,7 @@ from nona.core.cache import DetectionCache
 from nona.core.observe import Stage, observing
 from nona.core.pseudonymize import DEFAULT_POLICIES, Policy
 from nona.core.recognizers import NerPrediction, NerRecognizer, default_recognizers
-from nona.core.recognizers.ner import BATCH_CHARS, BATCH_TEXTS, batched
+from nona.core.recognizers.ner import BATCH_SIZE, BATCH_TEXTS, batched, size
 from tests.core.test_ner import FakeModel
 
 NAMES = {
@@ -95,7 +95,7 @@ def test_one_new_message_reports_what_it_did_before() -> None:
 def test_a_repeated_message_is_read_once_without_a_cache() -> None:
     model = BatchModel()
     nona(model, cache=DetectionCache(maxsize=0)).anonymize_messages(["vu Chiheb", "à Sfax", "vu Chiheb"])
-    assert model.groups == [["à Sfax", "vu Chiheb"]]
+    assert model.groups == [["vu Chiheb", "à Sfax"]]
 
 
 def test_a_message_evicted_after_the_look_is_read_when_its_turn_comes() -> None:
@@ -137,14 +137,46 @@ def test_a_batch_is_bounded_and_holds_every_text_once(lengths: list[int]) -> Non
     groups = batched(texts)
     assert sorted(t for g in groups for t in g) == sorted(texts)
     for g in groups:
-        longest = max(map(len, g))
-        assert len(g) == 1 or (len(g) <= BATCH_TEXTS and len(g) * longest <= BATCH_CHARS)
+        longest = max(map(size, g))
+        assert len(g) == 1 or (len(g) <= BATCH_TEXTS and len(g) * longest <= BATCH_SIZE)
 
 
-def test_a_long_unbroken_string_is_read_alone() -> None:
-    """One word, but hundreds of subtokens: every text batched with it would be padded to its length."""
-    token = "a" * 1280
-    assert batched(["ok", token, "oui", "merci"]) == [["ok", "oui", "merci"], [token]]
+@pytest.mark.parametrize("costly", ["a" * 1280, "\U0001f600" * 187, "-" * 187])
+def test_a_text_that_costs_more_than_it_looks_is_read_alone(costly: str) -> None:
+    """A token is one word but hundreds of subtokens, a line of emoji one word per symbol: every text batched
+    with one would be padded to it."""
+    assert batched(["ok", costly, "oui", "merci"]) == [["merci", "ok", "oui"], [costly]]
+
+
+def test_messages_are_cached_before_the_next_ones_are_read() -> None:
+    """A long conversation that fails or times out part way leaves its work to the retry."""
+
+    class Tired(BatchModel):
+        def predict_batch(
+            self, texts: Sequence[str], labels: Sequence[str], threshold: float
+        ) -> list[list[NerPrediction]]:
+            if len(self.groups) == 2:
+                raise RuntimeError
+            return super().predict_batch(texts, labels, threshold)
+
+    model = Tired()
+    n = nona(model)
+    messages = [f"message {i:02}" for i in range(3 * BATCH_TEXTS)]
+    with pytest.raises(DetectorError):
+        n.anonymize_messages(messages)
+    assert model.groups == [messages[:BATCH_TEXTS], messages[BATCH_TEXTS : 2 * BATCH_TEXTS]]
+    assert len(n.cache) == 2 * BATCH_TEXTS
+    model.groups.clear()
+    n.anonymize_messages(messages)
+    assert model.groups == [messages[2 * BATCH_TEXTS :]]
+
+
+def test_a_long_message_waits_for_its_turn() -> None:
+    model = BatchModel()
+    long = "mot " * 400
+    nona(model).anonymize_messages(["vu Chiheb", long, "à Sfax"])
+    assert model.groups[0] == ["vu Chiheb", "à Sfax"]
+    assert len(model.groups) > 1
 
 
 def test_the_windows_of_one_long_text_are_read_together() -> None:

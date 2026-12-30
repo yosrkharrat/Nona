@@ -50,9 +50,10 @@ What this layer adds on top of the model:
   `said`, from #50's list). A cued span takes in the capitalized span right after it, spaces only between:
   in `m3a Mootez Jaouadi` the model scores `Mootez` 0.25 and `Jaouadi` 0.42, one name.
 - **Batches** (#166). A model that has `predict_batch` reads the windows it is given together (`batches`),
-  each distinct one once: a long text's own windows, and with `ahead` the messages of one request that aren't
-  in the detection cache. A window is still read alone, whatever is batched with it: padding only moves the
-  last digits of a score. `detect` asks the model for what `ahead` didn't read, so a batch only saves time.
+  each distinct one once: a long text's own windows, and with `ahead` short messages of one request that
+  aren't in the detection cache. A window is still read alone, whatever is batched with it: padding only
+  moves the last digits of a score. `detect` asks the model for what `ahead` didn't read, so a batch only
+  saves time.
 
 A model error propagates; the pipeline turns it into `DetectorError` (fail closed, ADR-0003).
 """
@@ -156,13 +157,15 @@ _ORDINAL = re.compile(r"\d+(?:emes?|iemes?|iems?|ndes?)|2nds?|[579]ths?", re.IGN
 RULES_VERSION = 17  # part of the fingerprint: bump it when cleaning or typing changes, so cached spans go
 
 
-# One model call reads at most this many texts and, counting each as long as the longest, this many characters
-# (#166). Characters, not words: the model's time and memory follow its subtokens, padding included, and an
-# unbroken string (a token, base64, a hash) is one word but hundreds of them. With a limit in words, a 1,280
-# character token padded seven short messages to its length: 5 s instead of 1 s, and twice the memory. A text
-# over half the limit is read alone, as before; a long one gains nothing from company.
+# One model call reads at most this many texts and, counting each as long as the longest, this size (#166,
+# `size`). The model's time and memory follow the longest text of the batch, in subtokens and in words: an
+# unbroken string (a token, base64, a hash) is one word but hundreds of subtokens, and a line of emoji or
+# dashes is a word per symbol. So a text's size is its characters, each word counting for at least WORD_CHARS.
+# Counting only words, seven short messages next to a long token took 5 times longer than one by one; counting
+# only characters, twice as long next to a line of emoji.
 BATCH_TEXTS = 8
-BATCH_CHARS = 1500
+BATCH_SIZE = 1500
+WORD_CHARS = 6
 
 
 class NerPrediction(NamedTuple):
@@ -377,12 +380,17 @@ def windows(text: str, max_words: int, overlap: int) -> list[tuple[int, int]]:
         first += step
 
 
+def size(text: str) -> int:
+    """What a text costs the model, in characters (`BATCH_SIZE`)."""
+    return max(len(text), WORD_CHARS * len(_MODEL_WORD.findall(text)))
+
+
 def batched(texts: Iterable[str]) -> list[list[str]]:
-    """`texts` in groups for one model call each (`BATCH_TEXTS`, `BATCH_CHARS`), shortest first, so texts of
-    about the same length go together and little is padding."""
+    """`texts` in groups for one model call each (`BATCH_TEXTS`, `BATCH_SIZE`), smallest first, so texts of
+    about the same size go together and little is padding."""
     groups: list[list[str]] = []
-    for text in sorted(texts, key=len):
-        if groups and len(groups[-1]) < BATCH_TEXTS and (len(groups[-1]) + 1) * len(text) <= BATCH_CHARS:
+    for n, text in sorted((size(t), t) for t in texts):
+        if groups and len(groups[-1]) < BATCH_TEXTS and (len(groups[-1]) + 1) * n <= BATCH_SIZE:
             groups[-1].append(text)
         else:
             groups.append([text])
