@@ -124,9 +124,9 @@ ready ([bench/data/outside](bench/data/outside/README.md)); there is no number f
 
 **Known leaks.**
 
-- Names: a lowercase part next to a found name can go through
-  ([#83](https://github.com/yosrkharrat/Nona/issues/83)). Two people that the model returns as one name get
-  one placeholder, unless `&` or `+` separates two listed first names
+- Names: a lowercase part next to a found name can go through, unless it is `ben` and a word, or a listed
+  surname, right after it ([#83](https://github.com/yosrkharrat/Nona/issues/83)). Two people that the model
+  returns as one name get one placeholder, unless `&` or `+` separates two listed first names
   ([#82](https://github.com/yosrkharrat/Nona/issues/82)).
 - Values glued to other text: a number, an IBAN or an IP address joined to another number, to a word or to
   its label by `-`, `.`, `/` or nothing at all (`CIN 07311842-2020`, `CIN Sami-07311842`,

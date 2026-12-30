@@ -76,7 +76,9 @@ from nona.core.observe import observer
 from nona.core.recognizers import gazetteer_data
 from nona.core.recognizers.gazetteer import (
     ARABIC_STOP,
+    COMMON,
     FIRST,
+    LAST,
     NAME_PHRASE,
     NAMES,
     STOPWORDS,
@@ -166,7 +168,16 @@ _GAP = re.compile(r"[ \t]+")
 # French and English ordinals (`2eme`, `2nd`): cut like Arabizi words, but not masked again. Not `er`, `em`,
 # `rd` or `nd` after a 3, which Darija words are (`5er`, `3em`, `3rd` "offer", `3nd` "at").
 _ORDINAL = re.compile(r"\d+(?:emes?|iemes?|iems?|ndes?)|2nds?|[579]ths?", re.IGNORECASE)
-RULES_VERSION = 18  # part of the fingerprint: bump it when cleaning or typing changes, so cached spans go
+# The family name right after a first name (#83): `ben` and a word, with what may stand between them (`ben el
+# kahla`, `ben abd allah`), or one word. Whole, and not the start of an e-mail. One class of characters: the
+# tatweel is both a letter and a mark, and two ways to match it take exponential time.
+_FAMILY = re.compile(
+    r"[^\S\r\n]+(?P<family>(?P<ben>ben[^\S\r\n]+(?:(?:el|al|abd|abdel|haj|hadj|cheikh)[^\S\r\n]+)*)?"
+    rf"(?P<word>(?:m['\u2019])?[\w{_MARKS}]+))(?![\w{_MARKS}@])",
+    re.IGNORECASE,
+)
+_SURNAMES = LAST - FIRST - COMMON
+RULES_VERSION = 19  # part of the fingerprint: bump it when cleaning or typing changes, so cached spans go
 
 
 # One model call reads at most this many texts and, counting each as long as the longest, this size (#166,
@@ -312,10 +323,19 @@ class NerRecognizer:
                     for a, b in parts:
                         if low:
                             if not _capitalized(text[a:b]):
+                                # the first name only, never joined: the pipeline masks the family name (#83)
+                                first = _first_name(text, a, b, cued=_person_cue(text, a))
+                                if first is not None:
+                                    key, person = (a, first, EntityType.PERSON), True
+                                    remasked.add(key)
+                                    best[key] = max(best.get(key, 0.0), self._threshold)
                                 continue
                             key, score = (a, b, EntityType.PERSON), self._threshold
                             backed = (
-                                _person_cue(text, a) or _person_cue(text, start) or _speech_after(text, b)
+                                _person_cue(text, a)
+                                or _person_cue(text, start)
+                                or _speech_after(text, b)
+                                or _first_name(text, a, len(text)) is not None
                             )
                             (cued if backed else pieces).add(key)
                         else:
@@ -691,6 +711,43 @@ def _capitalized(surface: str) -> bool:
     """Every word starts with a capital, in scripts that have them: what a name looks like when the model is
     unsure. Arabic has no capitals, so an Arabic word always passes."""
     return all(not _cased(w) or w[0].isupper() for w in _SPAN_WORD.findall(surface))
+
+
+def family_after(text: str, end: int) -> tuple[int, int] | None:
+    """The family name right after a name that ends at `end`, spaces only between (#83): `ben` and a word
+    (`Mootez ben zghal`; right after a name, always a family name in Darija, the owner's word of 2026-12-30),
+    or a listed surname in lowercase that is neither a first name nor a common word (`Mootez trabelsi`).
+    Nothing else tells one from a word: `Sami zghal` is written like `Sami barcha`."""
+    m = _FAMILY.match(text, end)
+    if m is None or unicodedata.normalize("NFKC", text[m.end() : m.end() + 1])[:1].isalnum():
+        return None  # `™` normalizes to letters: restore would not write a value glued to it (`word_char`)
+    word = re.sub("['\u2019]", "", composed(m["word"])[0])  # `ben m'rad`
+    if m["ben"]:  # `cheikh` and `haj` are honorifics elsewhere
+        found = len(word) >= 3 and (word.isalpha() or arabizi(word)) and not never_name(word, honorific=False)
+    else:
+        found = word.isalpha() and word.islower() and bool(t := canonical_tokens(word)) and t <= _SURNAMES
+    return m.span("family") if found else None
+
+
+def _first_name(text: str, start: int, end: int, *, cued: bool = False) -> int | None:
+    """Where the first name at `start` ends when a family name partly in lowercase follows it before `end`
+    (`Mootez ben salah`, #83), else `None`. A listed first name with a capital or a person cue before it
+    (`cued`). Another word needs a capital, and the cue or `ben`: not `client ben zghal`, nor `Dossier
+    trabelsi`. A family name in capitals may be a shop's or a town's (`Garage Ben Amor`): the model's word
+    stands."""
+    first = _SPAN_WORD.match(text, start, end)
+    if first is None or never_name(first.group()) or sum(c.isalpha() for c in first.group()) < 2:
+        return None
+    family = family_after(text, first.end())
+    if family is None or family[1] > end or _capitalized(text[slice(*family)]):
+        return None
+    word, tokens = first.group(), canonical_tokens(first.group())
+    if tokens and tokens <= FIRST:
+        name = cued or word[0].isupper()
+    else:
+        ben = text[family[0] : family[0] + 3].casefold() == "ben"
+        name = word[0].isupper() and (cued or ben) and normalize(word).text not in _HEADS
+    return first.end() if name else None
 
 
 def _speech_after(text: str, end: int) -> bool:
