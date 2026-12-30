@@ -18,7 +18,8 @@ from typing import Protocol
 
 
 class Stage(StrEnum):
-    """The pipeline's stages, per message. Their spans are `nona.<value>`."""
+    """The pipeline's stages, per message, and one DETECT more when the NER model reads a request's
+    messages together (#166). Their spans are `nona.<value>`."""
 
     NORMALIZE = "normalize"
     DETECT = "detect"  # recognizers, propagation, resolution, look-ahead
@@ -31,7 +32,9 @@ class Observer(Protocol):
 
     def recognizer(self, name: str) -> AbstractContextManager[object]: ...
 
-    def ner_inference(self) -> AbstractContextManager[object]: ...
+    def ner_inference(self) -> AbstractContextManager[object]:
+        """One call of the model, which may read several texts."""
+        ...
 
     def cache(self, *, hit: bool) -> None: ...
 

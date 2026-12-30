@@ -50,6 +50,20 @@ def test_get_returns_what_was_put_and_counts() -> None:
     assert (cache.hits, cache.misses, len(cache)) == (1, 1, 1)
 
 
+def test_looking_for_a_key_counts_nothing_and_keeps_the_order() -> None:
+    clock = Clock()
+    cache = DetectionCache(maxsize=2, ttl=10, clock=clock)
+    cache.put("a", [])
+    cache.put("b", [])
+    assert "a" in cache
+    assert "z" not in cache
+    assert (cache.hits, cache.misses) == (0, 0)
+    cache.put("c", [])  # `a` is still the oldest
+    assert "a" not in cache
+    clock.now = 10
+    assert "c" not in cache, "expired"
+
+
 def test_least_recently_used_entry_is_evicted() -> None:
     cache = DetectionCache(maxsize=2)
     cache.put("a", [])

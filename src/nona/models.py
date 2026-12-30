@@ -30,7 +30,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -334,6 +334,10 @@ def _signature(path: Path) -> FileSignature:
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
 
 
+def _predictions(found: Sequence[Mapping[str, Any]]) -> list[NerPrediction]:
+    return [NerPrediction(int(e["start"]), int(e["end"]), str(e["label"]), float(e["score"])) for e in found]
+
+
 class GlinerModel:
     """Adapts a loaded GLiNER model to `NerModel`. One call at a time: torch modules aren't documented as
     safe to share across threads, and the proxy runs detection in a worker thread (S5).
@@ -379,9 +383,19 @@ class GlinerModel:
         with self._lock:
             self._check_mapped()
             found = self._model.predict_entities(text, list(labels), threshold=threshold, flat_ner=True)
-        return [
-            NerPrediction(int(e["start"]), int(e["end"]), str(e["label"]), float(e["score"])) for e in found
-        ]
+        return _predictions(found)
+
+    def predict_batch(
+        self, texts: Sequence[str], labels: Sequence[str], threshold: float
+    ) -> list[list[NerPrediction]]:
+        """`predict` on each text, in one pass of the model, padded to the longest. The caller bounds the size
+        (`nona.core.recognizers.ner.batched`); the lock is held for the whole pass."""
+        with self._lock:
+            self._check_mapped()
+            found = self._model.inference(
+                list(texts), list(labels), threshold=threshold, flat_ner=True, batch_size=len(texts)
+            )
+        return [_predictions(f) for f in found]
 
     def _check_mapped(self) -> None:
         if self._broken is not None:
