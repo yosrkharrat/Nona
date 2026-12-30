@@ -6,6 +6,8 @@ workflow checks before it builds anything.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-30
+
 ### Added
 - Secrets can be redacted, **off by default**: with `SECRET: redact` in a policy profile, an API key or a
   token with a known prefix (OpenAI, Anthropic, GitHub, GitLab, AWS key ids, Google, Slack, Stripe, Hugging

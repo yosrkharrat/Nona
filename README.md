@@ -6,7 +6,7 @@
 Built for Tunisian and French chat as people really write it: French, English, Arabic, Tunisian Darija and
 Arabizi, often mixed in one message.
 
-> **Status: v0.1, early software.** Nona reduces what reaches the model. It does not make text anonymous. Its
+> **Status: v0.2, early software.** Nona reduces what reaches the model. It does not make text anonymous. Its
 > leak rate is measured and [published below](#results), failures included: read
 > [What it doesn't do](#what-it-doesnt-do) before relying on it.
 
@@ -45,7 +45,7 @@ Nona sits between your app and any OpenAI-compatible API. Your app keeps its own
 **Docker** (CPU only, the pinned model inside, about 1.3 GB):
 
 ```bash
-docker run --rm -p 127.0.0.1:8787:8787 ghcr.io/yosrkharrat/nona:0.1.2   # upstream: api.openai.com
+docker run --rm -p 127.0.0.1:8787:8787 ghcr.io/yosrkharrat/nona:0.2.0   # upstream: api.openai.com
 ```
 
 ```python
@@ -70,7 +70,7 @@ Point it elsewhere by adding `serve --config /etc/nona/nona.yaml --upstream <bas
 
 ```bash
 pip install torch --index-url https://download.pytorch.org/whl/cpu
-pip install "nona-proxy[ner]==0.1.2"
+pip install "nona-proxy[ner]==0.2.0"
 nona models pull      # the pinned model, ~1.2 GB, every file checked against its SHA-256
 nona serve            # http://127.0.0.1:8787/v1, and the demo page at /demo
 ```
@@ -167,17 +167,17 @@ short-lived OIDC identity. Check that what you run came from there:
 
 ```bash
 # The image: signed by this repository's release workflow, run for this release's tag (needs cosign)
-cosign verify ghcr.io/yosrkharrat/nona:0.1.2 \
-  --certificate-identity https://github.com/yosrkharrat/Nona/.github/workflows/release.yml@refs/tags/v0.1.2 \
+cosign verify ghcr.io/yosrkharrat/nona:0.2.0 \
+  --certificate-identity https://github.com/yosrkharrat/Nona/.github/workflows/release.yml@refs/tags/v0.2.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
 # Its build provenance and SBOM (needs the GitHub CLI)
-gh attestation verify oci://ghcr.io/yosrkharrat/nona:0.1.2 --repo yosrkharrat/Nona --signer-workflow yosrkharrat/Nona/.github/workflows/release.yml --source-ref refs/tags/v0.1.2
-gh attestation verify oci://ghcr.io/yosrkharrat/nona:0.1.2 --repo yosrkharrat/Nona --signer-workflow yosrkharrat/Nona/.github/workflows/release.yml --source-ref refs/tags/v0.1.2 --predicate-type https://cyclonedx.org/bom
+gh attestation verify oci://ghcr.io/yosrkharrat/nona:0.2.0 --repo yosrkharrat/Nona --signer-workflow yosrkharrat/Nona/.github/workflows/release.yml --source-ref refs/tags/v0.2.0
+gh attestation verify oci://ghcr.io/yosrkharrat/nona:0.2.0 --repo yosrkharrat/Nona --signer-workflow yosrkharrat/Nona/.github/workflows/release.yml --source-ref refs/tags/v0.2.0 --predicate-type https://cyclonedx.org/bom
 
 # A wheel from PyPI
-pip download "nona-proxy==0.1.2" --no-deps --dest dist/
-gh attestation verify dist/nona_proxy-0.1.2-py3-none-any.whl --repo yosrkharrat/Nona --signer-workflow yosrkharrat/Nona/.github/workflows/release.yml --source-ref refs/tags/v0.1.2
+pip download "nona-proxy==0.2.0" --no-deps --dest dist/
+gh attestation verify dist/nona_proxy-0.2.0-py3-none-any.whl --repo yosrkharrat/Nona --signer-workflow yosrkharrat/Nona/.github/workflows/release.yml --source-ref refs/tags/v0.2.0
 ```
 
 Pin the workflow and the tag, as above: `--repo` alone would also accept an attestation made by any other
