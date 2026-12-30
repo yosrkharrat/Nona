@@ -4,6 +4,7 @@ cue-backed low scores, and the conversation-level corrections in the pipeline. W
 from __future__ import annotations
 
 import re
+from itertools import pairwise, permutations
 
 import pytest
 from hypothesis import given
@@ -11,10 +12,11 @@ from hypothesis import strategies as st
 
 from nona.core import EntityType, Nona, normalize
 from nona.core.canonical import ABD_PREFIXES, PARTICLES, canonical_tokens
+from nona.core.pipeline import _apart
 from nona.core.recognizers import NerPrediction, NerRecognizer, default_recognizers
 from nona.core.recognizers.gazetteer import NAMES
 from nona.core.recognizers.gazetteer_data import NEVER_NAMES, SPEECH_VERBS
-from nona.core.recognizers.ner import arabizi, arabizi_cuts, clean, model_view, never_name
+from nona.core.recognizers.ner import arabizi, arabizi_cuts, clean, first_name_at, model_view, never_name
 from nona.core.resolver import resolve
 from nona.core.types import Span
 from tests.core.test_ner import FakeModel
@@ -655,3 +657,137 @@ def test_a_model_span_on_an_arabic_common_word_name_is_still_retyped(text: str) 
 def test_a_place_after_a_speech_verb_or_kinship_word_stays_a_place(text: str, place: str) -> None:
     """Reviews of #97: the #50 cues aren't person cues for the model; a place often follows them."""
     assert all(t is not EntityType.PERSON for _, t, _ in detect({place: ("location", 0.9)}, text))
+
+
+# --------------------------------------------------------------------- two people in one model span (#82)
+
+
+@pytest.mark.parametrize(
+    ("span", "masked"),
+    [
+        ("Sami & Ali", "PERSON_1 & PERSON_2"),
+        ("Sami&Ali", "PERSON_1&PERSON_2"),
+        ("Sami + Ali", "PERSON_1 + PERSON_2"),
+        ("sami & amal", "PERSON_1 & PERSON_2"),
+        ("Sami Zorgati & Ali Drira", "PERSON_1 & PERSON_2"),
+        ("Sami & Ali & Mariem", "PERSON_1 & PERSON_2 & PERSON_3"),
+        ("سامي & علي", "PERSON_1 & PERSON_2"),
+        # quotes and markup go with the separator, or `PERSON_1` would be restored as `Sami**`
+        ("Sami** & **Ali", "PERSON_1** & **PERSON_2"),
+        # a side doesn't start with a listed first name
+        ("Sami Zorgati & Fils", "PERSON_1"),
+        ("Sami & Trabelsi", "PERSON_1"),
+        ("Hazem & Bacem", "PERSON_1"),
+        ("Sami & Ali & Fils", "PERSON_1"),
+        ("Sami & 45", "PERSON_1"),
+        ("Sami &", "PERSON_1 &"),
+        # the same first name twice: linking would make them one person, and restore one name for both
+        ("Ahmed Ben Salem & Ahmed", "PERSON_1"),
+        ("Ali Youssef & Youssef", "PERSON_1"),
+        ("Ahmed Trabelsi & Mariem Trabelsi", "PERSON_1 & PERSON_2"),  # one surname, two people
+        # also written inside one name
+        ("Youssef, Sami", "PERSON_1"),
+        ("Sami\nTrabelsi", "PERSON_1"),
+        ("Jean-Pierre", "PERSON_1"),
+        ("S. Trabelsi", "PERSON_1"),
+    ],
+)
+def test_a_model_span_over_two_people_is_cut_between_them(span: str, masked: str) -> None:
+    text = f"Rdv avec {span} demain"
+    result = pipeline({span: ("person", 0.9)}).anonymize(text)
+    assert result.text == f"Rdv avec {masked} demain"
+
+
+def test_people_cut_from_one_span_link_to_later_mentions() -> None:
+    nona = per_message(
+        {"Équipe : Sami & Ali": [("Sami & Ali", "person", 0.9)], "Ali a signé": [("Ali", "person", 0.9)]}
+    )
+    result = nona.anonymize_messages(["Équipe : Sami & Ali", "Ali a signé"])
+    assert list(result.texts) == ["Équipe : PERSON_1 & PERSON_2", "PERSON_2 a signé"]
+    assert Nona.restore("PERSON_2", result.mapping) == "Ali"  # was `Sami & Ali`
+
+
+def test_a_low_cued_span_over_two_people_keeps_both_masked() -> None:
+    """Cut before the cue rules, `Ali`, with no cue of its own, would be sent."""
+    result = pipeline({"Sami & Ali": ("person", 0.3)}).anonymize("Rdv m3a Sami & Ali ghodwa")
+    assert result.text == "Rdv m3a PERSON_1 & PERSON_2 ghodwa"
+
+
+def test_the_words_of_a_cut_span_are_still_looked_for_around_a_typed_placeholder() -> None:
+    """The recognizer's span is cut as the resolved one is, placeholders first, or its words lose the
+    confident detection that spreads them (look-ahead)."""
+    result = pipeline({"PERSON_1 Sami Zorgati & Ali": ("person", 0.9)}).anonymize(
+        "Zorgati ? PERSON_1 Sami Zorgati & Ali"
+    )
+    assert "Zorgati" not in result.text
+    assert "Ali" not in result.text
+
+
+_PARTS = st.lists(
+    st.sampled_from(
+        [
+            "Sami",
+            "Ali",
+            "Trabelsi",
+            "Ben Salah",
+            "Bacem",
+            "Mo3ez",
+            "A",
+            "45",
+            "José",
+            "Jose\u0301",
+            "سامي",
+            "وعلي",
+        ]
+    ),
+    min_size=1,
+    max_size=6,
+)
+_GAPS = st.sampled_from(
+    [", ", ",", "/", " & ", "&", " + ", "\n", "\r\n", "\n- ", " - ", "-", " ", "، ", "; ", ". "]
+)
+
+
+@given(_PARTS, st.data())
+def test_cutting_a_span_only_unmasks_separators(parts: list[str], data: st.DataObject) -> None:
+    text = parts[0]
+    for part in parts[1:]:
+        text += data.draw(_GAPS) + part
+    whole = Span(0, len(text), EntityType.PERSON, 0.9, "ner")
+    pieces, _, came_from = _apart(text, [whole], {})
+    assert all(a.end <= b.start for a, b in pairwise(pieces))
+    outside = "".join(c for i, c in enumerate(text) if not any(p.start <= i < p.end for p in pieces))
+    assert not set(outside) - set(" \r\n&+")
+    assert len(pieces) == 1 or all(first_name_at(text, p.start, p.end) for p in pieces)
+    for a, b in permutations(pieces, 2):
+        assert not canonical_tokens(a.text_in(text)) <= canonical_tokens(b.text_in(text))
+    assert came_from == ({} if len(pieces) == 1 else dict.fromkeys(pieces, whole))
+
+
+def test_a_pair_cut_apart_is_still_known_whole() -> None:
+    """The whole matches in any case, a single name only as written: without it, both were sent."""
+    first, second = "Participants : Skander & Sami", "w9tech yjiw skander & sami ?"
+    nona = per_message({first: [("Skander & Sami", "person", 0.9)], second: []})
+    assert nona.anonymize_messages([first, second]).texts[1] == "w9tech yjiw PERSON_1 & PERSON_2 ?"
+
+
+def test_the_words_of_people_cut_apart_still_spread_when_the_pair_comes_back() -> None:
+    first, second = "Skander Zghal & Sami Jemaa", "Skander Zghal & Sami Jemaa ok, voir Jemaa et Zghal"
+    nona = per_message({first: [(first, "person", 0.9)], second: []})
+    text = nona.anonymize_messages([first, second]).texts[1]
+    assert not re.search("Skander|Zghal|Sami|Jemaa", text)
+
+
+def test_a_pair_in_lowercase_is_cut_like_the_first_time() -> None:
+    first, second, third = "Avec Ahmed & Ali", "w ahmed & ali ?", "Ali ok"
+    nona = per_message({first: [("Ahmed & Ali", "person", 0.9)], second: [], third: [("Ali", "person", 0.9)]})
+    result = nona.anonymize_messages([first, second, third])
+    assert result.texts == ("Avec PERSON_1 & PERSON_2", "w PERSON_1 & PERSON_2 ?", "PERSON_2 ok")
+    assert Nona.restore(result.texts[2], result.mapping) == third
+
+
+def test_people_cut_apart_restore_exactly() -> None:
+    texts = ["Équipe : Sami & Ali & Mariem", "sami & ali & mariem ?"]
+    nona = per_message({texts[0]: [("Sami & Ali & Mariem", "person", 0.9)], texts[1]: []})
+    result = nona.anonymize_messages(texts)
+    assert Nona.restore(result.texts[0], result.mapping) == texts[0]

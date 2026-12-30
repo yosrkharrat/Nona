@@ -638,6 +638,13 @@ def _listed_first_name(surface: str) -> bool:
     )
 
 
+def first_name_at(text: str, start: int, end: int) -> frozenset[str] | None:
+    """The tokens of the word at `start` when it is a listed first name, in any case."""
+    m = _SPAN_WORD.match(text, start, end)
+    tokens = canonical_tokens(m.group()) if m else frozenset[str]()
+    return tokens if tokens and tokens <= FIRST else None
+
+
 def _looks_like_a_name(surface: str) -> bool:
     """Every word starts with a capital or an Arabizi digit (`Mo7sen`, `3li`)."""
     return all(w[:1].isupper() or w[:1] in _ARABIZI_LETTER for w in _SPAN_WORD.findall(surface))

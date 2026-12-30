@@ -14,6 +14,14 @@ workflow checks before it builds anything.
   `nona.detect` span. A caller's own `NerModel` is read one message at a time, as before, unless its class
   defines `predict_batch`.
 
+### Fixed
+- Two people that the NER model returns as one name with `&` or `+` between them had one placeholder: after `Hi
+  Ali & Ines`, the message `Ines a répondu` was sent as `PERSON_1 a répondu` and restored as `Ali & Ines a
+  répondu`. They are `PERSON_1 & PERSON_2` now, when each starts with its own first name from Nona's lists
+  ([#82](https://github.com/yosrkharrat/Nona/issues/82)). The separator is sent as written; nothing else that
+  was masked is. Otherwise they still share a placeholder: a first name that isn't listed, or a line break, a
+  comma or a word between them (`Sami chaf Ali`). Dev counts are unchanged.
+
 ## [0.2.0] - 2026-12-30
 
 ### Added

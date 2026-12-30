@@ -149,6 +149,7 @@ class Pseudonymizer:
         self._messages: list[_Message] = []
         self._redacted: dict[tuple[EntityType, str], None] = {}  # redacted surfaces, for propagation
         self._unwidened: dict[tuple[EntityType, str], None] = {}  # widened values as found, for propagation
+        self._cut: dict[str, list[LinkedEntity]] = {}  # folded span over several people → them (#82)
 
     def policy(self, etype: EntityType) -> Policy:
         """A type the policies don't list is pseudonymized, but for a secret: one is never put in a mapping
@@ -173,6 +174,8 @@ class Pseudonymizer:
                 for surface in e.surfaces:
                     key = fold_surface(surface)
                     out[key] = out.get(key, frozenset()) | e.seeds
+        for key, people in self._cut.items():
+            out[key] = out.get(key, frozenset()).union(*(e.seeds for e in people))
         return out
 
     def add(
@@ -195,9 +198,8 @@ class Pseudonymizer:
         watch = observer()
         with watch.stage(Stage.LINK):
             kept = [s for s in ordered if self.policy(s.type) is not Policy.KEEP]
-            for span in kept:
-                if unwidened and span in unwidened:
-                    self._unwidened[(span.type, unwidened[span].text_in(original))] = None
+            for found in dict.fromkeys(unwidened[s] for s in kept if s in unwidened) if unwidened else ():
+                self._unwidened[(found.type, found.text_in(original))] = None
             kept = sorted([*kept, *self._colliding_literals(original, kept)], key=Span.sort_key)
             reversible = [s for s in kept if self.policy(s.type) is Policy.PSEUDONYMIZE]
             seeds = seeds or {}
@@ -208,6 +210,12 @@ class Pseudonymizer:
                 [seeds.get(s, frozenset()) for s in reversible],
             )
             entities = dict(zip(reversible, linked, strict=True))
+            together: dict[Span, list[LinkedEntity]] = {}
+            for span, entity in entities.items():
+                if span.type is EntityType.PERSON and unwidened and span in unwidened:
+                    together.setdefault(unwidened[span], []).append(entity)
+            for found, people in together.items():
+                self._cut.setdefault(fold_surface(found.text_in(original)), []).extend(people)
         with watch.stage(Stage.REWRITE):
             return self._rewrite(original, kept, entities)
 
