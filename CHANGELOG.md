@@ -14,10 +14,11 @@ workflow checks before it builds anything.
   generated sentences, part of the name was sent in 104; it is 41 now. Most of those left are a surname that
   isn't listed and has no `ben` (`Sami zghal`), the others a name the model doesn't see at all. The family name
   gets a placeholder of its own (`PERSON_1 PERSON_2`), new at each mention, so that it can't merge two people of
-  one family. Known costs: the French filler `ben` after a name is masked (`Sami ben alors` is `PERSON_1
-  PERSON_2`), and so is a word with a capital before `ben` that the model took for a person (`Maison ben salah`);
-  both are restored as written. When the full name was found whole in another message, a reply that quotes both
-  placeholders repeats the family name. Dev counts are unchanged.
+  one family; it isn't looked for on its own in later messages. Known costs: the French filler `ben` after a
+  name is masked (`Sami ben alors` is `PERSON_1 PERSON_2`), and so is a word with a capital before `ben` that
+  the model took for a person (`Maison ben salah`), then also in later messages; both are restored as written.
+  A first name found this way links to an earlier person of that first name, as a bare one does: after
+  `Mootez Jaouadi`, `Mootez ben zghal` is restored as `Mootez Jaouadi ben zghal`. Dev counts are unchanged.
 
 ## [0.2.1] - 2026-12-30
 

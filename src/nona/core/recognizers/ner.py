@@ -172,8 +172,9 @@ _ORDINAL = re.compile(r"\d+(?:emes?|iemes?|iems?|ndes?)|2nds?|[579]ths?", re.IGN
 # kahla`, `ben abd allah`), or one word. Whole, and not the start of an e-mail. One class of characters: the
 # tatweel is both a letter and a mark, and two ways to match it take exponential time.
 _FAMILY = re.compile(
-    r"[ \t]+(?P<family>(?P<ben>[Bb]en[ \t]+(?:(?:el|al|abd|abdel|haj|hadj|cheikh)[ \t]+)*)?"
-    rf"(?P<word>[\w{_MARKS}]+))(?![\w{_MARKS}@])"
+    r"[^\S\r\n]+(?P<family>(?P<ben>ben[^\S\r\n]+(?:(?:el|al|abd|abdel|haj|hadj|cheikh)[^\S\r\n]+)*)?"
+    rf"(?P<word>(?:m['\u2019])?[\w{_MARKS}]+))(?![\w{_MARKS}@])",
+    re.IGNORECASE,
 )
 _SURNAMES = LAST - FIRST - COMMON
 RULES_VERSION = 19  # part of the fingerprint: bump it when cleaning or typing changes, so cached spans go
@@ -720,9 +721,9 @@ def family_after(text: str, end: int) -> tuple[int, int] | None:
     m = _FAMILY.match(text, end)
     if m is None or unicodedata.normalize("NFKC", text[m.end() : m.end() + 1])[:1].isalnum():
         return None  # `™` normalizes to letters: restore would not write a value glued to it (`word_char`)
-    word = composed(m["word"])[0]
-    if m["ben"]:
-        found = len(word) >= 3 and (word.isalpha() or arabizi(word)) and not never_name(word)
+    word = re.sub("['\u2019]", "", composed(m["word"])[0])  # `ben m'rad`
+    if m["ben"]:  # `cheikh` and `haj` are honorifics elsewhere
+        found = len(word) >= 3 and (word.isalpha() or arabizi(word)) and not never_name(word, honorific=False)
     else:
         found = word.isalpha() and word.islower() and bool(t := canonical_tokens(word)) and t <= _SURNAMES
     return m.span("family") if found else None
