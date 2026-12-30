@@ -19,6 +19,41 @@ workflow checks before it builds anything.
   both are restored as written. When the full name was found whole in another message, a reply that quotes both
   placeholders repeats the family name. Dev counts are unchanged.
 
+## [0.2.1] - 2026-12-30
+
+### Fixed
+- A name was often sent in part when its accents were written as separate characters (NFD, as in macOS file
+  names and text copied from some PDFs): `Bonjour, je suis Hélène Trabelsi` went out as `Bonjour, je suis Hélène
+  PERSON_1`. The NER model splits words at those characters; it now reads the letters with their accents
+  (and the Arabic hamza) joined, and the text is masked and restored as written. On 84 generated sentences
+  with accented names, part of the name was sent in 44; it is 2 now, as with ordinary accents
+  ([#242](https://github.com/yosrkharrat/Nona/issues/242)). Dev counts are unchanged.
+- Two people that the NER model returns as one name with `&` or `+` between them had one placeholder: after `Hi
+  Ali & Ines`, the message `Ines a répondu` was sent as `PERSON_1 a répondu` and restored as `Ali & Ines a
+  répondu`. They are `PERSON_1 & PERSON_2` now, when each starts with its own first name from Nona's lists
+  ([#82](https://github.com/yosrkharrat/Nona/issues/82)). The separator is sent as written; nothing else that
+  was masked is. Otherwise they still share a placeholder: a first name that isn't listed, or a line break, a
+  comma or a word between them (`Sami chaf Ali`). Known limits, none of which sends a masked value in clear:
+  after `Mohamed Ali`, the text `Mohamed & Ali` has one placeholder twice and is restored as `Mohamed Ali &
+  Mohamed Ali`; after `nour & amal`, both words are masked in later messages, also as ordinary words; after
+  `Sami, & Ali`, a later `Sami` is restored as `Sami,`. Dev counts are unchanged.
+
+### Changed
+- The NER model reads the new short messages of a request together, up to 8 per call, instead of one by one
+  ([#166](https://github.com/yosrkharrat/Nona/issues/166), first step). On an Apple M4, detection takes about a
+  third less time for two new short messages, and about 60% less for eight. One new message, or a long one,
+  takes as long as before. The spans found on `dev` are the same. In a trace, each group read together adds one
+  `nona.detect` span. A caller's own `NerModel` is read one message at a time, as before, unless its class
+  defines `predict_batch`.
+- Dates and ranges of years right after a date word are no longer masked as phone numbers: `le 2026-12-27`,
+  `du 27.12.2026 au 03.01.2027`, `année 2024-2025`, `on 2026-12-27`, `يوم 27-12-2026`
+  ([#105](https://github.com/yosrkharrat/Nona/issues/105)). Only dates that exist, from 2000 to 2049, in a
+  message that speaks of no phone, call or birth (`tel`, `numéro`, `appelle`, `née le`, `رقم`…). Any other date
+  stays masked, as before: alone in a message, in a value of a tool call, or after a word that isn't in the
+  list; and then the other dates of its message stay masked too. **This can send a number that was masked
+  before**: a phone written exactly like a date, right after such a word, in a message that says nothing of a
+  phone (`c'est le 20-12-2026`). Dev counts are unchanged.
+
 ## [0.2.0] - 2026-12-30
 
 ### Added

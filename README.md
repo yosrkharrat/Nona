@@ -45,7 +45,7 @@ Nona sits between your app and any OpenAI-compatible API. Your app keeps its own
 **Docker** (CPU only, the pinned model inside, about 1.3 GB):
 
 ```bash
-docker run --rm -p 127.0.0.1:8787:8787 ghcr.io/yosrkharrat/nona:0.2.0   # upstream: api.openai.com
+docker run --rm -p 127.0.0.1:8787:8787 ghcr.io/yosrkharrat/nona:0.2.1   # upstream: api.openai.com
 ```
 
 ```python
@@ -70,7 +70,7 @@ Point it elsewhere by adding `serve --config /etc/nona/nona.yaml --upstream <bas
 
 ```bash
 pip install torch --index-url https://download.pytorch.org/whl/cpu
-pip install "nona-proxy[ner]==0.2.0"
+pip install "nona-proxy[ner]==0.2.1"
 nona models pull      # the pinned model, ~1.2 GB, every file checked against its SHA-256
 nona serve            # http://127.0.0.1:8787/v1, and the demo page at /demo
 ```
@@ -125,8 +125,8 @@ ready ([bench/data/outside](bench/data/outside/README.md)); there is no number f
 **Known leaks.**
 
 - Names: a lowercase part next to a found name can go through, unless it is `ben` and a word, or a listed
-  surname, right after it ([#83](https://github.com/yosrkharrat/Nona/issues/83)). Two people that the model returns as one name get
-  one placeholder, unless `&` or `+` separates two listed first names
+  surname, right after it ([#83](https://github.com/yosrkharrat/Nona/issues/83)). Two people that the model
+  returns as one name get one placeholder, unless `&` or `+` separates two listed first names
   ([#82](https://github.com/yosrkharrat/Nona/issues/82)).
 - Values glued to other text: a number, an IBAN or an IP address joined to another number, to a word or to
   its label by `-`, `.`, `/` or nothing at all (`CIN 07311842-2020`, `CIN Sami-07311842`,
@@ -171,17 +171,17 @@ short-lived OIDC identity. Check that what you run came from there:
 
 ```bash
 # The image: signed by this repository's release workflow, run for this release's tag (needs cosign)
-cosign verify ghcr.io/yosrkharrat/nona:0.2.0 \
-  --certificate-identity https://github.com/yosrkharrat/Nona/.github/workflows/release.yml@refs/tags/v0.2.0 \
+cosign verify ghcr.io/yosrkharrat/nona:0.2.1 \
+  --certificate-identity https://github.com/yosrkharrat/Nona/.github/workflows/release.yml@refs/tags/v0.2.1 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
 # Its build provenance and SBOM (needs the GitHub CLI)
-gh attestation verify oci://ghcr.io/yosrkharrat/nona:0.2.0 --repo yosrkharrat/Nona --signer-workflow yosrkharrat/Nona/.github/workflows/release.yml --source-ref refs/tags/v0.2.0
-gh attestation verify oci://ghcr.io/yosrkharrat/nona:0.2.0 --repo yosrkharrat/Nona --signer-workflow yosrkharrat/Nona/.github/workflows/release.yml --source-ref refs/tags/v0.2.0 --predicate-type https://cyclonedx.org/bom
+gh attestation verify oci://ghcr.io/yosrkharrat/nona:0.2.1 --repo yosrkharrat/Nona --signer-workflow yosrkharrat/Nona/.github/workflows/release.yml --source-ref refs/tags/v0.2.1
+gh attestation verify oci://ghcr.io/yosrkharrat/nona:0.2.1 --repo yosrkharrat/Nona --signer-workflow yosrkharrat/Nona/.github/workflows/release.yml --source-ref refs/tags/v0.2.1 --predicate-type https://cyclonedx.org/bom
 
 # A wheel from PyPI
-pip download "nona-proxy==0.2.0" --no-deps --dest dist/
-gh attestation verify dist/nona_proxy-0.2.0-py3-none-any.whl --repo yosrkharrat/Nona --signer-workflow yosrkharrat/Nona/.github/workflows/release.yml --source-ref refs/tags/v0.2.0
+pip download "nona-proxy==0.2.1" --no-deps --dest dist/
+gh attestation verify dist/nona_proxy-0.2.1-py3-none-any.whl --repo yosrkharrat/Nona --signer-workflow yosrkharrat/Nona/.github/workflows/release.yml --source-ref refs/tags/v0.2.1
 ```
 
 Pin the workflow and the tag, as above: `--repo` alone would also accept an attestation made by any other
@@ -206,10 +206,9 @@ v0.1 was built in measured slices, each one working end to end and moving a benc
 
 1. Numbers on conversations written by people outside the project
    ([#226](https://github.com/yosrkharrat/Nona/issues/226)).
-2. Throughput: several messages in one model call ([#166](https://github.com/yosrkharrat/Nona/issues/166)).
-3. The name leaks ([#83](https://github.com/yosrkharrat/Nona/issues/83),
-   [#82](https://github.com/yosrkharrat/Nona/issues/82)) and the dates read as phones
-   ([#105](https://github.com/yosrkharrat/Nona/issues/105)).
+2. The lowercase name parts that leak ([#83](https://github.com/yosrkharrat/Nona/issues/83)).
+3. Throughput: the messages of several requests in one model call
+   ([#166](https://github.com/yosrkharrat/Nona/issues/166)); those of one request already are.
 
 Later, if a number or a user asks for it: encrypted Redis sessions ([ADR-0006](docs/adr/0006-encrypted-session-store.md)), tool calls, ONNX int8, Helm chart, TypeScript client, MCP server
 
