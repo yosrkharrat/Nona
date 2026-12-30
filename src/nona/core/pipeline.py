@@ -61,6 +61,9 @@ name that the others don't hold (`_apart`, #82), as the last step before pseudon
 change, only the separators are written as they are. The span as found stays a known form, and still spreads
 the words it was vouched for.
 
+The lowercase family name right after a person (`Mootez ben salah`), which the model often misses, is masked
+on its own where nothing covers it (`_with_family_names`, #83).
+
 Fail closed (ADR-0003): if any recognizer raises, `anonymize` raises `DetectorError` and returns nothing.
 A partly masked text is never produced, so a caller can't forward it by mistake.
 """
@@ -74,7 +77,7 @@ import os
 import re
 from bisect import bisect_left, bisect_right
 from collections import Counter
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from collections.abc import Mapping as AbcMapping
 from typing import TypedDict
 
@@ -103,6 +106,7 @@ from nona.core.recognizers.ner import (
     BATCH_TEXTS,
     NER,
     NerRecognizer,
+    family_after,
     first_name_at,
     place_or_org,
     size,
@@ -341,6 +345,24 @@ def _as_people(
             if fits:
                 s = Span(s.start, s.end, EntityType.PERSON, s.score, s.detector)
         out.append(s)
+    return out
+
+
+def _with_family_names(text: str, spans: list[Span], allowed: Collection[str]) -> list[Span]:
+    """`spans` (resolved: sorted, apart), and the lowercase family name right after each person where no span
+    covers it (#83, `family_after`): `Mootez` + `ben zghal`. A piece (`core/linking.py`): masked on its own,
+    it links to no one and is never searched for, so it can't merge two people of one family, and restore
+    writes back what was there even when the word is no name. It only covers what was in clear."""
+    out: list[Span] = []
+    for i, span in enumerate(spans):
+        out.append(span)
+        if span.type is not EntityType.PERSON or span.detector == PIECE_DETECTOR:
+            continue
+        family = family_after(text, span.end)
+        if family is None or (i + 1 < len(spans) and spans[i + 1].start < family[1]):
+            continue
+        if " ".join(text[slice(*family)].casefold().split()) not in allowed:
+            out.append(Span(*family, EntityType.PERSON, span.score, PIECE_DETECTOR))
     return out
 
 
@@ -618,6 +640,7 @@ class Nona:
                 masked = [s for s in written if self._policies.get(s.type) is not Policy.KEEP]
                 spans = _and_as_written(text, spans, masked)
             spans, span_seeds, whole = _apart(text, spans, span_seeds)
+            spans = _with_family_names(read, spans, self._allowed)
             keep = {s for s in spans if self._policies.get(s.type) is Policy.KEEP}
             widened, dropped = _never_before_a_digit(text, spans, keep)
             if not widened:

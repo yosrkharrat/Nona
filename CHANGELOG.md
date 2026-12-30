@@ -6,6 +6,17 @@ workflow checks before it builds anything.
 
 ## [Unreleased]
 
+### Fixed
+- A family name in lowercase right after a person's name was often sent, and the first name with it:
+  `m3a Mootez ben salah` went out as `m3a Mootez PERSON_1`. After a name, `ben` and a word, or a surname from
+  Nona's lists, is masked now, and a first name that the model is unsure of is kept when such a family name
+  follows it ([#83](https://github.com/yosrkharrat/Nona/issues/83)). With the real model, on 336 generated
+  sentences with seven first names and eight family names, part of the name was sent in 104; it is 28 now. Most
+  of those left are surnames that aren't listed and have no `ben` (`Sami zghal`). The family name gets a placeholder of its own
+  (`PERSON_1 PERSON_2`), new at each mention, so that it can't merge two people of one family. Known cost: the
+  French filler `ben` after a name (`Sami ben alors` is `PERSON_1 PERSON_2`), restored as written. Dev counts
+  are unchanged.
+
 ### Changed
 - The NER model reads the new short messages of a request together, up to 8 per call, instead of one by one
   ([#166](https://github.com/yosrkharrat/Nona/issues/166), first step). On an Apple M4, detection takes about a

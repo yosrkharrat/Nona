@@ -873,3 +873,60 @@ def test_a_letter_that_nfc_writes_with_two_characters_keeps_the_offsets() -> Non
     assert origin is not None
     assert len(origin) == len(read) + 1
     assert text[origin[5] : origin[read.index(" ici")]] == "Ka\u0958\u0301"
+
+
+# ------------------------------------------------------ a family name in lowercase after a name (#83)
+
+
+@pytest.mark.parametrize(
+    ("text", "found", "expected"),
+    [
+        # what the real model gives, or close: the whole name unsure, or taken for a place
+        ("m3a Mootez ben salah", {"Mootez ben salah": ("person", 0.45)}, "m3a PERSON_1 PERSON_2"),
+        ("vu Mootez ben zghal", {"Mootez ben zghal": ("location", 0.35)}, "vu PERSON_1 PERSON_2"),
+        ("m3a Mootez ben zghal", {"Mootez": ("person", 0.9)}, "m3a PERSON_1 PERSON_2"),
+        ("m3a Mootez trabelsi", {"Mootez": ("person", 0.9)}, "m3a PERSON_1 PERSON_2"),
+        ("m3a Mootez ben héla", {"Mootez": ("person", 0.9)}, "m3a PERSON_1 PERSON_2"),
+        # everyday words after a name
+        ("m3a Sami fel bureau", {"Sami": ("person", 0.9)}, "m3a PERSON_1 fel bureau"),
+        ("Sami barcha", {"Sami": ("person", 0.9)}, "PERSON_1 barcha"),
+        ("Mariem bent khalti jet", {"Mariem": ("person", 0.9)}, "PERSON_1 bent khalti jet"),
+        ("Paul bent down", {"Paul": ("person", 0.9)}, "PERSON_1 bent down"),
+        ("Sami ben@example", {"Sami": ("person", 0.9)}, "PERSON_1 ben@example"),
+        # the known cost: `ben`, the French filler
+        ("Sami ben alors tu viens ?", {"Sami": ("person", 0.9)}, "PERSON_1 PERSON_2 tu viens ?"),
+    ],
+)
+def test_a_lowercase_family_name_after_a_name(
+    text: str, found: dict[str, tuple[str, float]], expected: str
+) -> None:
+    for written in (text, nfd(text)):
+        result = pipeline(found).anonymize(written)
+        assert result.text == unicodedata.normalize("NFD" if written != text else "NFC", expected)
+        assert Nona.restore(result.text, result.mapping) == written
+
+
+def test_a_long_name_found_once_does_not_hide_the_short_one_later() -> None:
+    """Masked as one long span, `Mootez` alone would never become a known form."""
+    texts = ["m3a Mootez ben zghal", "Mootez ben zghal jawebni", "chnowa rajja3 Mootez"]
+    nona = per_message(
+        {
+            texts[0]: [("Mootez ben zghal", "person", 0.4)],
+            texts[1]: [("Mootez", "person", 0.6)],
+            texts[2]: [],
+        }
+    )
+    assert "Mootez" not in " ".join(nona.anonymize_messages(texts).texts)
+
+
+def test_a_family_name_never_merges_two_people() -> None:
+    first, second = "Bonjour, je suis Karim Trabelsi", "Rdv m3a Mootez trabelsi ghodwa"
+    nona = per_message({first: [("Karim Trabelsi", "person", 0.9)], second: [("Mootez", "person", 0.9)]})
+    result = nona.anonymize_messages([first, second])
+    assert [Nona.restore(t, result.mapping) for t in result.texts] == [first, second]
+
+
+def test_an_allowed_family_name_stays() -> None:
+    model = fake({"Mootez": ("person", 0.9)})
+    nona = Nona([*default_recognizers(), NerRecognizer(model)], allowlist=["ben zghal"])
+    assert nona.anonymize("m3a Mootez ben zghal").text == "m3a PERSON_1 ben zghal"
