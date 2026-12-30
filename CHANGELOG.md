@@ -20,6 +20,10 @@ workflow checks before it builds anything.
   A first name found this way links to an earlier person of that first name, as a bare one does: after
   `Mootez Jaouadi`, `Mootez ben zghal` is restored as `Mootez Jaouadi ben zghal`. Dev counts are unchanged.
 
+### Changed
+- Dates right after `nhar` (day) and ranges of years right after `sna` (year) are let through too: `nhar
+  27-12-2026`, `sna 2024-2025` ([#105](https://github.com/yosrkharrat/Nona/issues/105)).
+
 ## [0.2.1] - 2026-12-30
 
 ### Fixed

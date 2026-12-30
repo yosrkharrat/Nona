@@ -97,14 +97,15 @@ _CALENDAR = re.compile(
     rf"|(?P<since>{_NEAR}) ?[{_DASH}/] ?(?P<until>{_NEAR}))"
 )
 # Right before the date, on the same line, on the normalized view. Not `au`, `sur le`, `me on`: a number is
-# called that way (`appelle-moi au …`, `reach me on …`, `كلمني في …`).
+# called that way (`appelle-moi au …`, `reach me on …`, `كلمني في …`). `nhar` (day) and `sna` (year) before a
+# date are never about a phone: the owner's word, a native speaker (2026-12-30).
 _DATE_WORD = re.compile(
     r"(?<!\w)(?:(?<!sur )le|du|d[èe]s|depuis|avant|apr[èe]s|dat[ée]e?s?"
     r"|rdv|rendez-vous|[ée]ch[ée]ances?|deadline"
     r"|ann[ée]es?|scolaire|universitaire|saisons?|exercice|p[ée]riode|budget|promo(?:tion)?|en|entre"
     r"|(?:lun|mar|mercre|jeu|vendre|same)di|dimanche|since|until|before|after|years?|seasons?"
     r"|(?<!me )(?<!us )(?<!him )(?<!her )(?<!them )on|(?:mon|tues|wednes|thurs|fri|satur|sun)day"
-    r"|يوم|بتاريخ|تاريخ|التاريخ|سنة|السنة|الدراسية|عام|موسم|الموسم|منذ|قبل|بعد)[ \t:(\[]*\Z"
+    r"|nhar|sna|يوم|بتاريخ|تاريخ|التاريخ|سنة|السنة|الدراسية|عام|موسم|الموسم|منذ|قبل|بعد)[ \t:(\[]*\Z"
 )
 _AND_DATE = re.compile(r"[)\] \t]*(?:au|à|to|until|الى|إلى)[ \t(\[]*")
 # Anywhere in the message: then every date stays masked.
