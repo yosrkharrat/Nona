@@ -1019,3 +1019,32 @@ def test_a_value_read_without_its_label_is_not_taken_for_a_date(message: dict[st
     texts = Nona().anonymize_messages(request_texts({"model": "m", "messages": [message]})).texts
     assert "PHONE_1" in " ".join(texts)
     assert not any("20-12-2026" in t for t in texts)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("le 20-12-2026 puis 20-12-2026h", "le PHONE_1 puis PHONE_1h"),
+        ("20-12-2026, puis le 20-12-2026-4242 4242 4242 4242", "PHONE_1, puis le PHONE_1-[CARD]"),
+        ("le 20-12-2026, 192.168.1.10-20-12-2026", "le PHONE_1, IP_ADDRESS_1-PHONE_1"),
+        ("le 2026-12-27, PERSON_1-2026-12-27", "le PHONE_1, PERSON_1-PHONE_1"),
+    ],
+)
+def test_a_date_masked_by_one_search_is_masked_in_the_whole_message(text: str, expected: str) -> None:
+    """The search beside a value or a glued letter sees other numbers than the first (#105)."""
+    assert Nona().anonymize(text).text == expected
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        ("Mon tel (20-12-2026).", "c'est le 20-12-2026", ("Mon tel (PHONE_1).", "c'est le PHONE_1")),
+        ("Mon tel [2024-2025].", "en 2024-2025", ("Mon tel [PHONE_1].", "en PHONE_1")),
+    ],
+)
+def test_a_number_masked_in_brackets_stays_masked_without_them(
+    first: str, second: str, expected: tuple[str, str]
+) -> None:
+    conv = Nona().anonymize_messages([first, second])
+    assert conv.texts == expected
+    assert [Nona.restore(t, conv.mapping) for t in conv.texts] == [first, second]

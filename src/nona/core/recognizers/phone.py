@@ -182,6 +182,12 @@ class PhoneRecognizer:
                 continue
             if phonenumbers.is_valid_number(number) and self._keep(number):
                 found[(m.start(), m.end())] = None
+        # A date starts after its bracket, which libphonenumber takes in: once `(20-12-2026` is masked as a
+        # phone, a later `20-12-2026` must be the same value (#105).
+        found = dict.fromkeys(
+            (e - len(doc.text[s:e].lstrip("([ ")), e) if date_shaped(doc.text[s:e]) else (s, e)
+            for s, e in found
+        )
         dates = _dates(doc, sorted(found))
         return [
             to_span(
@@ -194,6 +200,12 @@ class PhoneRecognizer:
             )
             for s, e in sorted(found)
         ]
+
+
+def date_shaped(value: str) -> bool:
+    """Whether a number is written exactly like a date or a range of years (module docstring)."""
+    text = normalize(value).text
+    return bool(text) and _calendar(text, 0, len(text))
 
 
 def _calendar(text: str, start: int, end: int) -> bool:
@@ -212,8 +224,8 @@ def _calendar(text: str, start: int, end: int) -> bool:
 
 
 def _dates(doc: NormalizedDoc, found: Sequence[tuple[int, int]]) -> set[tuple[int, int]]:
-    """The numbers of `found`, in order, that are dates (module docstring). All that look like one, or none:
-    a number masked in one place and written in another would say what its placeholder stands for."""
+    """The numbers of `found`, in order, that are dates (module docstring). All that look like one, or none;
+    `core/pipeline.py` holds the same over its several searches of one message."""
     dates = [(s, e) for s, e in found if _calendar(doc.text, s, e)]
     end = None  # of the date before
     for s, e in dates:
