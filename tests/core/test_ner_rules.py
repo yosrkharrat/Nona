@@ -4,6 +4,7 @@ cue-backed low scores, and the conversation-level corrections in the pipeline. W
 from __future__ import annotations
 
 import re
+import unicodedata
 from itertools import pairwise, permutations
 
 import pytest
@@ -16,7 +17,15 @@ from nona.core.pipeline import _apart
 from nona.core.recognizers import NerPrediction, NerRecognizer, default_recognizers
 from nona.core.recognizers.gazetteer import NAMES
 from nona.core.recognizers.gazetteer_data import NEVER_NAMES, SPEECH_VERBS
-from nona.core.recognizers.ner import arabizi, arabizi_cuts, clean, first_name_at, model_view, never_name
+from nona.core.recognizers.ner import (
+    arabizi,
+    arabizi_cuts,
+    clean,
+    composed,
+    first_name_at,
+    model_view,
+    never_name,
+)
 from nona.core.resolver import resolve
 from nona.core.types import Span
 from tests.core.test_ner import FakeModel
@@ -791,3 +800,76 @@ def test_people_cut_apart_restore_exactly() -> None:
     nona = per_message({texts[0]: [("Sami & Ali & Mariem", "person", 0.9)], texts[1]: []})
     result = nona.anonymize_messages(texts)
     assert Nona.restore(result.texts[0], result.mapping) == texts[0]
+
+
+# ------------------------------------------------------------- accents written as combining marks (NFD, #242)
+
+
+def nfd(text: str) -> str:
+    return unicodedata.normalize("NFD", text)
+
+
+@pytest.mark.parametrize(
+    "name", ["Hélène", "Mélanie Trabelsi", "Éléonore", "Maïté", "CÉCILE", "أمين", "Sami"]
+)
+@pytest.mark.parametrize("found", [("person", 0.9), ("person", 0.3), ("location", 0.8)])
+def test_decomposed_accents_are_masked_like_composed_ones(name: str, found: tuple[str, float]) -> None:
+    """`Hélène Trabelsi` was sent as `HélèPERSON_1`: cut at `le`, a stopword between two marks."""
+    text = f"m3a {name} ghodwa"
+    nona = pipeline({name: found})  # the fake model, like the real one, knows the composed form only
+    assert nona.anonymize(nfd(text)).text == nona.anonymize(text).text == "m3a PERSON_1 ghodwa"
+
+
+def test_an_accent_before_its_letter_does_not_hide_the_capital() -> None:
+    """Some PDF copies put it there: a low score needs a capital, which must be read past the accent."""
+    result = pipeline({"\u0301Eric Zorgval": ("person", 0.3)}).anonymize("m3a \u0301Eric Zorgval ghodwa")
+    assert result.text == "m3a \u0301PERSON_1 ghodwa"
+    spans = clean("\u0301Eric Zorgval", 0, 13)
+    assert spans == [(1, 13)]
+
+
+def test_a_decomposed_name_restores_as_written() -> None:
+    text = nfd("Avec Hélène demain, Zoé aussi")
+    result = pipeline({"Hélène": ("person", 0.9), "Zoé": ("person", 0.9)}).anonymize(text)
+    assert result.text == "Avec PERSON_1 demain, PERSON_2 aussi"
+    assert Nona.restore(result.text, result.mapping) == text
+
+
+@given(st.text(st.sampled_from("aeé\u0301\u0308\u0332\u064b\u0654\u0627 3كس,"), max_size=30))
+def test_composed_text_maps_back_to_whole_letters(text: str) -> None:
+    read, origin = composed(text)
+    if origin is None:
+        assert read == text
+        return
+    assert len(origin) == len(read) + 1
+    assert (origin[-1], sorted(set(origin))) == (len(text), origin)
+    for i, c in enumerate(read):
+        written = text[origin[i] : origin[i + 1]]
+        assert written == c or unicodedata.normalize("NFD", written)[0] == unicodedata.normalize("NFD", c)[0]
+
+
+def test_two_people_with_decomposed_accents_are_cut_apart() -> None:
+    """#82 and #242 together: the first name is read whole, marks included."""
+    text = nfd("Bonjour Zoé & Hélène, merci")
+    result = pipeline({"Zoé & Hélène": ("person", 0.9)}).anonymize(text)
+    assert (
+        result.text
+        == pipeline({"Zoé & Hélène": ("person", 0.9)}).anonymize("Bonjour Zoé & Hélène, merci").text
+    )
+    assert Nona.restore(result.text, result.mapping) == text
+
+
+def test_a_lone_decomposed_accent_does_not_drop_a_place() -> None:
+    """`à` is one letter outside ASCII, composed or not: the span isn't lowercase Latin text."""
+    text = "نمشي à قربص غدوة"
+    nona = pipeline({"à قربص": ("location", 0.9)})
+    assert "قربص" not in nona.anonymize(text).text
+    assert "قربص" not in nona.anonymize(nfd(text)).text
+
+
+def test_a_letter_that_nfc_writes_with_two_characters_keeps_the_offsets() -> None:
+    text = "avec Ka\u0958\u0301 ici"
+    read, origin = composed(text)
+    assert origin is not None
+    assert len(origin) == len(read) + 1
+    assert text[origin[5] : origin[read.index(" ici")]] == "Ka\u0958\u0301"

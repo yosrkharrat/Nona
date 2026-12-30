@@ -15,12 +15,21 @@ workflow checks before it builds anything.
   defines `predict_batch`.
 
 ### Fixed
+- A name was often sent in part when its accents were written as separate characters (NFD, as in macOS file
+  names and text copied from some PDFs): `Bonjour, je suis Hélène Trabelsi` went out as `Bonjour, je suis Hélène
+  PERSON_1`. The NER model splits words at those characters; it now reads the letters with their accents
+  (and the Arabic hamza) joined, and the text is masked and restored as written. On 84 generated sentences
+  with accented names, part of the name was sent in 44; it is 2 now, as with ordinary accents
+  ([#242](https://github.com/yosrkharrat/Nona/issues/242)). Dev counts are unchanged.
 - Two people that the NER model returns as one name with `&` or `+` between them had one placeholder: after `Hi
   Ali & Ines`, the message `Ines a répondu` was sent as `PERSON_1 a répondu` and restored as `Ali & Ines a
   répondu`. They are `PERSON_1 & PERSON_2` now, when each starts with its own first name from Nona's lists
   ([#82](https://github.com/yosrkharrat/Nona/issues/82)). The separator is sent as written; nothing else that
   was masked is. Otherwise they still share a placeholder: a first name that isn't listed, or a line break, a
-  comma or a word between them (`Sami chaf Ali`). Dev counts are unchanged.
+  comma or a word between them (`Sami chaf Ali`). Known limits, none of which sends a masked value in clear:
+  after `Mohamed Ali`, the text `Mohamed & Ali` has one placeholder twice and is restored as `Mohamed Ali &
+  Mohamed Ali`; after `nour & amal`, both words are masked in later messages, also as ordinary words; after
+  `Sami, & Ali`, a later `Sami` is restored as `Sami,`. Dev counts are unchanged.
 
 ## [0.2.0] - 2026-12-30
 

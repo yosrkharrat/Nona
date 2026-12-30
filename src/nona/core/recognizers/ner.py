@@ -9,6 +9,8 @@ What this layer adds on top of the model:
 - **The original text**, not the normalized view: normalizing folds case, and capitals are the model's best
   cue. Offsets are then original offsets already. One change is made, offset for offset (the de-Arabizi'd
   view, below).
+- **Accents.** The model reads them joined to their letter (`composed`, #242), and its offsets are mapped
+  back: the rules below, and the spans, are on the text as written.
 - **Windows.** A model reads a bounded number of words (GLiNER: `max_len`, 384) and silently ignores the
   rest, so a name in the signature of a long email would leak. Long texts are cut into windows of at most
   `max_words` words that overlap by `overlap_words`, so a name cut by one window is whole in the next. Words
@@ -63,6 +65,7 @@ from __future__ import annotations
 import copy
 import functools
 import re
+import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from typing import NamedTuple, Protocol, cast
 
@@ -98,10 +101,19 @@ LABELS: Mapping[str, EntityType] = {
 # non-space character. Windows count words this way so they fit what the model reads.
 _MODEL_WORD = re.compile(r"\w+(?:[-_]\w+)*|\S")
 # A word inside a span: letters and digits with their marks, joined by an apostrophe or a hyphen. Dots and
-# commas separate, so a glued `Dr.Sami` gives `Dr` then `Sami`.
-_MARKS = "\u0610-\u061a\u0640\u064b-\u065f\u0670"
-_SPAN_WORD = re.compile(rf"[\w{_MARKS}]+(?:['\u2019-][\w{_MARKS}]+)*")
-_ARABIC_MARK = re.compile(rf"[{_MARKS}]")
+# commas separate, so a glued `Dr.Sami` gives `Dr` then `Sami`. The Latin accents too: written as combining
+# marks (NFD), they cut `Hélène` into `He`, `le`, `ne`, and the span at `le`, a stopword (#242). Never
+# first in a word, or its capital would not be seen.
+_ARABIC_MARKS = "\u0610-\u061a\u0640\u064b-\u065f\u0670"
+_MARKS = "\u0300-\u036f" + _ARABIC_MARKS
+_WORD_PART = rf"[\w{_ARABIC_MARKS}][\w{_MARKS}]*"
+_SPAN_WORD = re.compile(rf"{_WORD_PART}(?:['\u2019-]{_WORD_PART})*")
+_ARABIC_MARK = re.compile(rf"[{_ARABIC_MARKS}]")
+_COMBINING = (
+    "\u0300-\u036f\u0653-\u0655"  # marks that join a letter: the accents, the Arabic maddah and hamza
+)
+_ACCENTED = re.compile(rf"[^\W\d_][{_COMBINING}]+")
+_LEFT_OVER = re.compile(rf"[{_COMBINING}]")
 
 # The de-Arabizi'd view: each Arabizi digit becomes one letter, so offsets are unchanged.
 _ARABIZI_LETTER = {"2": "a", "3": "a", "5": "k", "7": "h", "9": "q"}
@@ -154,7 +166,7 @@ _GAP = re.compile(r"[ \t]+")
 # French and English ordinals (`2eme`, `2nd`): cut like Arabizi words, but not masked again. Not `er`, `em`,
 # `rd` or `nd` after a 3, which Darija words are (`5er`, `3em`, `3rd` "offer", `3nd` "at").
 _ORDINAL = re.compile(r"\d+(?:emes?|iemes?|iems?|ndes?)|2nds?|[579]ths?", re.IGNORECASE)
-RULES_VERSION = 17  # part of the fingerprint: bump it when cleaning or typing changes, so cached spans go
+RULES_VERSION = 18  # part of the fingerprint: bump it when cleaning or typing changes, so cached spans go
 
 
 # One model call reads at most this many texts and, counting each as long as the longest, this size (#166,
@@ -242,11 +254,11 @@ class NerRecognizer:
     def ahead(self, texts: Iterable[str]) -> NerRecognizer:
         """This recognizer, with the model's predictions on `texts` already made, in batches."""
         ready = copy.copy(self)
-        ready._read = self._predict(view for text in texts for _, view in self._windows(text))
+        ready._read = self._predict(view for text in texts for _, view in self._windows(composed(text)[0]))
         return ready
 
     def _windows(self, text: str) -> list[tuple[int, str]]:
-        """Where each window of `text` starts, and what the model reads there."""
+        """Where each window of `text` (`composed`) starts, and what the model reads there."""
         view = model_view(text)
         return [(a, view[a:b]) for a, b in windows(text, self._model.max_words, self._overlap)]
 
@@ -274,7 +286,8 @@ class NerRecognizer:
         pieces: set[tuple[int, int, EntityType]] = set()  # uncued low spans, kept only once joined
         high: set[tuple[int, int, EntityType]] = set()  # spans at the threshold or above: always kept
         remasked: set[tuple[int, int, EntityType]] = set()  # Arabizi words masked again: kept, never joined
-        views = self._windows(text)
+        read, origin = composed(text)
+        views = self._windows(read)
         rest = self._predict(view for _, view in views if view not in self._read)
         for w_start, view in views:
             for p in rest[view] if view in rest else self._read[view]:
@@ -282,6 +295,8 @@ class NerRecognizer:
                 if etype is None or p.score < self._cued or not 0 <= p.start < p.end <= len(view):
                     continue
                 start, end = w_start + p.start, w_start + p.end
+                if origin is not None:
+                    start, end = origin[start], origin[end]
                 if etype is not EntityType.PERSON and places is None:
                     places = [doc.to_original(s, e) for s, e, _ in cities(doc)]
                 low = p.score < self._threshold
@@ -395,6 +410,24 @@ def batched(texts: Iterable[str]) -> list[list[str]]:
         else:
             groups.append([text])
     return groups
+
+
+def composed(text: str) -> tuple[str, list[int] | None]:
+    """`text` with each accent written as a combining mark (NFD) joined to its letter, or dropped when no such
+    letter exists, and the original offset of each character and of the end; `None` when nothing changes. The
+    model splits words at those marks: it read `Hélène` as five words, and missed the name (#242)."""
+    out: list[str] = []
+    origin: list[int] = []
+    pos = 0
+    for m in _ACCENTED.finditer(text):
+        letter = _LEFT_OVER.sub("", unicodedata.normalize("NFC", m.group()))
+        # one character for one letter: NFC spells a few Indic and Hebrew ones with two
+        out += [text[pos : m.start()], letter if len(letter) == 1 else m.group()[0]]
+        origin += [*range(pos, m.start()), *([m.start()] * len(out[-1]))]
+        pos = m.end()
+    if not out:
+        return text, None
+    return "".join(out) + text[pos:], [*origin, *range(pos, len(text) + 1)]
 
 
 def model_view(text: str) -> str:
@@ -602,7 +635,11 @@ def retype(
     cued = _person_cue(text, cue_at) or _person_cue(text, start) or leading
     if etype is EntityType.LOCATION and cued:
         return EntityType.PERSON
-    if etype is EntityType.LOCATION and any(_latin(c) for c in surface) and surface == surface.lower():
+    if (
+        etype is EntityType.LOCATION
+        and any(_latin(c) for c in composed(surface)[0])
+        and surface == surface.lower()
+    ):
         return None
     return etype
 
