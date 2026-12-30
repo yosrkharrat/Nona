@@ -4,6 +4,7 @@ cue-backed low scores, and the conversation-level corrections in the pipeline. W
 from __future__ import annotations
 
 import re
+import unicodedata
 
 import pytest
 from hypothesis import given
@@ -14,7 +15,7 @@ from nona.core.canonical import ABD_PREFIXES, PARTICLES, canonical_tokens
 from nona.core.recognizers import NerPrediction, NerRecognizer, default_recognizers
 from nona.core.recognizers.gazetteer import NAMES
 from nona.core.recognizers.gazetteer_data import NEVER_NAMES, SPEECH_VERBS
-from nona.core.recognizers.ner import arabizi, arabizi_cuts, clean, model_view, never_name
+from nona.core.recognizers.ner import arabizi, arabizi_cuts, clean, composed, model_view, never_name
 from nona.core.resolver import resolve
 from nona.core.types import Span
 from tests.core.test_ner import FakeModel
@@ -655,3 +656,41 @@ def test_a_model_span_on_an_arabic_common_word_name_is_still_retyped(text: str) 
 def test_a_place_after_a_speech_verb_or_kinship_word_stays_a_place(text: str, place: str) -> None:
     """Reviews of #97: the #50 cues aren't person cues for the model; a place often follows them."""
     assert all(t is not EntityType.PERSON for _, t, _ in detect({place: ("location", 0.9)}, text))
+
+
+# ------------------------------------------------------------- accents written as combining marks (NFD, #242)
+
+
+def nfd(text: str) -> str:
+    return unicodedata.normalize("NFD", text)
+
+
+@pytest.mark.parametrize(
+    "name", ["Hélène", "Mélanie Trabelsi", "Éléonore", "Maïté", "CÉCILE", "أمين", "Sami"]
+)
+@pytest.mark.parametrize("found", [("person", 0.9), ("person", 0.3), ("location", 0.8)])
+def test_decomposed_accents_are_masked_like_composed_ones(name: str, found: tuple[str, float]) -> None:
+    """`Hélène Trabelsi` was sent as `HélèPERSON_1`: cut at `le`, a stopword between two marks."""
+    text = f"m3a {name} ghodwa"
+    nona = pipeline({name: found})  # the fake model, like the real one, knows the composed form only
+    assert nona.anonymize(nfd(text)).text == nona.anonymize(text).text == "m3a PERSON_1 ghodwa"
+
+
+def test_a_decomposed_name_restores_as_written() -> None:
+    text = nfd("Avec Hélène demain, Zoé aussi")
+    result = pipeline({"Hélène": ("person", 0.9), "Zoé": ("person", 0.9)}).anonymize(text)
+    assert result.text == "Avec PERSON_1 demain, PERSON_2 aussi"
+    assert Nona.restore(result.text, result.mapping) == text
+
+
+@given(st.text(st.sampled_from("aeé\u0301\u0308\u0332\u064b\u0654\u0627 3كس,"), max_size=30))
+def test_composed_text_maps_back_to_whole_letters(text: str) -> None:
+    read, origin = composed(text)
+    if origin is None:
+        assert read == text
+        return
+    assert len(origin) == len(read) + 1
+    assert (origin[-1], sorted(set(origin))) == (len(text), origin)
+    for i, c in enumerate(read):
+        written = text[origin[i] : origin[i + 1]]
+        assert written == c or unicodedata.normalize("NFD", written)[0] == unicodedata.normalize("NFD", c)[0]

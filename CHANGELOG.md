@@ -14,6 +14,14 @@ workflow checks before it builds anything.
   `nona.detect` span. A caller's own `NerModel` is read one message at a time, as before, unless its class
   defines `predict_batch`.
 
+### Fixed
+- A name was often sent in part when its accents were written as separate characters (NFD, as in macOS file
+  names and text copied from some PDFs): `Bonjour, je suis Hélène Trabelsi` went out as `Bonjour, je suis Hélène
+  PERSON_1`. The NER model splits words at those characters; it now reads the letters with their accents
+  (and the Arabic hamza) joined, and the text is masked and restored as written. On 84 generated sentences with accented names, part
+  of the name was sent in 44; it is 2 now, as with ordinary accents
+  ([#242](https://github.com/yosrkharrat/Nona/issues/242)). Dev counts are unchanged.
+
 ## [0.2.0] - 2026-12-30
 
 ### Added
