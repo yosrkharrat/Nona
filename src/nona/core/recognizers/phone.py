@@ -25,7 +25,14 @@ comes right after an order cue (`commande`, `réf`, `order`, `facture`…), with
 default threshold. A dot counts only glued to an abbreviation (`réf.`, `cmd.`): a full stop ends the
 sentence, and in `…la commande. 22123456 est mon whatsapp` the number is a phone.
 
-Every limit is on purpose, as a leak costs more than over-masking:
+**A date is lowered the same way** (#105): `2026-12-27`, `27.12.2026` and `2024-2025` are valid Tunisian
+numbers. Only a real calendar date with the same separator twice, or two years in order, from 2000 to 2049
+(`né le 27-05-1987` stays masked), and only when no phone word (`tel`, `numéro`, `phone`, `رقم`, `+216`…) is
+anywhere in the message. Then a number written like that is a date; the owner accepted that a phone written
+exactly like one, in a message without such a word, is sent (2026-12-30). Lowered, not dropped: a phone right
+beside a date is still found.
+
+Every limit of the order cue is on purpose, as a leak costs more than over-masking:
 - the cue must be adjacent: `envoie la facture au 22 123 456` is a phone number;
 - grouped digits (`22 123 456`, `22.123.456`) are how people write phones, never lowered;
 - a cue doesn't reach across a line break;
@@ -42,7 +49,8 @@ from collections.abc import Iterator, Sequence
 
 import phonenumbers
 
-from nona.core.normalize import NormalizedDoc
+from nona.core.boundaries import BLANK
+from nona.core.normalize import NormalizedDoc, normalize
 from nona.core.recognizers.span import to_span
 from nona.core.types import EntityType, Span
 
@@ -77,6 +85,21 @@ _MONTH, _DAY, _YEAR = "(?:0[1-9]|1[0-2])", "(?:0[1-9]|[12][0-9]|3[01])", "(?:19|
 _DATE = rf"(?:{_YEAR}[ .]?{_MONTH}[ .]?{_DAY}|{_DAY}[ .]?{_MONTH}[ .]?{_YEAR})"
 DATE_RANGE = re.compile(rf"(?<![0-9])(?P<left>{_DATE})[-\u2010\u2212]+(?={_DATE}(?![0-9]))")
 
+# A date with the same separator twice, or two years in order (#105, module docstring).
+_DASH = r"\-\u2010-\u2015\u2212"
+_NEAR = "20[0-4][0-9]"
+_CALENDAR = re.compile(
+    rf"[(\[ ]*(?:{_NEAR}(?P<iso>[{_DASH}.]){_MONTH}(?P=iso){_DAY}"
+    rf"|{_DAY}(?P<day>[{_DASH}.]){_MONTH}(?P=day){_NEAR}"
+    rf"|(?P<since>{_NEAR}) ?[{_DASH}/] ?(?P<until>{_NEAR}))"
+)
+# Matched on the normalized view. Written also inside a key (`num_tel`, `phoneNumber`) and in the plural. A
+# word missing here can only send a phone that is written exactly like a date.
+_PHONE_WORD = re.compile(
+    r"(?<![^\W\d_])(?:t[ée]l(?:s|[ée]\w*)?|tlf|num|num[ée]ros?|numbers?|nomrou|mobiles?|portables?|fixe|fax|sms"
+    r"|cell|viber|joignable)(?![^\W\d_])|phone|gsm|whatsapp|n°|(?<![^\W\d_])no\.? ?(?=\d)|رقم|هاتف|نومرو"
+    r"|\+ ?\d|(?<!\d)00216"
+)
 
 DEFAULT_REGIONS = ("TN", "FR")
 
@@ -145,9 +168,29 @@ class PhoneRecognizer:
                 continue
             if phonenumbers.is_valid_number(number) and self._keep(number):
                 found[(m.start(), m.end())] = None
+        dates = {(s, e) for s, e in found if _calendar(doc.text, s, e)}
+        # On the original text: the second pass blanks the word of `tel22123456`.
+        if dates and _PHONE_WORD.search(normalize(doc.original).text):
+            dates.clear()
         return [
-            to_span(doc, s, e, EntityType.PHONE, _score(doc.text, s, e), self.name) for s, e in sorted(found)
+            to_span(
+                doc,
+                s,
+                e,
+                EntityType.PHONE,
+                CUE_SCORE if (s, e) in dates else _score(doc.text, s, e),
+                self.name,
+            )
+            for s, e in sorted(found)
         ]
+
+
+def _calendar(text: str, start: int, end: int) -> bool:
+    """A date or a range of years, with no glued word the second pass blanked on either side."""
+    m = _CALENDAR.fullmatch(text, start, end)
+    if m is None or (m["since"] or "") > (m["until"] or ""):
+        return False
+    return BLANK not in (text[start - 1 : start], text[end : end + 1])
 
 
 def _amount_sign(c: str) -> bool:

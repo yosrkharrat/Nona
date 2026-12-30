@@ -14,6 +14,14 @@ workflow checks before it builds anything.
   `nona.detect` span. A caller's own `NerModel` is read one message at a time, as before, unless its class
   defines `predict_batch`.
 
+- Dates and ranges of years are no longer masked as phone numbers: `2026-12-27`, `27-12-2026`, `27.12.2026`,
+  `2024-2025` ([#105](https://github.com/yosrkharrat/Nona/issues/105)). Only from 2000 to 2049, and only when the
+  message holds no phone word (`tel`, `numéro`, `phone`, `whatsapp`, `رقم`, `هاتف`, `+216`…): with one, they stay
+  masked, also after a line break or in a table. **This sends some numbers that were masked before**: a phone
+  written exactly like a date in a message with no such word (`Sami Trabelsi, 20-12-2026`), also when the
+  question was in the message before, or when the same number was masked in another format; and a birth date
+  from 2000 on. `20261227`, `27 12 2026` and `27/12/2026` are read as before. Dev counts are unchanged.
+
 ### Fixed
 - Two people that the NER model returns as one name with `&` or `+` between them had one placeholder: after `Hi
   Ali & Ines`, the message `Ines a répondu` was sent as `PERSON_1 a répondu` and restored as `Ali & Ines a

@@ -959,3 +959,29 @@ def test_a_name_glued_to_digits_round_trips() -> None:
     text = "Mme Ìfẹ́12 a appelé"
     result = nona.anonymize(text)
     assert nona.restore(result.text, result.mapping) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("2026-12-27 22 123 456", "2026-12-27 PHONE_1"),
+        ("2024-2025 22 123 456", "2024-2025 PHONE_1"),
+        ("22 123 456 2024-2025", "PHONE_1 2024-2025"),
+        ("98 100 004 2026-12-27 22 123 456", "PHONE_1 2026-12-27 PHONE_2"),
+        ("98100004-27.12.2026", "PHONE_1-27.12.2026"),
+        ("4242 4242 4242 4242 2026-12-27", "[CARD] 2026-12-27"),
+        ("CIN 07311842 délivrée le 27-12-2020", "CIN NATIONAL_ID_1 délivrée le 27-12-2020"),
+        ("tel20-12-2026", "telPHONE_1"),  # the glued word is blanked, and may be a cue: still masked
+        ("tel98100004 20-12-2026", "telPHONE_1 PHONE_2"),
+        ("20-12-2026abc", "PHONE_1abc"),
+        ("rapport2026-12-27.pdf", "rapportPHONE_1.pdf"),
+    ],
+)
+def test_a_date_beside_a_value_hides_neither(text: str, expected: str) -> None:
+    """#105: the date is reported with a low score, not dropped, so the phone next to it is still found."""
+    assert Nona().anonymize(text).text == expected
+
+
+def test_a_number_given_as_a_phone_stays_masked_when_it_comes_back_like_a_date() -> None:
+    conv = Nona().anonymize_messages(["Mon tel : 20-12-2026", "ok, 20-12-2026"])
+    assert conv.texts == ("Mon tel : PHONE_1", "ok, PHONE_1")

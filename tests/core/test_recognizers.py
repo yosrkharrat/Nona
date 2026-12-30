@@ -386,3 +386,75 @@ def test_phone_regions_are_checked_and_reach_the_default_recognizers() -> None:
     assert [uk[s.start : s.end] for s in phone.detect(normalize(uk))] == ["020 7946 0958"]
     (default,) = (r for r in default_recognizers() if EntityType.PHONE in r.supported_types)
     assert default.detect(normalize(uk)) == []
+
+
+# --------------------------------------------------------------------------- phone: dates and years (#105)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "le 2026-12-27",
+        "le 27-12-2026",
+        "le 27.12.2026",
+        "le 2026.12.27",
+        "le 27\u201112\u20112026",  # non-breaking hyphens
+        "2026-12-27 8h",
+        "année 2024-2025",
+        "2024\u20132025",  # en dash
+        "2024 - 2025",
+        "année scolaire 2024/2025",
+        "(2024-2025)",  # libphonenumber's match starts at the bracket
+        "[2026-12-27]",
+        "26.12.2026 / 27.12.2026",
+        "rapport_2026-12-27.pdf",
+        "٢٠٢٦-١٢-٢٧",
+        "du 2026-12-27 au 2027-01-03",
+        "Call me on 2026-12-27",
+        "2026-12-27T14:30",  # never was a phone
+    ],
+)
+def test_a_date_or_a_range_of_years_is_left_as_written(text: str) -> None:
+    assert Nona().anonymize(text).text == text
+    assert {score for _, score in scores(text)} <= {CUE_SCORE}
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # a phone word anywhere in the message
+        ("Tél : 20-12-2026", ["20-12-2026"]),
+        ("tel 2024-2025", ["2024-2025"]),
+        ("Mon numéro est le 20.12.2026", ["20.12.2026"]),
+        ("رقمه ٢٠-١٢-٢٠٢٦", ["٢٠-١٢-٢٠٢٦"]),
+        ("+216 : 20-12-2026", ["20-12-2026"]),
+        ("+216 20-12-2026", ["+216 20-12-2026"]),
+        ("(216) 2024-2025", ["(216) 2024-2025"]),
+        # as phones are written
+        ("le 20261227", ["20261227"]),
+        ("27 12 2026", ["27 12 2026"]),
+        ("2024 2025", ["2024 2025"]),
+        ("2024.2025", ["2024.2025"]),
+        ("20-26-12-27", ["20-26-12-27"]),
+        ("20-122-026", ["20-122-026"]),
+        ("06-01-2026 14", ["06-01-2026 14"]),  # no time: a French mobile may be meant
+        # no date, no range
+        ("20-12.2026", ["20-12.2026"]),
+        ("27-13-2026", ["27-13-2026"]),
+        ("2026-12-32", ["2026-12-32"]),
+        ("2024-2134", ["2024-2134"]),
+        ("2025-2019", ["2025-2019"]),
+        ("né le 27-05-1987", ["27-05-1987"]),  # personal, and masked before
+        ("20-12-2099", ["20-12-2099"]),
+        # a phone word also covers the other numbers, after a line break, in a table or in a key
+        ("Tél : 22 123 456 / 20-12-2026", ["22 123 456", "20-12-2026"]),
+        ("mon numéro\n27-12-2026", ["27-12-2026"]),
+        ("| Téléphone | Nom |\n| 20-12-2026 | Sami |", ["20-12-2026"]),
+        ("20-12-2026 (tel)", ["20-12-2026"]),
+        ('{"phoneNumber": "20-12-2026"}', ["20-12-2026"]),
+        ("num_tel=20-12-2026", ["20-12-2026"]),
+        ("PHONE2: 20-12-2026", ["20-12-2026"]),
+    ],
+)
+def test_what_reads_as_a_date_but_may_be_a_phone(text: str, expected: list[str]) -> None:
+    assert [number for number, score in scores(text) if score == 1.0] == expected

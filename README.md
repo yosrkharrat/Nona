@@ -137,13 +137,16 @@ ready ([bench/data/outside](bench/data/outside/README.md)); there is no number f
   [#219](https://github.com/yosrkharrat/Nona/issues/219), and no fix is planned for them until the benchmark
   shows which ones people really type.
 
-**It masks too much, sometimes.** Some dates and year ranges are read as phone numbers (`2024-2025`,
-[#105](https://github.com/yosrkharrat/Nona/issues/105)).
+**It masks too much, sometimes.** A date or a range of years (`27-12-2026`, `2024-2025`) can be a valid
+Tunisian phone number. It is left as written, unless the message holds a phone word (`tel`, `numéro`, `رقم`…) or
+the year is outside 2000-2049. So a phone written exactly like a date, in a message with no such word, is
+sent ([#105](https://github.com/yosrkharrat/Nona/issues/105)).
 
-**It is slow under load.** With the NER model, Nona adds about 110 ms to a request on a laptop and serves
-about 9 requests per second: the model reads one message at a time. With 8 concurrent clients each request
-waits about a second; with 32, most wait past the deadline and are refused (504) instead of being sent
-unmasked ([load table](results/README.md#load), [#166](https://github.com/yosrkharrat/Nona/issues/166)).
+**It is slow under load.** With the NER model, the published run measured about 110 ms added to a request on a
+laptop and 9 requests per second. Since then the model reads a request's new messages together: about 75 ms
+and 14 requests per second in a short run. Requests still wait for each other: about 0.6 s with 8 concurrent
+clients; with 32, in the published run, most waited past the deadline and were refused (504) instead of being
+sent unmasked ([load table](results/README.md#load), [#166](https://github.com/yosrkharrat/Nona/issues/166)).
 
 **It speaks one API.** Two routes go to the upstream: `POST /v1/chat/completions` (streaming included) and
 `GET /v1/models`. No other OpenAI route is forwarded (404), so nothing goes out unscanned. Nona answers a
