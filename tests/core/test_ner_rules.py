@@ -678,7 +678,7 @@ def test_decomposed_accents_are_masked_like_composed_ones(name: str, found: tupl
 
 def test_an_accent_before_its_letter_does_not_hide_the_capital() -> None:
     """Some PDF copies put it there: a low score needs a capital, which must be read past the accent."""
-    result = pipeline({"Eric Zorgval": ("person", 0.3)}).anonymize("m3a \u0301Eric Zorgval ghodwa")
+    result = pipeline({"\u0301Eric Zorgval": ("person", 0.3)}).anonymize("m3a \u0301Eric Zorgval ghodwa")
     assert result.text == "m3a \u0301PERSON_1 ghodwa"
     spans = clean("\u0301Eric Zorgval", 0, 13)
     assert spans == [(1, 13)]
