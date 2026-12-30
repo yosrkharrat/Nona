@@ -407,6 +407,8 @@ def test_phone_regions_are_checked_and_reach_the_default_recognizers() -> None:
         "since 2026-12-27",
         "يوم ٢٠٢٦-١٢-٢٧",
         "بتاريخ 27-12-2026",
+        "3andi rdv nhar 27-12-2026",
+        "sna 2024-2025",
         "année 2024-2025",
         "année scolaire 2024/2025",
         "en 2024\u20132025",  # en dash
@@ -455,6 +457,7 @@ def test_a_date_or_a_range_of_years_is_left_as_written(text: str) -> None:
         ("né le 27-05-2015", ["27-05-2015"]),
         ("né le 27-05-1987", ["27-05-1987"]),
         ("nee le 27-05-2015", ["27-05-2015"]),
+        ("noumrou nhar 27-12-2026", ["27-12-2026"]),
         # as phones are written
         ("le 20261227", ["20261227"]),
         ("le 27 12 2026", ["27 12 2026"]),

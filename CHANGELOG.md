@@ -6,6 +6,10 @@ workflow checks before it builds anything.
 
 ## [Unreleased]
 
+### Changed
+- Dates right after `nhar` (day) and ranges of years right after `sna` (year) are let through too: `nhar
+  27-12-2026`, `sna 2024-2025` ([#105](https://github.com/yosrkharrat/Nona/issues/105)).
+
 ## [0.2.1] - 2026-12-30
 
 ### Fixed
