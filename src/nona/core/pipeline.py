@@ -56,6 +56,11 @@ after it (`fe80::\u03011`, a match cut inside a character's cluster), up to the 
 as it is (`_never_before_a_digit`, #150). Names aren't widened: their surface is what linking reads (#204);
 the case left is #205.
 
+A PERSON span over two people (`Skander & Sami`) is cut between them when a listed first name starts both
+sides (`_apart`, #82), as the last step before pseudonymizing: what is found doesn't change, only the
+separators are written as they are. The span as found stays a known form, and still spreads the words it was
+vouched for.
+
 Fail closed (ADR-0003): if any recognizer raises, `anonymize` raises `DetectorError` and returns nothing.
 A partly masked text is never produced, so a caller can't forward it by mistake.
 """
@@ -76,6 +81,7 @@ from nona.core.boundaries import BLANK, GLUED_PLACEHOLDER, NAME_TYPES, PROCLITIC
 from nona.core.cache import DetectionCache, cache_key, fingerprint
 from nona.core.canonical import canonical_tokens, compatible, name_words
 from nona.core.checksums import iban_valid
+from nona.core.linking import PIECE_DETECTOR
 from nona.core.normalize import DROPPED, NormalizedDoc, normalize
 from nona.core.observe import Stage, observer
 from nona.core.pseudonymize import (
@@ -91,7 +97,15 @@ from nona.core.pseudonymize import (
 from nona.core.recognizers import Recognizer, default_recognizers
 from nona.core.recognizers.financial import card_number
 from nona.core.recognizers.gazetteer import NAMES, common_as_written
-from nona.core.recognizers.ner import BATCH_SIZE, BATCH_TEXTS, NER, NerRecognizer, place_or_org, size
+from nona.core.recognizers.ner import (
+    BATCH_SIZE,
+    BATCH_TEXTS,
+    NER,
+    NerRecognizer,
+    first_name_at,
+    place_or_org,
+    size,
+)
 from nona.core.recognizers.phone import CUE_SCORE, order_cue
 from nona.core.recognizers.secret import NAME as SECRET_DETECTOR
 from nona.core.recognizers.secret import secret_spans
@@ -112,6 +126,12 @@ GAZETTEER = "gazetteer"
 STRONG_CUE_SCORE = 0.95  # what the gazetteer gives a run after a strong cue (`M.`, `je m'appelle`)
 # Between two names of one list of people: `Sami w Ahmed`, `Sami et Ahmed`, `سامي و أحمد`.
 _AND = re.compile(r"[ \t]+(?:w|wa|et|and|و)[ \t]+")
+# Between two people in one span (#82): `,` `/` `&` `+` `;` `|`, or a dash with a space on each side, with the
+# spaces, list dashes, quotes and markup around it. Not a line break alone: one name may wrap over two lines.
+_BETWEEN = re.compile(
+    r"""(?<![\s"'`*«»“”()\[\]])[\s"'`*«»“”()\[\]]*(?:[,،;؛/|&+]|(?<=\s)[-\u2013\u2014](?=\s))"""
+    r"""[\s"'`*«»“”()\[\],،;؛/|&+\u2022\u2013\u2014-]*"""
+)
 _RETYPED = frozenset({EntityType.LOCATION, EntityType.ORGANIZATION})
 # A number whose checksum says what it is, found again on the second pass (`_partly_in_clear`).
 _ACCOUNTS = frozenset({EntityType.CARD, EntityType.RIB})
@@ -324,6 +344,42 @@ def _as_people(
                 s = Span(s.start, s.end, EntityType.PERSON, s.score, s.detector)
         out.append(s)
     return out
+
+
+def _apart(
+    text: str, spans: Sequence[Span], seeds: dict[Span, frozenset[str]]
+) -> tuple[list[Span], dict[Span, frozenset[str]], dict[Span, Span]]:
+    """Each PERSON span over two people cut between them (`_BETWEEN`, #82), its seeds shared out, and the
+    whole span each piece comes from. Only where a listed first name starts both sides: each piece becomes a
+    person of its own, looked for in every later message, so `Hazem Zorgati, Tunis` must not make one of
+    `Tunis`, nor `Trabelsi, Sami` two people. The last step on resolved spans: what is found doesn't change,
+    only the separators are written as they are. The whole stays a known form (`Pseudonymizer.add`): after
+    `Skander & Sami`, `skander & sami` is still masked."""
+    out: list[Span] = []
+    whole: dict[Span, Span] = {}
+    for span in spans:
+        pieces: list[tuple[int, int]] = []
+        start = span.start
+        if (
+            span.type is EntityType.PERSON
+            and span.detector != PIECE_DETECTOR
+            and first_name_at(text, start, span.end)
+        ):
+            for gap in _BETWEEN.finditer(text, start, span.end):
+                if first_name_at(text, gap.end(), span.end):
+                    pieces.append((start, gap.start()))
+                    start = gap.end()
+        if not pieces:
+            out.append(span)
+            continue
+        shared = seeds.pop(span, frozenset[str]())
+        for a, b in (*pieces, (start, span.end)):
+            piece = dataclasses.replace(span, start=a, end=b)
+            out.append(piece)
+            whole[piece] = span
+            if own := shared & canonical_tokens(text[a:b]):
+                seeds[piece] = own
+    return out, seeds, whole
 
 
 def _never_before_a_digit(
@@ -564,14 +620,15 @@ class Nona:
                 written, _ = self._detect_in(normalize(text), text, known, seeds)
                 masked = [s for s in written if self._policies.get(s.type) is not Policy.KEEP]
                 spans = _and_as_written(text, spans, masked)
+            spans, span_seeds, whole = _apart(text, spans, span_seeds)
             keep = {s for s in spans if self._policies.get(s.type) is Policy.KEEP}
             widened, dropped = _never_before_a_digit(text, spans, keep)
             if not widened:
-                return spans, span_seeds, {}
+                return spans, span_seeds, whole
             return (
                 [widened.get(s, s) for s in spans if s not in dropped],
                 {widened.get(s, s): t for s, t in span_seeds.items() if s not in dropped},
-                {w: s for s, w in widened.items()},
+                whole | {w: s for s, w in widened.items()},
             )
 
     def _secrets(self, text: str) -> list[tuple[int, int]]:

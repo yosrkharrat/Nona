@@ -638,6 +638,20 @@ def _listed_first_name(surface: str) -> bool:
     )
 
 
+def first_name_at(text: str, start: int, end: int) -> bool:
+    """A listed first name is the word at `start`. One that is also an ordinary word (`Ali`, `Amal`) counts
+    with a capital only."""
+    m = _SPAN_WORD.match(text, start, end)
+    if m is None:
+        return False
+    word, tokens = m.group(), canonical_tokens(m.group())
+    return (
+        bool(tokens)
+        and tokens <= FIRST
+        and (word[0].isupper() or not any(common_as_written(t, _cased(word)) for t in tokens))
+    )
+
+
 def _looks_like_a_name(surface: str) -> bool:
     """Every word starts with a capital or an Arabizi digit (`Mo7sen`, `3li`)."""
     return all(w[:1].isupper() or w[:1] in _ARABIZI_LETTER for w in _SPAN_WORD.findall(surface))
