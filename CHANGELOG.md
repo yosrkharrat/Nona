@@ -10,8 +10,8 @@ workflow checks before it builds anything.
 - The NER model reads the new short messages of a request together, up to 8 per call, instead of one by one
   ([#166](https://github.com/yosrkharrat/Nona/issues/166), first step). On an Apple M4, detection takes about a
   third less time for two new short messages, and about 60% less for eight. One new message, or a long one,
-  takes as long as before. The spans found on `dev` are the same. A request with several new messages has one more `nona.detect`
-  span in its trace. A caller's own `NerModel` is read one message at a time, as before, unless its class
+  takes as long as before. The spans found on `dev` are the same. In a trace, each group read together adds one
+  `nona.detect` span. A caller's own `NerModel` is read one message at a time, as before, unless its class
   defines `predict_batch`.
 
 ## [0.2.0] - 2026-12-30
