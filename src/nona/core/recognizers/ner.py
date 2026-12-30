@@ -102,10 +102,12 @@ LABELS: Mapping[str, EntityType] = {
 _MODEL_WORD = re.compile(r"\w+(?:[-_]\w+)*|\S")
 # A word inside a span: letters and digits with their marks, joined by an apostrophe or a hyphen. Dots and
 # commas separate, so a glued `Dr.Sami` gives `Dr` then `Sami`. The Latin accents too: written as combining
-# marks (NFD), they cut `Hélène` into `He`, `le`, `ne`, and the span at `le`, a stopword (#242).
+# marks (NFD), they cut `Hélène` into `He`, `le`, `ne`, and the span at `le`, a stopword (#242). Never
+# first in a word, or its capital would not be seen.
 _ARABIC_MARKS = "\u0610-\u061a\u0640\u064b-\u065f\u0670"
 _MARKS = "\u0300-\u036f" + _ARABIC_MARKS
-_SPAN_WORD = re.compile(rf"[\w{_MARKS}]+(?:['\u2019-][\w{_MARKS}]+)*")
+_WORD_PART = rf"[\w{_ARABIC_MARKS}][\w{_MARKS}]*"
+_SPAN_WORD = re.compile(rf"{_WORD_PART}(?:['\u2019-]{_WORD_PART})*")
 _ARABIC_MARK = re.compile(rf"[{_ARABIC_MARKS}]")
 _COMBINING = (
     "\u0300-\u036f\u0653-\u0655"  # marks that join a letter: the accents, the Arabic maddah and hamza
